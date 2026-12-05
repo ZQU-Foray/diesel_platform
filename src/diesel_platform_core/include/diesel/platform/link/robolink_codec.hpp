@@ -150,11 +150,12 @@ struct Hello {
     std::array<std::uint8_t, 3> fw_version{};
     /// 固件提交号短哈希。
     std::uint32_t git_short = 0;
-    /// 能力位图；双方按位与判断能力交集。
+    /// 能力位图；§4.1 bit n ⇔ Type n，双方按位与判断能力交集。
     std::uint64_t capabilities = 0;
-    /// 本端心跳周期（ms）。
+    /// @brief 声明本端心跳周期（ms）；§4.1 要求 > 0（0 按默认 50 处理）。
+    /// 取值 20 = `RoboLinkHostLink::kHeartbeatMs`（本仓常量，协议未规定默认值）。
     std::uint16_t heartbeat_period_ms = 20;
-    /// 本端可接收的最大帧长，合法范围 96..512。
+    /// 本端可接收的最大帧；§4.1 取值域 [96, 512]，512 为帧层整帧上限（§1.1）。
     std::uint16_t max_frame_bytes = 512;
     /// 设备标识摘要。
     std::uint32_t device_id_digest = 0;
@@ -168,7 +169,7 @@ struct HelloAck {
     std::uint8_t negotiated_major = 2;
     /// 0 = 接受，1 = 版本不兼容，2 = 无公共能力。
     std::uint8_t status = 0;
-    /// 对端心跳周期（ms），只记录，不改 PC 心跳节拍。
+    /// @brief 本端心跳周期（ms）；§4.2 语义同 HELLO（§4.1，0 按默认 50 处理）。
     std::uint16_t heartbeat_period_ms = 20;
 };
 
