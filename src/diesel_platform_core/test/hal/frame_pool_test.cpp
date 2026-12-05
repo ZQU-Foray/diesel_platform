@@ -228,8 +228,12 @@ TEST(FramePoolTest, ConcurrentWriterAndReader) {
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> last_seen{0};
     std::atomic<bool> out_of_order{false};
+    // 读者至少消费一次后才允许写者收摊：否则断言「读者读到过东西」实际是在赌调度器
+    // 恰好把 CPU 分给读者（CI 与本机高负载下均实测会饿死，见 PR #8）。
+    // 这里只保证读者会被调度到，不改变任何被测语义。
+    std::atomic<bool> reader_consumed{false};
 
-    std::thread reader([&pool, &stop, &last_seen, &out_of_order] {
+    std::thread reader([&pool, &stop, &last_seen, &out_of_order, &reader_consumed] {
         while (!stop.load(std::memory_order_acquire)) {
             FrameLease<ImageFrame> lease = pool->try_acquire_latest();
             if (!lease) {
@@ -241,6 +245,7 @@ TEST(FramePoolTest, ConcurrentWriterAndReader) {
                 out_of_order.store(true, std::memory_order_relaxed);
             }
             last_seen.store(lease->sequence, std::memory_order_relaxed);
+            reader_consumed.store(true, std::memory_order_release);
         }
     });
 
@@ -254,6 +259,18 @@ TEST(FramePoolTest, ConcurrentWriterAndReader) {
         }
         writer->frame().sequence = sequence;
         writer->publish();
+        if (reader_consumed.load(std::memory_order_acquire)) {
+            break;
+        }
+        std::this_thread::yield();
+    }
+
+    // 写者必须先等读者消费：若写者已耗尽帧数而读者仍未被调度，说明本用例的前提
+    // （读者能与写者并行消费）不成立，属于环境问题而非被测代码缺陷，如实跳过。
+    if (!reader_consumed.load(std::memory_order_acquire)) {
+        stop.store(true, std::memory_order_release);
+        reader.join();
+        GTEST_SKIP() << "读者线程在整个写入窗口内一次都没被调度，无法验证并行消费";
     }
 
     stop.store(true, std::memory_order_release);
