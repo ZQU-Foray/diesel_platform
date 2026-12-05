@@ -31,11 +31,16 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 
 `ConfigResolver` 只负责**加载 + 校验 + 记录来源**，不负责热加载；
 热加载由 `param::ParamManager` 负责，两者共用同一个 `ParamSchema`。
+`schema_json` 导出的只是**编辑期** JSON Schema（供 IDE 提示与结构校验），
+不参与运行期校验，运行期唯一权威是 `ConfigResolver`，见 `decision.md`「B3-5」。
 
 ## 3. 配置键空间
 
 前缀统一为 `camera.`。下表「级」列决定该键能否热改，映射到
 `ParamSpec::hot_reloadable`（`live` → `true`，其余 → `false`）。
+`ParamSpec::hot_reloadable` 的**默认值是 `false`**：新增键必须先证明它有真实下发路径，
+再在 `make_camera_param_schema()` 里显式置 `true`，否则热改会被 `ParamStore` 以
+`kNotHotReloadable` 拒绝而不是"接受后永不生效"（见 `decision.md`「B3-2」）。
 
 ### 3.1 设备选择（`static`）
 
@@ -148,7 +153,9 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 
 ### 3.8 键总览
 
-`static` 12 项、`streaming` 13 项、`live` 15 项，合计 40 个键（含设备选择 6 项）。
+`static` 12 项、`streaming` 12 项、`live` 16 项（15 项设备可写 + `frame_id` 帧元数据），
+合计 40 个键（含设备选择 6 项）。`frame_id` 只改变驱动写出的 `Image.frame_id`，
+不触碰设备节点，因此按 `live` 处理。
 
 ## 4. 配置分级与生效语义
 
@@ -227,16 +234,32 @@ virtual const std::vector<std::string>& supported_keys() const = 0;
 ```cpp
 // 伪代码
 manager.add_change_listener([&](const std::vector<ParamChange>& changes) {
-    CameraTuning tuning;
-    bool any = false;
-    for (const auto& c : changes) {
-        if (!starts_with(c.name, "camera.")) continue;
-        if (auto ok = tuning_from_change(c, tuning)) any = true;
-    }
-    if (!any) return;
-    if (auto r = camera.apply(tuning); !r) log_error(...);
+    // 映射本身在库内完成，驱动只负责 apply。
+    auto tuning = bind_camera_tuning(schema, changes);
+    if (!tuning) { log_error(tuning.error()); return; }
+    if (tuning.value().empty()) return;
+    if (auto r = camera.apply(*tuning); !r) log_error(r.error());
 });
 ```
+
+映射**不要自己写**：仓内提供唯一入口 `hal::bind_camera_tuning`：
+
+```cpp
+/// @brief 把一批参数变更映射成 CameraTuning。
+///
+/// - 非 `camera.*` 键与 schema 中不存在的键忽略；
+/// - `hot_reloadable=false` 的键出现时整批失败（`kInvalidArgument`），不做部分下发；
+/// - `-1`/负值 表示"清除"：外层有值、内层空（关闭限速、关闭自动曝光等）；
+/// - 不做触发/自动曝光的跨字段校验，那是驱动应用时的职责。
+Result<CameraTuning> bind_camera_tuning(const param::ParamSchema& schema,
+                                        const std::vector<param::ParamManager::ParamChange>& changes);
+
+/// @brief 键名是否为 CameraTuning 的字段（且该键允许热改）；否则返回 nullopt。
+std::optional<bool> tuning_key_spec(const param::ParamSchema& schema, std::string_view name);
+```
+
+上表「级」列与 `tuning_key_spec()` 由同一份 `make_camera_param_schema()` 推导，
+新增键时只需改这一处，不存在第二份映射表。
 
 注意：`apply` 可能被并发调用。驱动的 `apply` 必须自己对设备写入加锁
 （取流线程已经在读，设备节点写入与取流可以并发，但多个 `apply` 之间要串行）。

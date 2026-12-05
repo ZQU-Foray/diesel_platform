@@ -144,6 +144,10 @@ config/<robot_type>.yaml <- 兵种 / 场景差异
 `ParamManager::reload()` 在 `load_initial()` 成功之前返回 `kNotInitialized`。
 重复调用 `load_initial()` 会退化为一次热加载。
 
+`ParamSpec::hot_reloadable` 默认 `false`：新参数默认不可热改，值变化即整批失败，
+必须在声明处显式置 `true` 才能热改。这样"能改但永远不会生效"这类静默失效在
+声名处就暴露，而不是等到现场（`decision.md`「B3-2」）。
+
 ## 8. 实时读取
 
 读接口不加锁，热路径应使用快照：
