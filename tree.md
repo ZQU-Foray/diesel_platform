@@ -53,7 +53,7 @@
 │   │   │   ├── param/           实现、内部校验与 YAML 工具
 │   │   │   ├── result/error.cpp
 │   │   │   ├── config/          resolver · exporter · tool
-│   │   │   ├── net/             probe · process · NM/netlink 后端 · plan/ensure_link · bootstrap
+│   │   │   ├── net/             probe · process · netlink_wire · NM/netlink 后端 · plan/ensure_link · polkit · bootstrap
 │   │   │   ├── link/            USB CDC 设备 · CRC-32 · 帧/字节流 · 编解码 · 主机链路
 │   │   │   └── hal/config_binder.cpp
 │   │   ├── test/
@@ -62,7 +62,7 @@
 │   │   │   ├── result/          错误码 / Result 单测
 │   │   │   ├── container/       SPSC 队列单测
 │   │   │   ├── config/          分层 / include / env / 导出单测
-│   │   │   ├── net/             MTU / 计划 / 回滚 / 跨桥 / bootstrap 单测
+│   │   │   ├── net/             MTU / 计划 / 回滚 / 跨桥 / netlink 回包 / 进程收流 / polkit / bootstrap 单测
 │   │   │   ├── link/            设备生命周期 · CRC · 组帧 · 解析 · 编解码 · 链路单测
 │   │   │   └── hal/             类型 / 帧池与租约 / ConfigBinder / Fake 传感器单测
 │   │   ├── apps/diesel_net_helper.cpp  特权网络自举 helper（pkexec）
