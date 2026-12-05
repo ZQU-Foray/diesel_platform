@@ -33,7 +33,8 @@
 │   ├── driver_deployment.md     SDK2 / 网络 / PPS-PTP 部署
 │   ├── net_bootstrap.md         特权网络自举与 polkit 动作
 │   ├── sdk_packaging_survey.md  厂商相机 SDK 打包与调用横评
-│   └── robolink_protocol_review.md  候选 RoboLink 线协议对账（待电控逐字节确认）
+│   ├── robolink_protocol_review.md  候选 RoboLink 线协议对账（待电控逐字节确认）
+│   └── robolink_spec_pin.md     协议 §x.y 锚点表：行号 + 逐字摘录（注释引用必须在此登记）
 ├── src/
 │   ├── diesel_platform_core/     合并包：L1 core + L2 hal（不依赖 ROS）
 │   │   ├── CMakeLists.txt

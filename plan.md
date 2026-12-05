@@ -100,6 +100,8 @@
 
 ### M6+ 相机配置扩展（2026-10-24，已完成）
 
+> 本节数字是 2026-10-24 的历史快照，当前计数见「测试计数口径」。
+
 - 目标：上游 robots 仓只写 conf，就能覆盖相机的设备选择、几何、采集、触发、传输、
   缓冲与时间语义；设计见 [docs/camera_config.md](docs/camera_config.md)；
 - `hal/types.hpp` 新增 `AutoMode` / `TimestampSource`；`CameraConfig` 扩到 42 个键，
@@ -122,7 +124,8 @@
 设计与取舍见 [docs/driver_hikvision.md](docs/driver_hikvision.md)。
 - 隔离方式沿用 Livox：`detail::MvsApi` 虚接口，`src/hikvision/mvs_api_real.cpp`
   是唯一 include `MvCameraControl.h` 的翻译单元；公共头只有 HAL 类型；
-  `DIESEL_BUILD_DRIVER_HIKVISION=ON/OFF` + `DIESEL_MVS_ROOT`，ON 找不到 SDK 直接
+  `DIESEL_BUILD_DRIVER_HIKVISION=ON/OFF` + `DIESEL_MVS_ROOT`（须同时给出
+  `-DDIESEL_MVS_PROVIDER=PREBUILT`，否则 CMake 会以「未使用变量」告警并落回 stub），ON 找不到 SDK 直接
   `FATAL_ERROR`；core/backend 两个 OBJECT 目标，mock 测试不链 MVS。
 - 取流模型不同于 Livox：`MV_CC_GetImageBuffer` 是阻塞调用，取流线程即生产者，
   链路为 `GetImageBuffer → memcpy 到 FramePool → FreeImageBuffer`（同线程），
@@ -194,11 +197,13 @@
   （退出码 2/3/4/5/6 区分驱动、网络与无帧）；
 - 文档：[docs/net_bootstrap.md](docs/net_bootstrap.md)，
   `docs/driver_deployment.md` §2.2 改为 helper 自举；
-- 单测：平台 150 个用例（net 新增 32 个）、驱动 36 个（控制面 6 个）全绿；
+- 单测（M12 快照）：平台 150 个用例（net 新增 32 个）、驱动 36 个（控制面 6 个）全绿；
 - **待 HIL**：实机雷达当前断线（`enp0s31f6` 无载波），helper 已能经 NM
   创建 `diesel-enp0s31f6-slave` 并给出"没有载波"警告。
 
 ### M12 交付物（USB CDC 与候选 RoboLink）
+
+> 本节数字是 M12 当时的历史快照，当前计数见「测试计数口径」。
 
 - `diesel_platform/include/diesel/platform/link/`（命名空间 `diesel::platform::link`）
   - `usb_cdc_port.hpp`：设备路径与 fd 生命周期、原始字节读写；
@@ -209,7 +214,7 @@
   - `robolink_host_link.hpp`：主机握手/心跳/回读/超时/重开状态机；
 - 同包新增 `diesel_platform_link` 库目标（EXPORT_NAME `link`），并入
   `diesel_platform_tests`；
-- 单测：`diesel_platform/test/link/` 21 个用例（设备生命周期、CRC 向量、组帧黄金字节、
+- 单测：`diesel_platform/test/link/` 56 个用例（设备生命周期、CRC 向量、组帧黄金字节、
   半帧/连帧/坏头恢复、载荷往返、字节通道、主机链路）；
 - **本地无硬件验证**：`cmake -S diesel_platform -B build/platform -DCMAKE_BUILD_TYPE=Debug`
   + `cmake --build` + `ctest` → 192/192 通过（含 link 21 个）；
@@ -217,6 +222,8 @@
 - **未完成**：与 MCU 固件逐字节对账、发送频率/延迟验收、实机联调、失联动作验收。
 
 ### M13 交付物（设备网络自举：Hikvision GigE + MTU + 跨桥保护）
+
+> 本节数字是 M13 当时的历史快照，当前计数见「测试计数口径」。
 
 - `net` 层：`InterfaceInfo::mtu`（sysfs 读，0=未知）、`NetBackend::set_mtu`
   （NM 走 `802-3-ethernet.mtu`，netlink 走 `IFLA_MTU`）；
@@ -232,7 +239,7 @@
   USB3 只做可见性检测 + TODO；
 - 文档：[docs/net_bootstrap.md](docs/net_bootstrap.md) 去雷达限定，
   `docs/driver_deployment.md` §2 加桥隔离/MTU、§4 加一键自举与 USB3 TODO；
-- 单测：平台 178 个用例（net MTU / 跨桥 / bootstrap），Hikvision 88 个
+- 单测（M13 快照）：平台 178 个用例（net MTU / 跨桥 / bootstrap），Hikvision 88 个
   （新增地址规划 5 个），Livox 36 个回归全绿；
 - **待 HIL**：相机口 `enp0s13f0u1` 的实机自举与取帧（需现场授权改网络）。
 
@@ -259,12 +266,81 @@
 - [ ] 配置栈后续：参数序列/数组类型、`supported_keys()` 配置期比对（`camera-config --check`，
       当前只提供 `bind_camera_tuning`，比对工具另立条目）
 
+## 测试计数口径
+
+plan.md 与 decision.md 里出现的用例数一律按下表取值，**不要凭历史快照或 memory 抄数**。
+数字全部来自 `integ-stable-3`（= 041bc50）在干净目录从零构建后实测：
+
+| 包 | 项数 | 通过 | 跳过 | 失败 |
+|---|---|---|---|---|
+| `diesel_platform_core` | 308 | 306 | 2 | 0 |
+| `diesel_platform_driver_hikvision` | 107 | 107 | 0 | 0 |
+| `diesel_platform_driver_livox` | 45 | 45 | 0 | 0 |
+
+三个限定词缺一不可，引用时必须一起写：
+
+1. **Release**：core 的 Debug 构建是 307 项，少的那 1 项是
+   `src/diesel_platform_core/test/hal/frame_pool_test.cpp` 里 `#if defined(NDEBUG)` 分支——
+   Release 跑 2 条 `NonSharedOwner*` 用例，Debug 跑 1 条 `FramePoolDeathTest.NonSharedOwnerTripsAssertion`。
+   因此**正式计数一律以 Release 为准**，Debug 只作本地快速验证，不写进正式计数位；
+2. **stub 后端**：Hikvision 与 Livox 因为没有真机（MVS SDK / Livox SDK2 只在本机装了
+   fake/stub），驱动用例跑的是 stub 后端；真机 HIL 见「待 HIL」条目，不在这里计数；
+3. **until-fail:10**：数字取自 `ctest -j8 --repeat until-fail:10` 的重复执行；core 的
+   2 项跳过来自 B5-4「控制闸放行用例在 Release 下自检跳过」，是设计行为，不是失败。
+
+复现命令（三条各自独立）：
+
+```bash
+cmake -S src/diesel_platform_core -B b/core -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=inst -DDIESEL_PLATFORM_BUILD_TESTS=ON
+cmake --build b/core -j8 && (cd b/core && ctest -j8 --repeat until-fail:10)
+
+cmake -S src/diesel_platform_driver_hikvision -B b/hik -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_MVS_ROOT=<MVS SDK> \
+      -DDIESEL_MVS_PROVIDER=PREBUILT -DDIESEL_PLATFORM_BUILD_TESTS=ON
+cmake --build b/hik -j8 && (cd b/hik && ctest -j8 --repeat until-fail:10)
+
+cmake -S src/diesel_platform_driver_livox -B b/livox -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_PLATFORM_BUILD_TESTS=ON
+cmake --build b/livox -j8 && (cd b/livox && ctest -j8 --repeat until-fail:10)
+```
+
+历史里程碑段落里的小节数（M6+ 的「163 个」、M12 的「21 个 link 用例」、M13 的「平台 178 /
+Hikvision 88 / Livox 36」等）是**当时**的快照，保留原文以记录演进；引用当前数字只看本表。
+
+## 构建选项速查
+
+三包支持的 CMake 选项（未列出的可变项视为内部实现，不作为对外契约）：
+
+| 选项 | 包 | 默认 | 说明 |
+|---|---|---|---|
+| `DIESEL_PLATFORM_BUILD_TESTS` | 三包 | `ON` | 关掉可省掉编译测试与 gtest 依赖 |
+| `DIESEL_BUILD_DRIVER_HIKVISION` | hikvision | `OFF` | `OFF` 时驱动用 stub，`open()` 返回 `kSdkUnavailable` |
+| `DIESEL_MVS_PROVIDER` / `DIESEL_MVS_ROOT` | hikvision | `SYSTEM` / 空 | `PREBUILT` 时必须给 `DIESEL_MVS_ROOT` |
+| `DIESEL_HIKVISION_BUILD_TOOLS` | hikvision | `OFF` | 提供 `diesel_hikvision_dump`，需 SDK 为 `ON` |
+| `DIESEL_BUILD_DRIVER_LIVOX` | livox | `OFF` | `OFF` 时驱动用 stub |
+| `DIESEL_LIVOX_SDK_PROVIDER` / `LIVOX_SDK2_ROOT` | livox | `SYSTEM` / 空 | `PREBUILT` 时指向私有前缀 |
+| `DIESEL_LIVOX_BUILD_TOOLS` | livox | `OFF` | 提供 `livox_dump` / `livox_config` / `lidar_up` |
+| `DIESEL_INSTALL_POLKIT_RULE` | core | `OFF` | 安装 `diesel-net-helper` 的 polkit 免密规则 |
+
+`DIESEL_PLATFORM_NET_HELPER`（helper 绝对路径）是**导出变量**而非输入选项，由
+`find_package(diesel_platform_core)` 的 `Config.cmake` 给出；不要手写。
+
+## 协议章节号引用规则
+
+代码注释（`.cpp` / `.hpp` / `.h`）中出现的**任何** `§x.y` 协议章节号，必须先在
+[docs/robolink_spec_pin.md](docs/robolink_spec_pin.md) 的对照表登记「协议行号 + 逐字摘录」；
+**未登记的 § 不得出现在注释里**，写不出出处的数值只能写「暂定值 / 联调确认」。
+协议升版时逐行复核登记表并更新其「最后核对时间」。区分方法：章节号前带文档名的
+（如 `camera_config.md` §3.3）指本仓文档内部章节，不受此规则约束。
+背景与当前欠账见 [decision.md](decision.md)「协议原文 vs 项目决策」。
+
 ## 当前 Agent State
 
 M14_LAYOUT_REFACTOR_DONE + HOST_LINK_V02_OFFLINE_TESTED + B3_CONFIG_HARDENED
-（目录规范化完成；配置栈与容器批次 B3 已合入 `fix/b3-config`，平台测试 242 个用例在
-常规 / ASan+UBSan / TSan 三套构建下全绿；M13 设备网络自举的实机 HIL 仍待现场授权；
-RoboLink 仅离线验收，未接真机）
+（目录规范化完成；配置栈与容器批次 B3 已合入 `fix/b3-config`；当前三包用例数为
+core 308 / hikvision 107 / livox 45，口径见下方「测试计数口径」；M13 设备网络自举的
+实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机）
 
 ## Before Snapshot
 
@@ -299,20 +375,20 @@ Commit: （首次提交）
 
 ## Acceptance Criteria
 
-- [x] 每个新增模块带独立可执行测试（平台 151 个 + Livox 驱动 36 个用例）
+- [x] 每个新增模块带独立可执行测试（core 308 个 + Hikvision 107 个 + Livox 45 个用例）
 - [x] 核心库可脱离 ROS 独立构建、测试、安装，并可被下游 `find_package` 消费
 - [x] Livox 驱动在无 SDK 环境用 stub/mock 构建并测试全绿
 - [x] Livox 真实 SDK2 构建、ON 编译/链接与下游消费
 - [x] Livox 实机读取：Mid-360s 点云 + IMU + PCD/PPM
 - [x] 网络自举：probe/plan/rollback/nmcli 命令行断言覆盖，`diesel-net-helper`
       经 pkexec 实机生效（NM profile `diesel-enp0s31f6-slave` 持久）
-- [x] 常规 / ASan+UBSan / TSan 三套构建全绿（平台 151 + 驱动 36）
+- [x] 常规 / ASan+UBSan / TSan 三套构建全绿（core 308 + Hikvision 107 + Livox 45）
 - [ ] 雷达网络自举 + 流式输出的实机 HIL（雷达恢复连接后跑 `diesel_lidar_up`）
 - [ ] 本仓能独立 `colcon build`（需在 ROS 2 环境/CI 验证）
-- [x] link 模块用例并入平台测试目标（本地 Debug 构建 234/234 通过，其中 RoboLink 48 个）
+- [x] link 模块用例并入 core 测试目标（56 个 link 用例，全部在 `diesel_platform_tests` 内）
 - [x] RoboLink v0.2 协议对齐（B5）：载荷长度 ≥ 最小长度、消息体校验、判活只认状态帧、
       控制安全闸默认关闭、HELLO 能力分支、SYSTEM_STATUS 放宽、黄金向量入仓
-      （Debug 234/234；Release 234/234，其中 2 条控制闸放行用例按 B5-4 自检 skip，
+      （Release 308 项：306 通过 / 2 条控制闸放行用例按 B5-4 自检 skip / 0 失败，
       口径见 decision.md「测试计数口径」）
 - [ ] RoboLink v0.2 与 MCU 固件逐字节对账 + 实机联调（对账前不向硬件发控制指令）
 - [ ] CI 绿灯

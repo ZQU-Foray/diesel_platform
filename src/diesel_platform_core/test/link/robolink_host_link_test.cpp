@@ -287,7 +287,7 @@ TEST(RoboLinkHostLink, AckAndHeartbeatDoNotKeepLinkActive)
 
 // B5-3 进/维持：进入 Active 须 0x10 且 safety_state==NORMAL(1)；
 // 维持允许 0x10 或 0x30。
-TEST(RoboLinkHostLink, AttitudeAloneKeepsActiveButNeverEntersIt)
+TEST(RoboLinkHostLink, AttitudeDoesNotEnterActiveButKeepsItAlive)
 {
     TerminalPair terminal;
     ASSERT_TRUE(terminal.open());
