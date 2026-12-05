@@ -45,8 +45,7 @@ HostAddressPlan default_link_local_plan(std::string reason) {
 
 } // namespace
 
-HostAddressPlan plan_host_address(std::string_view device_ip,
-                                  const net::InterfaceInfo* bridge) {
+HostAddressPlan plan_host_address(std::string_view device_ip, const net::InterfaceInfo* bridge) {
     const auto device = net::Ipv4::parse(device_ip);
     const bool device_is_link_local = device.has_value() && is_link_local(*device);
 
@@ -58,8 +57,8 @@ HostAddressPlan plan_host_address(std::string_view device_ip,
                     HostAddressPlan plan;
                     plan.host_ip = address;
                     plan.prefix = prefix;
-                    plan.reason = "复用桥上已有的链路本地地址 " + address.to_string() +
-                                  "/" + std::to_string(prefix);
+                    plan.reason = "复用桥上已有的链路本地地址 " + address.to_string() + "/" +
+                                  std::to_string(prefix);
                     return plan;
                 }
             }

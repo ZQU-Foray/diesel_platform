@@ -17,17 +17,17 @@ namespace diesel::platform::driver::hikvision::detail {
  */
 namespace mvs_error {
 
-inline constexpr std::uint32_t kHandle = 0x80000000U;      // MV_E_HANDLE
-inline constexpr std::uint32_t kSupport = 0x80000001U;     // MV_E_SUPPORT
-inline constexpr std::uint32_t kBufOver = 0x80000002U;     // MV_E_BUFOVER
-inline constexpr std::uint32_t kParameter = 0x80000004U;   // MV_E_PARAMETER
-inline constexpr std::uint32_t kResource = 0x80000006U;    // MV_E_RESOURCE
-inline constexpr std::uint32_t kNoData = 0x80000007U;      // MV_E_NODATA
-inline constexpr std::uint32_t kNoEnoughBuf = 0x8000000AU; // MV_E_NOENOUGH_BUF
-inline constexpr std::uint32_t kAbnormalImage = 0x8000000BU; // MV_E_ABNORMAL_IMAGE
-inline constexpr std::uint32_t kLoadLibrary = 0x8000000CU;   // MV_E_LOAD_LIBRARY
-inline constexpr std::uint32_t kGcArgument = 0x80000101U;    // MV_E_GC_ARGUMENT
-inline constexpr std::uint32_t kGcTimeout = 0x80000107U;     // MV_E_GC_TIMEOUT
+inline constexpr std::uint32_t kHandle = 0x80000000U;         // MV_E_HANDLE
+inline constexpr std::uint32_t kSupport = 0x80000001U;        // MV_E_SUPPORT
+inline constexpr std::uint32_t kBufOver = 0x80000002U;        // MV_E_BUFOVER
+inline constexpr std::uint32_t kParameter = 0x80000004U;      // MV_E_PARAMETER
+inline constexpr std::uint32_t kResource = 0x80000006U;       // MV_E_RESOURCE
+inline constexpr std::uint32_t kNoData = 0x80000007U;         // MV_E_NODATA
+inline constexpr std::uint32_t kNoEnoughBuf = 0x8000000AU;    // MV_E_NOENOUGH_BUF
+inline constexpr std::uint32_t kAbnormalImage = 0x8000000BU;  // MV_E_ABNORMAL_IMAGE
+inline constexpr std::uint32_t kLoadLibrary = 0x8000000CU;    // MV_E_LOAD_LIBRARY
+inline constexpr std::uint32_t kGcArgument = 0x80000101U;     // MV_E_GC_ARGUMENT
+inline constexpr std::uint32_t kGcTimeout = 0x80000107U;      // MV_E_GC_TIMEOUT
 inline constexpr std::uint32_t kNotImplemented = 0x80000200U; // MV_E_NOT_IMPLEMENTED
 inline constexpr std::uint32_t kAccessDenied = 0x80000203U;   // MV_E_ACCESS_DENIED
 inline constexpr std::uint32_t kBusy = 0x80000204U;           // MV_E_BUSY

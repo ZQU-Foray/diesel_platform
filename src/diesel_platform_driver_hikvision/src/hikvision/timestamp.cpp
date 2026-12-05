@@ -29,8 +29,7 @@ std::int64_t ticks_to_nanoseconds(std::uint64_t ticks, std::uint32_t frequency_h
         return 0;
     }
     const std::uint64_t nanoseconds =
-        whole_seconds * kNanosecondsPerSecond +
-        (remainder * kNanosecondsPerSecond) / frequency;
+        whole_seconds * kNanosecondsPerSecond + (remainder * kNanosecondsPerSecond) / frequency;
     return static_cast<std::int64_t>(nanoseconds);
 }
 
@@ -42,16 +41,14 @@ time::Timestamp host_receive_stamp(const TimingSample& sample,
 
 } // namespace
 
-TimingResult compute_timing(const TimingSample& sample,
-                            const TimestampConfig& config) noexcept {
+TimingResult compute_timing(const TimingSample& sample, const TimestampConfig& config) noexcept {
     TimingResult result;
     // receive_stamp 用单调时钟，语义是「进程收到这一帧的时刻」，始终可用。
     result.receive_stamp = time::Timestamp::from_nanoseconds(sample.receive_steady_ns);
 
     if (config.tick_frequency_hz > 0 && sample.device_ticks > 0) {
         result.device_tick_frequency_hz = config.tick_frequency_hz;
-        result.device_time_ns =
-            ticks_to_nanoseconds(sample.device_ticks, config.tick_frequency_hz);
+        result.device_time_ns = ticks_to_nanoseconds(sample.device_ticks, config.tick_frequency_hz);
     }
     const bool device_time_usable = result.device_time_ns > 0;
 
@@ -62,8 +59,8 @@ TimingResult compute_timing(const TimingSample& sample,
             return result;
         }
         result.stamp = time::Timestamp::from_nanoseconds(result.device_time_ns);
-        result.sync = config.ptp_slave ? hal::TimestampSync::kPtp
-                                       : hal::TimestampSync::kDeviceCalibrated;
+        result.sync =
+            config.ptp_slave ? hal::TimestampSync::kPtp : hal::TimestampSync::kDeviceCalibrated;
         return result;
     }
 
@@ -81,8 +78,8 @@ TimingResult compute_timing(const TimingSample& sample,
     }
 
     if (config.device_to_host_offset_ns != 0) {
-        result.stamp = time::Timestamp::from_nanoseconds(
-            sample.receive_wall_ns + config.device_to_host_offset_ns);
+        result.stamp = time::Timestamp::from_nanoseconds(sample.receive_wall_ns +
+                                                         config.device_to_host_offset_ns);
         result.sync = hal::TimestampSync::kDeviceCalibrated;
         return result;
     }

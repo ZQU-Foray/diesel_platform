@@ -28,7 +28,6 @@ struct HostAddressPlan {
  * @param device_ip 第一台枚举到的相机的 IPv4 文本；空表示尚未看到设备。
  * @param bridge 目标网桥的探测快照；可为 nullptr（桥还不存在）。
  */
-HostAddressPlan plan_host_address(std::string_view device_ip,
-                                  const net::InterfaceInfo* bridge);
+HostAddressPlan plan_host_address(std::string_view device_ip, const net::InterfaceInfo* bridge);
 
 } // namespace diesel::platform::driver::hikvision::detail
