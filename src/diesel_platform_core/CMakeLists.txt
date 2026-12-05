@@ -159,6 +159,8 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/link/robolink_byte_channel_test.cpp
         test/link/robolink_host_link_test.cpp
     )
+    # 测试公共工具按 `#include "support/xxx.hpp"` 引用，根为测试源码目录。
+    target_include_directories(diesel_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
     target_link_libraries(diesel_platform_tests
         PRIVATE diesel_platform_link diesel_platform_net diesel_platform_hal
                 diesel_platform_core GTest::gtest_main

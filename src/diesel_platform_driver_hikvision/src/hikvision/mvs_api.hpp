@@ -98,16 +98,13 @@ class MvsApi {
 
     virtual Result<void> close_device(void* handle) = 0;
 
-    virtual void register_exception(void* handle, ExceptionCallback callback,
-                                    void* user) = 0;
+    virtual void register_exception(void* handle, ExceptionCallback callback, void* user) = 0;
 
-    virtual Result<void> set_int(void* handle, std::string_view node,
-                                std::int64_t value) = 0;
+    virtual Result<void> set_int(void* handle, std::string_view node, std::int64_t value) = 0;
 
     virtual Result<std::int64_t> get_int(void* handle, std::string_view node) = 0;
 
-    virtual Result<void> set_float(void* handle, std::string_view node,
-                                  double value) = 0;
+    virtual Result<void> set_float(void* handle, std::string_view node, double value) = 0;
 
     virtual Result<double> get_float(void* handle, std::string_view node) = 0;
 

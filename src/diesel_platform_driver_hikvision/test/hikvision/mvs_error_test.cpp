@@ -48,7 +48,8 @@ TEST(HikvisionError, UnknownCodeBecomesSdkError) {
  * `MV_E_*` 都 ≥ 0x8000_0000，int32 下为负值；这里断言转回 uint32 后与原始码一致。
  */
 TEST(HikvisionError, VendorCodeKeepsBitPattern) {
-    const auto error = make_mvs_error(ErrorCode::kDisconnected, "链路断开", mvs_error::kUdpRecvData);
+    const auto error =
+        make_mvs_error(ErrorCode::kDisconnected, "链路断开", mvs_error::kUdpRecvData);
 
     EXPECT_EQ(static_cast<std::uint32_t>(error.vendor_code), mvs_error::kUdpRecvData);
     EXPECT_LT(error.vendor_code, 0);

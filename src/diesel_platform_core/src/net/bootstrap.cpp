@@ -43,8 +43,7 @@ Result<BootstrapOutcome> bootstrap_link(const BootstrapOptions& options, Process
 }
 
 Result<BootstrapOutcome> bootstrap_link(const BootstrapOptions& options, const Topology& topology,
-                                        ProcessRunner& runner,
-                                        ProcessOutput* observed_output) {
+                                        ProcessRunner& runner, ProcessOutput* observed_output) {
     if (link_ready(topology, options.iface, options.bridge, options.host_ip, options.min_prefix,
                    options.mtu)) {
         BootstrapOutcome outcome;

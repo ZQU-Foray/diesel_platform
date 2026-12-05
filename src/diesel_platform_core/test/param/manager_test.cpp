@@ -200,14 +200,12 @@ TEST(ParamManagerTest, ChangeListenerReceivesOnlyChangedKeys) {
 
     std::vector<ParamManager::ParamChange> received;
     const ParamManager::ListenerId id = manager.add_change_listener(
-        [&received](const std::vector<ParamManager::ParamChange>& changes) {
-            received = changes;
-        });
+        [&received](const std::vector<ParamManager::ParamChange>& changes) { received = changes; });
     ASSERT_NE(id, 0U);
 
     // shooter.burst 保持不变，只有 chassis.max_speed 变化。
-    source->set(ParamValueMap{{"chassis.max_speed", ParamValue(3.5)},
-                              {"shooter.burst", ParamValue(5)}});
+    source->set(
+        ParamValueMap{{"chassis.max_speed", ParamValue(3.5)}, {"shooter.burst", ParamValue(5)}});
     ASSERT_TRUE(manager.reload().ok());
 
     ASSERT_EQ(received.size(), 1U);
@@ -227,23 +225,22 @@ TEST(ParamManagerTest, ChangeListenerSilentWhenReloadChangesNothing) {
     manager.add_change_listener(
         [&calls](const std::vector<ParamManager::ParamChange>& /*changes*/) { ++calls; });
 
-    source->set(ParamValueMap{{"chassis.max_speed", ParamValue(2.0)},
-                              {"shooter.burst", ParamValue(5)}});
+    source->set(
+        ParamValueMap{{"chassis.max_speed", ParamValue(2.0)}, {"shooter.burst", ParamValue(5)}});
     ASSERT_TRUE(manager.reload().ok());
 
     EXPECT_EQ(calls, 0);
 }
 
 TEST(ParamManagerTest, ChangeListenerNotifiedOnInitialLoad) {
-    auto source = std::make_shared<MapParamSource>(
-        ParamValueMap{{"chassis.max_speed", ParamValue(2.0)}});
+    auto source =
+        std::make_shared<MapParamSource>(ParamValueMap{{"chassis.max_speed", ParamValue(2.0)}});
     ParamManager manager(make_schema(), {source});
 
     std::size_t changed = 0;
-    manager.add_change_listener(
-        [&changed](const std::vector<ParamManager::ParamChange>& changes) {
-            changed = changes.size();
-        });
+    manager.add_change_listener([&changed](const std::vector<ParamManager::ParamChange>& changes) {
+        changed = changes.size();
+    });
 
     ASSERT_TRUE(manager.load_initial().ok());
 
@@ -252,8 +249,8 @@ TEST(ParamManagerTest, ChangeListenerNotifiedOnInitialLoad) {
 }
 
 TEST(ParamManagerTest, ChangeListenerExceptionDoesNotBreakReload) {
-    auto source = std::make_shared<MapParamSource>(
-        ParamValueMap{{"chassis.max_speed", ParamValue(2.0)}});
+    auto source =
+        std::make_shared<MapParamSource>(ParamValueMap{{"chassis.max_speed", ParamValue(2.0)}});
     ParamManager manager(make_schema(), {source});
     ASSERT_TRUE(manager.load_initial().ok());
 
@@ -262,7 +259,9 @@ TEST(ParamManagerTest, ChangeListenerExceptionDoesNotBreakReload) {
     });
     int after_throw = 0;
     manager.add_change_listener(
-        [&after_throw](const std::vector<ParamManager::ParamChange>& /*changes*/) { ++after_throw; });
+        [&after_throw](const std::vector<ParamManager::ParamChange>& /*changes*/) {
+            ++after_throw;
+        });
 
     source->set(ParamValueMap{{"chassis.max_speed", ParamValue(6.0)}});
     EXPECT_TRUE(manager.reload().ok());

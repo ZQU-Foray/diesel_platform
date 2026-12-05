@@ -25,7 +25,7 @@ namespace diesel::platform::driver::hikvision::tools {
  * @note 必须在主线程构造与销毁：SDL 的视频初始化要求主线程。
  */
 class Viewer {
-public:
+  public:
     Viewer();
     ~Viewer();
 
@@ -67,7 +67,7 @@ public:
      */
     void set_title(const std::string& title);
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

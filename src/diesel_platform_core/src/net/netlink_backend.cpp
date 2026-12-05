@@ -112,6 +112,8 @@ void end_nested(std::vector<char>& buffer, std::size_t offset) {
     attr->rta_len = static_cast<std::uint16_t>(buffer.size() - offset);
 }
 
+// 发送与收包逻辑已整块移到 netlink_wire.cpp::send_and_await_ack（B6-5）；
+// B2 侧残留的 send_request 与之重复且无 seq/超时校验，此处不保留。
 Result<void> map_errno(int error, const std::string& what) {
     return detail::map_errno(error, what);
 }
@@ -222,8 +224,7 @@ class NetlinkBackend final : public NetBackend {
 
     Result<void> set_mtu(const std::string& name, std::uint32_t mtu) override {
         if (mtu < 576 || mtu > 65535) {
-            return Error{ErrorCode::kInvalidArgument,
-                         "MTU 超出 576–65535: " + std::to_string(mtu)};
+            return Error{ErrorCode::kInvalidArgument, "MTU 超出 576–65535: " + std::to_string(mtu)};
         }
         const std::uint32_t index = index_of(name);
         if (index == 0) {
@@ -240,15 +241,15 @@ class NetlinkBackend final : public NetBackend {
         // 只改 MTU，ifi_flags/ifi_change 保持 0，避免顺带改动 flags。
         add_attr(request, IFLA_MTU, &mtu, sizeof(mtu));
         header->nlmsg_len = static_cast<std::uint32_t>(request.size());
-        return send(request,
-                    "设置 " + name + " 的 MTU 为 " + std::to_string(mtu));
+        return send(request, "设置 " + name + " 的 MTU 为 " + std::to_string(mtu));
     }
 
     Result<void> add_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
         return address_request(RTM_NEWADDR, name, ip, prefix, "配置地址");
     }
 
-    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
+    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                             std::uint8_t prefix) override {
         return address_request(RTM_DELADDR, name, ip, prefix, "删除地址");
     }
 

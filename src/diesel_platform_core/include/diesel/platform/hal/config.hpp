@@ -127,9 +127,10 @@ struct CameraTuning {
 
     /// @brief 是否所有字段都为空（无实际修改）。
     bool empty() const noexcept {
-        return !frame_rate_hz.has_value() && !exposure_us.has_value() && !exposure_auto.has_value() &&
-               !exposure_auto_lower_us.has_value() && !exposure_auto_upper_us.has_value() &&
-               !gain_db.has_value() && !gain_auto.has_value() && !gain_auto_lower_db.has_value() &&
+        return !frame_rate_hz.has_value() && !exposure_us.has_value() &&
+               !exposure_auto.has_value() && !exposure_auto_lower_us.has_value() &&
+               !exposure_auto_upper_us.has_value() && !gain_db.has_value() &&
+               !gain_auto.has_value() && !gain_auto_lower_db.has_value() &&
                !gain_auto_upper_db.has_value() && !trigger_debounce_us.has_value() &&
                !timestamp_source.has_value() && !device_to_host_offset_ns.has_value() &&
                !exposure_to_host_latency_ns.has_value() && !allow_unsynced_stamp.has_value() &&

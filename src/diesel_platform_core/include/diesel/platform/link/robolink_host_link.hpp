@@ -21,7 +21,7 @@ struct ReceivedGimbalAttitude {
 // 主机侧链路生命周期；时间由调用方提供，便于回放和无硬件测试。
 // 不计算瞄准角，不自动产生控制指令，也不替代电控本地失联保护。
 class RoboLinkHostLink {
-public:
+  public:
     explicit RoboLinkHostLink(UsbCdcPort& port);
 
     // 执行一次非阻塞收发和超时检查；断线后按间隔重新尝试打开设备。
@@ -30,11 +30,17 @@ public:
     // 只有收到有效握手和状态回读后才允许排入控制快照；序号由本链路统一分配。
     bool queue_control(ControlSnapshot snapshot, std::uint64_t now_ms);
 
-    HostLinkState state() const { return state_; }
-    const std::optional<SystemStatus>& latest_status() const { return latest_status_; }
-    const std::optional<ReceivedGimbalAttitude>& latest_attitude() const { return latest_attitude_; }
+    HostLinkState state() const {
+        return state_;
+    }
+    const std::optional<SystemStatus>& latest_status() const {
+        return latest_status_;
+    }
+    const std::optional<ReceivedGimbalAttitude>& latest_attitude() const {
+        return latest_attitude_;
+    }
 
-private:
+  private:
     void disconnect(std::uint64_t now_ms);
     void queue_hello(std::uint64_t now_ms);
     bool queue_heartbeat(std::uint64_t now_ms);
@@ -54,4 +60,4 @@ private:
     std::uint32_t control_seq_ = 0;
 };
 
-}  // namespace diesel::platform::link
+} // namespace diesel::platform::link

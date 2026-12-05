@@ -62,8 +62,8 @@ class Camera : public Device {
      * 这是动作而非配置，conf 中没有对应键。
      */
     virtual Result<void> trigger() {
-        return Result<void>::failure(
-            make_error(ErrorCode::kNotSupported, "camera driver does not support software trigger"));
+        return Result<void>::failure(make_error(ErrorCode::kNotSupported,
+                                                "camera driver does not support software trigger"));
     }
 
     /**

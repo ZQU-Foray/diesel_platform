@@ -17,10 +17,10 @@ namespace diesel::platform::net {
  * 调用方负责把编译期宏 `DIESEL_NET_HELPER_DEFAULT` 解析成 `helper` 的绝对路径。
  */
 struct BootstrapOptions {
-    std::string iface;             ///< 物理网口名
-    std::string bridge;            ///< 目标网桥名
-    std::optional<Ipv4> host_ip;   ///< 桥上的宿主地址；空表示不配置地址
-    std::uint8_t prefix = 24;      ///< 与 host_ip 配套的前缀长度
+    std::string iface;           ///< 物理网口名
+    std::string bridge;          ///< 目标网桥名
+    std::optional<Ipv4> host_ip; ///< 桥上的宿主地址；空表示不配置地址
+    std::uint8_t prefix = 24;    ///< 与 host_ip 配套的前缀长度
     /**
      * @brief 判定「链路已就绪」时要求的地址最小前缀长度。
      *
@@ -28,15 +28,15 @@ struct BootstrapOptions {
      * 从而与 `diesel_lidar_up` 原来的 `link_ready` 行为保持逐字节一致。
      */
     std::uint8_t min_prefix = 16;
-    std::optional<std::uint32_t> mtu;  ///< 期望 MTU；空表示不改
+    std::optional<std::uint32_t> mtu; ///< 期望 MTU；空表示不改
     /**
      * @brief 物理口已属于另一个桥时是否允许抢过来。
      *
      * 默认拒绝；helper 也只在显式收到 `--allow-reassign-master` 时放行。
      */
     bool allow_reassign_master = false;
-    bool dry_run = false;             ///< 只让 helper 打印计划
-    std::string helper = "diesel-net-helper";  ///< helper 路径（调用方负责宏替换）
+    bool dry_run = false;                     ///< 只让 helper 打印计划
+    std::string helper = "diesel-net-helper"; ///< helper 路径（调用方负责宏替换）
     /// @brief 测试注入：跳过 `geteuid()` 判断，按 root 处理（不前置 pkexec）。
     bool assume_root = false;
 };

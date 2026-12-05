@@ -110,8 +110,12 @@ class MockLivoxApi final : public detail::LivoxApi {
                                       float yaw_deg, std::int32_t x_mm, std::int32_t y_mm,
                                       std::int32_t z_mm) override {
         last_handle = handle;
-        attitude = {roll_deg, pitch_deg, yaw_deg, static_cast<float>(x_mm),
-                    static_cast<float>(y_mm), static_cast<float>(z_mm)};
+        attitude = {roll_deg,
+                    pitch_deg,
+                    yaw_deg,
+                    static_cast<float>(x_mm),
+                    static_cast<float>(y_mm),
+                    static_cast<float>(z_mm)};
         ++control_calls;
         return injected_failure();
     }
@@ -218,11 +222,11 @@ class MockLivoxApi final : public detail::LivoxApi {
     std::uint16_t lidar_port_cfg = 0;
     std::string rmc_sync;
     std::uint8_t pps_mode = 0;
-    std::array<float, 6> attitude{};  // roll, pitch, yaw, x, y, z
-    std::string reported_ip;          // 读回时假装雷达回报的 IP
+    std::array<float, 6> attitude{}; // roll, pitch, yaw, x, y, z
+    std::string reported_ip;         // 读回时假装雷达回报的 IP
     int query_calls = 0;
-    int query_failures = 0;           // 读回失败注入次数
-    int control_failures = 0;         // 控制下发失败注入次数
+    int query_failures = 0;   // 读回失败注入次数
+    int control_failures = 0; // 控制下发失败注入次数
 
     std::atomic<detail::PacketCallback> point_callback{nullptr};
     std::atomic<void*> point_user{nullptr};

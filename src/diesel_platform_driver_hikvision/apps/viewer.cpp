@@ -103,8 +103,7 @@ void convert_bayer8(const hal::ImageFrame& frame, std::vector<std::uint8_t>& out
                 }
                 // slot 的低位是块内 x 偏移，高位是 y 偏移。
                 const std::size_t offset = bx + static_cast<std::size_t>(slot & 1);
-                std::uint8_t* pixel =
-                    (slot < 2 ? dst0 : dst1) + offset * kRgbChannels;
+                std::uint8_t* pixel = (slot < 2 ? dst0 : dst1) + offset * kRgbChannels;
                 pixel[0] = value_r;
                 pixel[1] = value_g;
                 pixel[2] = value_b;
@@ -178,14 +177,15 @@ struct Viewer::Impl {
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
 
         if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-            return Result<void>(make_error(
-                ErrorCode::kSdkUnavailable,
-                std::string("SDL_Init 失败（没有可用显示设备？）: ") + SDL_GetError()));
+            return Result<void>(
+                make_error(ErrorCode::kSdkUnavailable,
+                           std::string("SDL_Init 失败（没有可用显示设备？）: ") + SDL_GetError()));
         }
         initialized = true;
 
-        const double scale = std::min(1.0, static_cast<double>(kMaxWindowSide) /
-                                              static_cast<double>(std::max(frame_width, frame_height)));
+        const double scale =
+            std::min(1.0, static_cast<double>(kMaxWindowSide) /
+                              static_cast<double>(std::max(frame_width, frame_height)));
         const int window_width = std::max(1, static_cast<int>(frame_width * scale));
         const int window_height = std::max(1, static_cast<int>(frame_height * scale));
 
@@ -193,8 +193,8 @@ struct Viewer::Impl {
                                   SDL_WINDOWPOS_UNDEFINED, window_width, window_height,
                                   SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
         if (window == nullptr) {
-            return Result<void>(make_error(ErrorCode::kInternal,
-                                           std::string("SDL_CreateWindow 失败: ") + SDL_GetError()));
+            return Result<void>(make_error(
+                ErrorCode::kInternal, std::string("SDL_CreateWindow 失败: ") + SDL_GetError()));
         }
 
         // 不开 PRESENTVSYNC：让显示不反向限流取帧节奏（126 Hz 的源被 60 Hz 拖慢会让
@@ -204,16 +204,16 @@ struct Viewer::Impl {
             renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
         }
         if (renderer == nullptr) {
-            return Result<void>(make_error(ErrorCode::kInternal,
-                                           std::string("SDL_CreateRenderer 失败: ") + SDL_GetError()));
+            return Result<void>(make_error(
+                ErrorCode::kInternal, std::string("SDL_CreateRenderer 失败: ") + SDL_GetError()));
         }
 
         // 让缩放保持宽高比：窗口可以被自由拉伸，但画面不该被非等比拉扁——现场用这个窗口
         // 判断「视场对不对」时，比例失真会直接导致误判。SDL 会在两侧自动留黑边。
         if (SDL_RenderSetLogicalSize(renderer, frame_width, frame_height) != 0) {
-            return Result<void>(make_error(
-                ErrorCode::kInternal,
-                std::string("SDL_RenderSetLogicalSize 失败: ") + SDL_GetError()));
+            return Result<void>(
+                make_error(ErrorCode::kInternal,
+                           std::string("SDL_RenderSetLogicalSize 失败: ") + SDL_GetError()));
         }
 
         texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING,
@@ -293,12 +293,14 @@ struct Viewer::Impl {
         return false;
     }
 
-    void set_title(const std::string&) {}
+    void set_title(const std::string&) {
+    }
 };
 
 #endif
 
-Viewer::Viewer() : impl_(std::make_unique<Impl>()) {}
+Viewer::Viewer() : impl_(std::make_unique<Impl>()) {
+}
 
 Viewer::~Viewer() = default;
 

@@ -94,8 +94,7 @@ DeviceDescriptor describe(const MV_CC_DEVICE_INFO& info, std::uint32_t index) {
         device.product_id = usb.idProduct;
         device.model = copy_fixed(usb.chModelName, sizeof(usb.chModelName));
         device.serial = copy_fixed(usb.chSerialNumber, sizeof(usb.chSerialNumber));
-        device.user_defined_name =
-            copy_fixed(usb.chUserDefinedName, sizeof(usb.chUserDefinedName));
+        device.user_defined_name = copy_fixed(usb.chUserDefinedName, sizeof(usb.chUserDefinedName));
         device.firmware = copy_fixed(usb.chDeviceVersion, sizeof(usb.chDeviceVersion));
     }
     // 其余传输层（CameraLink / 采集卡）不在本驱动范围内，保留空字段。
@@ -213,14 +212,15 @@ class RealMvsApi final : public MvsApi {
             raw = find_cached(device);
         }
         if (!raw.has_value()) {
-            return Result<void*>(make_error(ErrorCode::kDeviceNotFound,
-                                            "枚举结果中找不到匹配的 MVS 设备描述"));
+            return Result<void*>(
+                make_error(ErrorCode::kDeviceNotFound, "枚举结果中找不到匹配的 MVS 设备描述"));
         }
 
         void* handle = nullptr;
         const int ret = MV_CC_CreateHandle(&handle, &raw.value());
         if (ret != MV_OK || handle == nullptr) {
-            return Result<void*>(mvs_failure("MV_CC_CreateHandle", static_cast<std::uint32_t>(ret)));
+            return Result<void*>(
+                mvs_failure("MV_CC_CreateHandle", static_cast<std::uint32_t>(ret)));
         }
         return Result<void*>(handle);
     }
@@ -267,8 +267,8 @@ class RealMvsApi final : public MvsApi {
         const std::string key(node);
         const int ret = MV_CC_SetIntValueEx(handle, key.c_str(), value);
         if (ret != MV_OK) {
-            return Result<void>(mvs_failure("MV_CC_SetIntValueEx " + key,
-                                            static_cast<std::uint32_t>(ret)));
+            return Result<void>(
+                mvs_failure("MV_CC_SetIntValueEx " + key, static_cast<std::uint32_t>(ret)));
         }
         return Result<void>();
     }
@@ -288,8 +288,8 @@ class RealMvsApi final : public MvsApi {
         const std::string key(node);
         const int ret = MV_CC_SetFloatValue(handle, key.c_str(), static_cast<float>(value));
         if (ret != MV_OK) {
-            return Result<void>(mvs_failure("MV_CC_SetFloatValue " + key,
-                                            static_cast<std::uint32_t>(ret)));
+            return Result<void>(
+                mvs_failure("MV_CC_SetFloatValue " + key, static_cast<std::uint32_t>(ret)));
         }
         return Result<void>();
     }
@@ -309,8 +309,8 @@ class RealMvsApi final : public MvsApi {
         const std::string key(node);
         const int ret = MV_CC_SetBoolValue(handle, key.c_str(), value);
         if (ret != MV_OK) {
-            return Result<void>(mvs_failure("MV_CC_SetBoolValue " + key,
-                                            static_cast<std::uint32_t>(ret)));
+            return Result<void>(
+                mvs_failure("MV_CC_SetBoolValue " + key, static_cast<std::uint32_t>(ret)));
         }
         return Result<void>();
     }
@@ -368,7 +368,8 @@ class RealMvsApi final : public MvsApi {
     Result<void> start_grabbing(void* handle) override {
         const int ret = MV_CC_StartGrabbing(handle);
         if (ret != MV_OK) {
-            return Result<void>(mvs_failure("MV_CC_StartGrabbing", static_cast<std::uint32_t>(ret)));
+            return Result<void>(
+                mvs_failure("MV_CC_StartGrabbing", static_cast<std::uint32_t>(ret)));
         }
         return Result<void>();
     }
@@ -406,8 +407,8 @@ class RealMvsApi final : public MvsApi {
         // 该接口直接返回包大小（不是 MV_OK 语义），负值才是错误。
         const int value = MV_CC_GetOptimalPacketSize(handle);
         if (value <= 0) {
-            return Result<std::uint32_t>(mvs_failure("MV_CC_GetOptimalPacketSize",
-                                                     static_cast<std::uint32_t>(value)));
+            return Result<std::uint32_t>(
+                mvs_failure("MV_CC_GetOptimalPacketSize", static_cast<std::uint32_t>(value)));
         }
         return Result<std::uint32_t>(static_cast<std::uint32_t>(value));
     }

@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <sstream>
 
-#include "diesel/platform/net/nm_backend.hpp"
 #include "diesel/platform/net/netlink_backend.hpp"
+#include "diesel/platform/net/nm_backend.hpp"
 #include "diesel/platform/net/process.hpp"
 
 namespace diesel::platform::net {
@@ -242,8 +242,7 @@ Result<std::vector<LinkAction>> plan_link(const NetIntent& intent, const Topolog
         return Error{ErrorCode::kInvalidArgument, intent.iface + " 是桥设备，不能作为物理口"};
     }
     // 静默抢占会让另一个桥上的设备无声掉线，必须由调用方显式确认。
-    if (!iface->master.empty() && iface->master != intent.bridge &&
-        !intent.allow_reassign_master) {
+    if (!iface->master.empty() && iface->master != intent.bridge && !intent.allow_reassign_master) {
         return Error{ErrorCode::kInvalidArgument,
                      "物理口 " + intent.iface + " 已属于桥 " + iface->master + "；确认要把 " +
                          intent.iface + " 从 " + iface->master + " 抢到 " + intent.bridge +
@@ -350,10 +349,9 @@ Result<LinkReport> ensure_link(const NetIntent& intent, const Topology& topology
                 // 1500 实测能跑（720×540@125 Hz），MTU 失败只降低余量，不阻断自举。
                 const InterfaceInfo* target = topology.find(action.target);
                 const std::uint32_t actual = target != nullptr ? target->mtu : 0;
-                report.warnings.push_back(
-                    "MTU 设置为 " + std::to_string(action.mtu) + " 失败（" + action.target +
-                    "，实际 " + std::to_string(actual) + "），GigE 高分辨率下可能丢包: " +
-                    result.error().message);
+                report.warnings.push_back("MTU 设置为 " + std::to_string(action.mtu) + " 失败（" +
+                                          action.target + "，实际 " + std::to_string(actual) +
+                                          "），GigE 高分辨率下可能丢包: " + result.error().message);
                 report.applied.push_back(action);
                 continue;
             }
