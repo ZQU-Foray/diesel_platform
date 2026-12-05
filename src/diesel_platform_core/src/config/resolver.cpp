@@ -144,7 +144,7 @@ void record_superseded(std::string_view name, std::string_view previous_source,
 
 void load_file(const fs::path& file_path, const param::ParamSchema& schema, const EnvProvider& env,
                std::size_t depth, LoadBudget& budget, const std::string& layer_name,
-               param::ParamValueMap& values,
+               std::string& previous_layer, param::ParamValueMap& values,
                std::map<std::string, std::string, std::less<>>& provenance,
                std::set<std::string>& stack, std::vector<SupersededValue>& superseded,
                std::vector<param::ParamError>& errors) {
@@ -233,7 +233,8 @@ void load_file(const fs::path& file_path, const param::ParamSchema& schema, cons
                 continue;
             }
             load_file(resolve_include_path(canonical, include_path), schema, env, depth + 1,
-                      budget, layer_name, values, provenance, stack, superseded, errors);
+                      budget, layer_name, previous_layer, values, provenance, stack, superseded,
+                      errors);
         }
     }
 
@@ -286,14 +287,17 @@ void load_file(const fs::path& file_path, const param::ParamSchema& schema, cons
             }
 
             // 跨 include / 跨层重复键：后者覆盖前者是既定合并语义，但必须留下
-            // 可追溯的来源链——同一层内由后加载的文件覆盖，仅当原值来自其它
-            // 层时才记录并被本层覆盖（见 ConfigSnapshot::superseded）。
-            if (const auto previous = provenance.find(name); previous != provenance.end()) {
-                record_superseded(previous->first, previous->second, layer_name, superseded);
+            // 被覆盖值的来源（见 ConfigSnapshot::superseded）。菱形 include 会
+            // 让同一文件被读两次，此时来源相同，不算覆盖，不记录。
+            if (const auto previous = provenance.find(name);
+                previous != provenance.end() && previous->second != source) {
+                // layer 记录「被覆盖值所属的层」，用于区分跨层覆盖与同层重复。
+                record_superseded(previous->first, previous->second, previous_layer, superseded);
             }
 
             values[name] = value;
             provenance[name] = source;
+            previous_layer = layer_name;
         }
     }
 }
@@ -321,32 +325,6 @@ class EnvKeyIndex {
   private:
     std::map<std::string, std::vector<std::string>, std::less<>> owners_;
 };
-
-/// @brief 检测归一化冲突；只在变量确实存在时报错（不打扰未使用的变量）。
-void check_env_ambiguity(const EnvKeyIndex& index, const EnvProvider& env,
-                         std::vector<param::ParamError>& errors, std::set<std::string>& reported) {
-    for (const auto& variable : env.names("")) {
-        const std::vector<std::string>* owners = index.owners(variable);
-        if (owners == nullptr || owners->size() < 2 || !env.get(variable).has_value()) {
-            continue;
-        }
-        if (!reported.insert(variable).second) {
-            continue;
-        }
-
-        std::string names;
-        for (const auto& owner : *owners) {
-            if (!names.empty()) {
-                names += " / ";
-            }
-            names += owner;
-        }
-        errors.push_back(param::detail::make_yaml_error(
-            param::ParamErrorCode::kInvalidSchema, variable,
-            "environment variable '" + variable + "' is ambiguous: it maps to " + names +
-                " ('.' and '_' both normalize to '_'; rename one of the parameters)"));
-    }
-}
 
 void apply_env_layer(const param::ParamSchema& schema, const EnvProvider& env,
                      const std::string& prefix, param::ParamValueMap& values,
@@ -469,18 +447,17 @@ param::ParamResult ConfigResolver::load(const ConfigDocument& document, const En
         LoadBudget budget;
         budget.max_depth = document.max_include_depth;
         budget.max_files = document.max_include_files;
-        load_file(layer.path, schema_, env, /*depth=*/1u, budget, layer.name, out.values,
-                  out.provenance, stack, out.superseded, errors);
+        std::string previous_layer;
+        load_file(layer.path, schema_, env, /*depth=*/1u, budget, layer.name, previous_layer,
+                  out.values, out.provenance, stack, out.superseded, errors);
 
         if (document.conflicts == ConflictPolicy::kDiagnose) {
-            // 顶层文件总先于其 include 被读入，因此「本层内被后加载文件覆盖」
-            // 恰好等价于「来源属于本层且不是本层的顶层文件」。菱形 include 会
-            // 让同一文件被读两次，此时来源等于该文件自身路径，属于重复加载
-            // 而非冲突，必须排除。
-            const std::string top_level = canonical_path(layer.path).string();
+            // 同一层内被后加载文件覆盖即视为重复定义；菱形 include 的重复加载
+            // 来源与被覆盖者相同，已在 load_file 中排除。
+            std::set<std::string, std::less<>> reported;
             for (std::size_t index = superseded_before; index < out.superseded.size(); ++index) {
                 const SupersededValue& entry = out.superseded[index];
-                if (entry.layer != layer.name || entry.source == top_level) {
+                if (entry.layer != layer.name || !reported.insert(entry.name).second) {
                     continue;
                 }
                 errors.push_back(param::detail::make_yaml_error(
@@ -499,18 +476,14 @@ param::ParamResult ConfigResolver::load(const ConfigDocument& document, const En
     if (document.enable_env_layer) {
         const EnvKeyIndex index(schema_, document.env_prefix);
 
-        std::set<std::string> reported;
-        check_env_ambiguity(index, env, errors, reported);
-        if (!reported.empty()) {
-            return param::ParamResult::failure(std::move(errors));
-        }
-
         // 严格未知键：前缀下既不属于任何参数、又确实存在于环境中的变量，
         // 说明用户敲错了参数名（旧实现静默忽略）。提供者若不支持枚举
         // （`names()` 返回空）本检查自动跳过；`${...}` 引用与变量名前缀无关，
         // 不受影响。
         for (const auto& variable : env.names(document.env_prefix)) {
-            if (index.owners(variable) != nullptr) {
+            if (index.owners(variable) != nullptr ||
+                variable.size() == document.env_prefix.size()) {
+                // 只有前缀、没有后缀的名字不可能是任何参数，不算敲错。
                 continue;
             }
             errors.push_back(param::detail::make_yaml_error(

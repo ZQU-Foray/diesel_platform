@@ -335,6 +335,168 @@ TEST(ConfigResolverTest, WidensIntToDouble) {
     EXPECT_DOUBLE_EQ(snapshot.values.at("camera.exposure_us").as_double(), 2000.0);
 }
 
+TEST(ConfigResolverTest, RejectsUnrecognizedEnvironmentVariables) {
+    test::TempConfigDir directory;
+    const auto file = directory.write("shared.yaml", "camera:\n  width: 640\n");
+
+    MapEnvProvider env;
+    env.set("DIESEL_CAMRA_WIDTH", "1920"); // 拼写错误：schema 中没有 camra 分支。
+    env.set("PATH", "/usr/bin");           // 无前缀，不属于本配置栈。
+
+    ConfigDocument document;
+    document.add_layer("shared", file);
+
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    const param::ParamResult result = resolver.load(document, env, snapshot);
+
+    ASSERT_FALSE(result.ok());
+    ASSERT_EQ(result.errors().size(), 1u);
+    EXPECT_EQ(result.errors().front().code, param::ParamErrorCode::kUnknownParam);
+    EXPECT_NE(result.errors().front().message.find("DIESEL_CAMRA_WIDTH"), std::string::npos);
+    EXPECT_NE(result.errors().front().message.find("not declared in schema"), std::string::npos);
+}
+
+TEST(ConfigResolverTest, AcceptsPrefixOnlyVariablesWithoutSuffix) {
+    test::TempConfigDir directory;
+    const auto file = directory.write("shared.yaml", "camera:\n  width: 640\n");
+
+    MapEnvProvider env;
+    // 只有前缀、没有后缀不是任何参数的环境变量名，不能报未知键。
+    env.set("DIESEL_", "ignored");
+    env.set("DIESEL_CAMERA_WIDTH", "1280");
+
+    ConfigDocument document;
+    document.add_layer("shared", file);
+
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+    EXPECT_EQ(snapshot.values.at("camera.width").as_int(), 1280);
+}
+
+TEST(ConfigResolverTest, RecordsSupersededSourcesAcrossFiles) {
+    test::TempConfigDir directory;
+    const auto top = directory.write("shared.yaml", "include: sub_edge.yaml\ncamera:\n  width: 640\n");
+    directory.write("sub_edge.yaml", "camera:\n  width: 1280\n");
+
+    ConfigDocument document;
+    document.add_layer("shared", top);
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+
+    // include 在前、正文在后：顶层文件的值最终生效，被覆盖者是被包含文件。
+    EXPECT_EQ(snapshot.values.at("camera.width").as_int(), 640);
+    ASSERT_EQ(snapshot.superseded.size(), 1u);
+    EXPECT_EQ(snapshot.superseded.front().name, "camera.width");
+    EXPECT_EQ(filename_of(&snapshot.superseded.front().source), "sub_edge.yaml");
+    EXPECT_EQ(snapshot.superseded.front().layer, "shared");
+}
+
+TEST(ConfigResolverTest, DiagnosePolicyRejectsCrossFileRedefinition) {
+    test::TempConfigDir directory;
+    const auto top = directory.write("shared.yaml", "include: sub_edge.yaml\ncamera:\n  width: 640\n");
+    directory.write("sub_edge.yaml", "camera:\n  width: 1280\n");
+
+    ConfigDocument document;
+    document.add_layer("shared", top);
+    document.conflicts = ConflictPolicy::kDiagnose;
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    const param::ParamResult result = resolver.load(document, env, snapshot);
+
+    ASSERT_FALSE(result.ok());
+    bool found_duplicate = false;
+    for (const auto& error : result.errors()) {
+        if (error.code == param::ParamErrorCode::kDuplicateParam && error.name == "camera.width") {
+            found_duplicate = true;
+        }
+    }
+    EXPECT_TRUE(found_duplicate);
+}
+
+TEST(ConfigResolverTest, DiagnosePolicyAllowsCrossLayerOverride) {
+    test::TempConfigDir directory;
+    const auto shared = directory.write("shared.yaml", "camera:\n  width: 640\n");
+    const auto robot = directory.write("robot.yaml", "camera:\n  width: 1280\n");
+
+    ConfigDocument document;
+    document.add_layer("shared", shared);
+    document.add_layer("robot", robot, true);
+    document.conflicts = ConflictPolicy::kDiagnose;
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+    EXPECT_EQ(snapshot.values.at("camera.width").as_int(), 1280);
+    EXPECT_EQ(snapshot.superseded.size(), 1u);
+}
+
+TEST(ConfigResolverTest, DiagnosePolicyDoesNotFlagDiamondInclude) {
+    test::TempConfigDir directory;
+    const auto top =
+        directory.write("shared.yaml", "include:\n  - a.yaml\n  - b.yaml\n");
+    directory.write("a.yaml", "include: common.yaml\n");
+    directory.write("b.yaml", "include: common.yaml\n");
+    directory.write("common.yaml", "lidar:\n  host_ip: \"10.0.0.2\"\n");
+
+    ConfigDocument document;
+    document.add_layer("shared", top);
+    document.conflicts = ConflictPolicy::kDiagnose;
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    // 菱形共享的 common.yaml 用自己的值覆盖自己，不是跨文件重定义。
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+    EXPECT_EQ(snapshot.values.at("lidar.host_ip").as_string(), "10.0.0.2");
+}
+
+TEST(ConfigResolverTest, DiagnosePolicyIgnoresNonConflictingSameFileKeys) {
+    test::TempConfigDir directory;
+    const auto top =
+        directory.write("shared.yaml", "include: extra.yaml\ncamera:\n  width: 640\n");
+    directory.write("extra.yaml", "lidar:\n  port: 57000\n");
+
+    ConfigDocument document;
+    document.add_layer("shared", top);
+    document.conflicts = ConflictPolicy::kDiagnose;
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    // 同文件内重复键由文件级重复检查负责；kDiagnose 只针对跨文件重复，
+    // 这里要求它不误报。
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+    EXPECT_EQ(snapshot.values.at("lidar.port").as_int(), 57000);
+}
+
+TEST(ConfigResolverTest, RecordsEnvironmentOverridesInSuperseded) {
+    test::TempConfigDir directory;
+    const auto file = directory.write("shared.yaml", "camera:\n  width: 640\n");
+
+    MapEnvProvider env;
+    env.set("DIESEL_CAMERA_WIDTH", "1920");
+
+    ConfigDocument document;
+    document.add_layer("shared", file);
+
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+
+    ASSERT_EQ(snapshot.superseded.size(), 1u);
+    EXPECT_EQ(snapshot.superseded.front().name, "camera.width");
+    EXPECT_EQ(filename_of(&snapshot.superseded.front().source), "shared.yaml");
+    EXPECT_EQ(snapshot.superseded.front().layer, "env:DIESEL_CAMERA_WIDTH");
+}
+
 TEST(ConfigResolverTest, RejectsIncludeChainsDeeperThanLimit) {
     test::TempConfigDir directory;
     // include 路径相对"当前文件所在目录"解析，因此链文件放在根目录。
