@@ -15,8 +15,7 @@ TEST(LivoxControlTest, RetriesUntilSuccess) {
     auto api = std::make_shared<MockLivoxApi>();
     api->control_failures = 2;
     LivoxControl control(*api, ControlPolicy{3, std::chrono::milliseconds{0}});
-    const auto result = control.set_lidar_ip(7, "192.168.1.195", "255.255.255.0",
-                                             "192.168.1.1");
+    const auto result = control.set_lidar_ip(7, "192.168.1.195", "255.255.255.0", "192.168.1.1");
     ASSERT_TRUE(result.ok()) << result.error().message;
     EXPECT_EQ(api->control_calls, 3);
     EXPECT_EQ(api->lidar_ip, "192.168.1.195");
