@@ -320,7 +320,6 @@ Result<void> CameraImpl::open_locked() {
     last_sequence_.store(0, std::memory_order_relaxed);
     last_frame_stamp_ns_.store(0, std::memory_order_relaxed);
     last_receive_stamp_ns_.store(0, std::memory_order_relaxed);
-    sequence_ = 0;
     last_device_frame_number_ = 0;
 
     state_.store(hal::DeviceState::kOpen, std::memory_order_release);
