@@ -7,7 +7,6 @@ namespace diesel::platform::driver::hikvision::detail {
 namespace {
 
 std::string format_code(std::uint32_t code) {
-    // "0x" + 8 位十六进制 + NUL 结尾 = 11 字符，16 B 足够。
     char buffer[16] = {};
     std::snprintf(buffer, sizeof(buffer), "0x%08X", code);
     return std::string(buffer);

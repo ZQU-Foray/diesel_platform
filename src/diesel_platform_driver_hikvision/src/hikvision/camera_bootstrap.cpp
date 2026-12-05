@@ -17,12 +17,8 @@ constexpr std::uint8_t kSameSubnetPrefix = 24;
 
 /// @brief 主机侧固定 LLA。选 169.254.209.1 是为了避开常见相机自动地址（169.254.1.x / .100+）。
 constexpr std::array<std::uint8_t, 4> kDefaultHost{{169, 254, 209, 1}};
-/// @brief 末段在 Ipv4::octets 中的下标（点分 4 段，末段为第 4 个）。
 constexpr std::uint8_t kLastOctet = 3;
-/// @brief 同网段的主机地址优先使用末段 `.1`。
 constexpr std::uint8_t kFirstHostOctet = 1;
-/// @brief `.1` 被设备占用时的兜底末段：退到 `.254`，避免与设备地址冲突
-/// （`plan_host_address` 的 reason 字符串记录同一口径）。
 constexpr std::uint8_t kFallbackHostOctet = 254;
 
 bool is_link_local(const net::Ipv4& address) noexcept {

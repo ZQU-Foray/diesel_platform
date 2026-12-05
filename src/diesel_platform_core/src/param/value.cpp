@@ -1,6 +1,5 @@
 #include "diesel/platform/param/value.hpp"
 
-#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -57,8 +56,8 @@ std::string ParamValue::to_string() const {
     }
     if (const auto* value = std::get_if<double>(&value_)) {
         std::ostringstream stream;
-        // 保留足够位数，避免日志中的 1.0 显示为 1，误导排查（max_digits10 对 double 为 17）。
-        stream.precision(std::numeric_limits<double>::max_digits10);
+        // 保留足够位数，避免日志中的 1.0 显示为 1，误导排查。
+        stream.precision(17);
         stream << *value;
         return stream.str();
     }

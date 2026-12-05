@@ -35,7 +35,6 @@ constexpr std::uint32_t kPollMicroseconds = 200;
 /// @brief 恢复退避序列（毫秒）：100/200/400/800/1600，总计约 3.1 s。
 constexpr std::uint32_t kRecoverBackoffMs[] = {100, 200, 400, 800, 1600};
 
-/// @brief 帧池至少 2 槽：1 槽在被驱动写入时，另 1 槽仍可被读者取用。
 constexpr std::uint32_t kMinimumPoolSlots = 2;
 
 void sleep_milliseconds(std::uint32_t milliseconds) {
