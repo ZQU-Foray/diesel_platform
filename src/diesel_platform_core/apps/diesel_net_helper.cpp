@@ -42,14 +42,14 @@ struct Options {
 };
 
 void print_usage() {
-    std::fputs(
-        "用法: diesel-net-helper --iface <网口> --bridge <网桥> [--host-ip <IPv4>] [--prefix <1-32>]\n"
-        "                       [--mtu <576-65535>] [--allow-reassign-master] [--dry-run]\n"
-        "      diesel-net-helper --help\n"
-        "  --mtu                    设置物理口与网桥的 MTU（失败只警告，不阻断）\n"
-        "  --allow-reassign-master  允许把已属于另一个网桥的物理口抢过来\n"
-        "  --dry-run                只打印计划，不修改系统（仍需要 root 以读取 NM 状态）\n",
-        stderr);
+    std::fputs("用法: diesel-net-helper --iface <网口> --bridge <网桥> [--host-ip <IPv4>] "
+               "[--prefix <1-32>]\n"
+               "                       [--mtu <576-65535>] [--allow-reassign-master] [--dry-run]\n"
+               "      diesel-net-helper --help\n"
+               "  --mtu                    设置物理口与网桥的 MTU（失败只警告，不阻断）\n"
+               "  --allow-reassign-master  允许把已属于另一个网桥的物理口抢过来\n"
+               "  --dry-run                只打印计划，不修改系统（仍需要 root 以读取 NM 状态）\n",
+               stderr);
 }
 
 bool valid_name(const std::string& name) {
@@ -158,8 +158,8 @@ int run(const Options& options, const std::optional<net::Ipv4>& host_ip, std::ui
     }
 
     net::ExecProcessRunner runner;
-    net::NetIntent intent{options.iface, options.bridge, host_ip, prefix, options.mtu,
-                          options.allow_reassign_master};
+    net::NetIntent intent{options.iface, options.bridge, host_ip,
+                          prefix,        options.mtu,    options.allow_reassign_master};
 
     const auto topology = net::probe_topology();
     if (!topology.ok()) {
@@ -190,8 +190,8 @@ int run(const Options& options, const std::optional<net::Ipv4>& host_ip, std::ui
     }
     for (const auto& action : report.value().planned) {
         if (options.dry_run) {
-            std::printf("planned: %s %s (%s)\n", action.operation.c_str(),
-                        action.target.c_str(), action.detail.c_str());
+            std::printf("planned: %s %s (%s)\n", action.operation.c_str(), action.target.c_str(),
+                        action.detail.c_str());
         }
     }
     if (!options.dry_run) {
