@@ -477,6 +477,61 @@ TEST(ConfigResolverTest, DiagnosePolicyIgnoresNonConflictingSameFileKeys) {
     EXPECT_EQ(snapshot.values.at("lidar.port").as_int(), 57000);
 }
 
+TEST(ConfigResolverTest, ReportsAmbiguousEnvironmentVariable) {
+    param::ParamSchema schema;
+    EXPECT_TRUE(schema
+                    .add(make_spec("a.b_c", param::ParamType::kInt, param::ParamValue(1)))
+                    .ok());
+    EXPECT_TRUE(schema
+                    .add(make_spec("a_b.c", param::ParamType::kInt, param::ParamValue(2)))
+                    .ok());
+
+    test::TempConfigDir directory;
+    const auto file = directory.write("shared.yaml", "a:\n  b_c: 5\n");
+
+    MapEnvProvider env;
+    env.set("DIESEL_A_B_C", "77");
+
+    ConfigDocument document;
+    document.add_layer("shared", file);
+
+    const ConfigResolver resolver(schema);
+    ConfigSnapshot snapshot;
+    const param::ParamResult result = resolver.load(document, env, snapshot);
+
+    ASSERT_FALSE(result.ok());
+    ASSERT_EQ(result.errors().size(), 1u);
+    EXPECT_EQ(result.errors().front().code, param::ParamErrorCode::kInvalidSchema);
+    const std::string& message = result.errors().front().message;
+    EXPECT_NE(message.find("DIESEL_A_B_C"), std::string::npos);
+    EXPECT_NE(message.find("a.b_c"), std::string::npos);
+    EXPECT_NE(message.find("a_b.c"), std::string::npos);
+}
+
+TEST(ConfigResolverTest, AmbiguousPairAcceptedWhenVariableAbsent) {
+    param::ParamSchema schema;
+    EXPECT_TRUE(schema
+                    .add(make_spec("a.b_c", param::ParamType::kInt, param::ParamValue(1)))
+                    .ok());
+    EXPECT_TRUE(schema
+                    .add(make_spec("a_b.c", param::ParamType::kInt, param::ParamValue(2)))
+                    .ok());
+
+    test::TempConfigDir directory;
+    const auto file = directory.write("shared.yaml", "a:\n  b_c: 5\na_b:\n  c: 6\n");
+
+    const MapEnvProvider env;
+    ConfigDocument document;
+    document.add_layer("shared", file);
+
+    const ConfigResolver resolver(schema);
+    ConfigSnapshot snapshot;
+    // 未设置该变量时不构成歧义，两个参数各自从文件取值。
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+    EXPECT_EQ(snapshot.values.at("a.b_c").as_int(), 5);
+    EXPECT_EQ(snapshot.values.at("a_b.c").as_int(), 6);
+}
+
 TEST(ConfigResolverTest, RecordsEnvironmentOverridesInSuperseded) {
     test::TempConfigDir directory;
     const auto file = directory.write("shared.yaml", "camera:\n  width: 640\n");

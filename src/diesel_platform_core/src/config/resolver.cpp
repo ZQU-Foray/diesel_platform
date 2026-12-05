@@ -306,8 +306,8 @@ void load_file(const fs::path& file_path, const param::ParamSchema& schema, cons
 ///
 /// `normalize_env_key` 不是单射：`a.b_c` 与 `a_b.c` 都落到 `A_B_C`。旧实现逐
 /// spec 顺序覆盖，先写入的 `a.b_c` 会被后写入的 `a_b.c` 静默顶掉，且用户
-/// 无从得知。这里把「变量名 -> 拥有它的参数列表」先算出来，出现多个参数共用
-/// 同一变量时直接报错。
+/// 无从得知。这里把「变量名 -> 拥有它的参数列表」先算出来：出现多个参数共用
+/// 同一变量时直接报错，其余情况也用它判断多余变量。
 class EnvKeyIndex {
   public:
     EnvKeyIndex(const param::ParamSchema& schema, std::string_view prefix) {
@@ -325,6 +325,32 @@ class EnvKeyIndex {
   private:
     std::map<std::string, std::vector<std::string>, std::less<>> owners_;
 };
+
+/// @brief 检测归一化冲突；只在变量确实存在时报错（不打扰未使用的变量）。
+void check_env_ambiguity(const EnvKeyIndex& index, const EnvProvider& env,
+                         std::vector<param::ParamError>& errors, std::set<std::string>& reported) {
+    for (const auto& variable : env.names("")) {
+        const std::vector<std::string>* owners = index.owners(variable);
+        if (owners == nullptr || owners->size() < 2 || !env.get(variable).has_value()) {
+            continue;
+        }
+        if (!reported.insert(variable).second) {
+            continue;
+        }
+
+        std::string names;
+        for (const auto& owner : *owners) {
+            if (!names.empty()) {
+                names += " / ";
+            }
+            names += owner;
+        }
+        errors.push_back(param::detail::make_yaml_error(
+            param::ParamErrorCode::kInvalidSchema, variable,
+            "environment variable '" + variable + "' is ambiguous: it maps to " + names +
+                " ('.' and '_' both normalize to '_'; rename one of the parameters)"));
+    }
+}
 
 void apply_env_layer(const param::ParamSchema& schema, const EnvProvider& env,
                      const std::string& prefix, param::ParamValueMap& values,
@@ -475,6 +501,12 @@ param::ParamResult ConfigResolver::load(const ConfigDocument& document, const En
 
     if (document.enable_env_layer) {
         const EnvKeyIndex index(schema_, document.env_prefix);
+
+        std::set<std::string> reported;
+        check_env_ambiguity(index, env, errors, reported);
+        if (!reported.empty()) {
+            return param::ParamResult::failure(std::move(errors));
+        }
 
         // 严格未知键：前缀下既不属于任何参数、又确实存在于环境中的变量，
         // 说明用户敲错了参数名（旧实现静默忽略）。提供者若不支持枚举
