@@ -250,8 +250,18 @@ Result<void> LidarImpl::open_locked() {
 
         std::shared_ptr<CallbackSink> sink = std::make_shared<CallbackSink>();
         sink->queue = queue_;
-        sink->serial = config_.selector.serial;
-        sink->ip_address = config_.selector.ip_address;
+        // 只有配置了才发布副本；未配置的留空（nullptr），由 InfoChange 回调补齐。
+        if (!config_.selector.serial.empty()) {
+            std::atomic_store_explicit(
+                &sink->serial, std::make_shared<const std::string>(config_.selector.serial),
+                std::memory_order_release);
+        }
+        if (!config_.selector.ip_address.empty()) {
+            std::atomic_store_explicit(
+                &sink->ip_address,
+                std::make_shared<const std::string>(config_.selector.ip_address),
+                std::memory_order_release);
+        }
         sink->max_packet_bytes = static_cast<std::uint16_t>(config_.max_packet_bytes);
         sink->handle.store(expected_handle, std::memory_order_release);
         std::atomic_store_explicit(&sink_, std::move(sink), std::memory_order_release);
@@ -447,11 +457,15 @@ void LidarImpl::update_sensor_info_locked() {
     std::lock_guard<std::mutex> lock(info_mutex_);
     info_.vendor = "Livox";
     info_.model = model_name(dev_type);
-    info_.serial = sink_->serial;
+    const std::shared_ptr<const std::string> serial =
+        std::atomic_load_explicit(&sink_->serial, std::memory_order_acquire);
+    info_.serial = serial != nullptr ? *serial : std::string();
     info_.user_defined_name = config_.selector.user_defined_name;
     info_.firmware_version.clear();
     info_.transport = hal::Transport::kGigE;
-    info_.ip_address = sink_->ip_address.empty() ? config_.selector.ip_address : sink_->ip_address;
+    const std::shared_ptr<const std::string> ip =
+        std::atomic_load_explicit(&sink_->ip_address, std::memory_order_acquire);
+    info_.ip_address = (ip == nullptr || ip->empty()) ? config_.selector.ip_address : *ip;
     info_.frame_id = config_.frame_id;
 }
 

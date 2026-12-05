@@ -269,6 +269,71 @@ TEST_F(LidarTest, RoutesMultipleHandles) {
     EXPECT_EQ(api->uninit_calls, 1);
 }
 
+/// @brief 只按 serial 选择设备时，InfoChange 回调会**补写** sink 里的 serial。
+///
+/// 这条用例锁住 B7-7：回调线程补写与 `info()` / 选设备的并发读必须看到一致的字符串
+/// （副本交换），而不是读到正在被改写的 `std::string`。
+TEST_F(LidarTest, FillsSerialFromInfoChangeWhenOnlySerialConfigured) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    hal::LidarConfig config = make_config("", "lidar");
+    config.selector.serial = "SN-LATE";
+    ASSERT_TRUE(config.selector.ip_address.empty());
+    auto lidar = make_device(config, api);
+    ASSERT_NE(lidar, nullptr);
+    ASSERT_TRUE(lidar->open().ok());
+    EXPECT_TRUE(lidar->info().ip_address.empty());
+
+    // 设备上线时 SDK 才给出 IP：回调把它补进 sink。
+    constexpr std::uint32_t kSdkHandle = 0x0BADF00D;
+    api->emit_info(kSdkHandle, kMid360, "SN-LATE", "192.168.1.140");
+    ASSERT_TRUE(lidar->start().ok());
+
+    EXPECT_EQ(lidar->info().serial, "SN-LATE");
+    EXPECT_EQ(lidar->info().ip_address, "192.168.1.140");
+
+    api->emit_point_packet(kSdkHandle, kMid360, cloud_packet(0, 0, 1'000'000));
+    api->emit_point_packet(kSdkHandle, kMid360, cloud_packet(1, 0, 2'000'000));
+    hal::FrameLease<hal::PointCloudFrame> lease;
+    ASSERT_TRUE(lidar->read(lease, kReadTimeout).ok());
+    EXPECT_EQ(lease->frame_id, "lidar");
+}
+
+/// @brief `info()` 与 InfoChange 回调并发：反复读到的 serial 必须是完整且固定的值。
+TEST_F(LidarTest, InfoReadIsRaceFreeUnderConcurrentInfoChange) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.141";
+    const std::uint32_t handle = ipv4_to_handle(ip);
+    auto lidar = make_device(make_config(ip, "lidar"), api);
+    ASSERT_NE(lidar, nullptr);
+    ASSERT_TRUE(lidar->open().ok());
+    api->emit_info(handle, kMid360, "SN-RACE-0000000000", ip);
+    ASSERT_TRUE(lidar->start().ok());
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> bad{0};
+    std::thread reader([&] {
+        while (!stop.load(std::memory_order_acquire)) {
+            const hal::SensorInfo info = lidar->info();
+            if (info.ip_address != ip) {
+                bad.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (!info.serial.empty() && info.serial != "SN-RACE-0000000000") {
+                bad.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    });
+
+    // 回调线程并发把 serial/IP 补齐（SN 长度 > SSO 上限 15 字节，拷写会跨缓冲区）。
+    for (int round = 0; round < 200; ++round) {
+        api->emit_info(handle, kMid360, "SN-RACE-0000000000", ip);
+    }
+    stop.store(true, std::memory_order_release);
+    reader.join();
+
+    EXPECT_EQ(bad.load(), 0);
+    EXPECT_EQ(lidar->info().serial, "SN-RACE-0000000000");
+}
+
 TEST_F(LidarTest, RecoversAfterFailure) {
     auto api = std::make_shared<test::MockLivoxApi>();
     const std::string ip = "192.168.1.120";
