@@ -29,60 +29,50 @@ constexpr std::size_t kMaxErrorDetailSize = 64;
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
               "RoboLink 需要 IEEE 754 单精度浮点数");
 
-void append_u16(std::vector<std::uint8_t>& out, std::uint16_t value)
-{
+void append_u16(std::vector<std::uint8_t>& out, std::uint16_t value) {
     out.push_back(static_cast<std::uint8_t>(value));
     out.push_back(static_cast<std::uint8_t>(value >> 8));
 }
 // 每次移动到最右  小端序
-void append_u32(std::vector<std::uint8_t>& out, std::uint32_t value)
-{
+void append_u32(std::vector<std::uint8_t>& out, std::uint32_t value) {
     for (unsigned shift = 0; shift < 32; shift += 8) {
         out.push_back(static_cast<std::uint8_t>(value >> shift));
     }
 }
 
-void append_u64(std::vector<std::uint8_t>& out, std::uint64_t value)
-{
+void append_u64(std::vector<std::uint8_t>& out, std::uint64_t value) {
     for (unsigned shift = 0; shift < 64; shift += 8) {
         out.push_back(static_cast<std::uint8_t>(value >> shift));
     }
 }
 
-void append_f32(std::vector<std::uint8_t>& out, float value)
-{
+void append_f32(std::vector<std::uint8_t>& out, float value) {
     if (!std::isfinite(value)) { // 判断是否有效
         throw std::invalid_argument("控制快照含非有限浮点数");
     }
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits)); // 复制float原始位置
-    append_u32(out, bits);   // 小端序 写入
+    append_u32(out, bits);                    // 小端序 写入
 }
 
-std::uint16_t read_u16(const std::uint8_t* p)
-{
+std::uint16_t read_u16(const std::uint8_t* p) {
     return static_cast<std::uint16_t>(p[0]) |
            static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[1]) << 8);
 }
 
-std::uint32_t read_u32(const std::uint8_t* p)
-{
-    return static_cast<std::uint32_t>(p[0]) |
-           (static_cast<std::uint32_t>(p[1]) << 8) |
-           (static_cast<std::uint32_t>(p[2]) << 16) |
-           (static_cast<std::uint32_t>(p[3]) << 24);
+std::uint32_t read_u32(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
-float read_f32(const std::uint8_t* p)
-{
+float read_f32(const std::uint8_t* p) {
     const std::uint32_t bits = read_u32(p);
     float value = 0;
     std::memcpy(&value, &bits, sizeof(value));
     return value;
 }
 
-std::uint64_t read_u64(const std::uint8_t* p)
-{
+std::uint64_t read_u64(const std::uint8_t* p) {
     std::uint64_t value = 0;
     for (unsigned shift = 0; shift < 64; shift += 8) {
         value |= static_cast<std::uint64_t>(p[shift / 8]) << shift;
@@ -90,43 +80,57 @@ std::uint64_t read_u64(const std::uint8_t* p)
     return value;
 }
 
-bool payload_size_matches(std::uint8_t type, std::size_t size)
-{
+bool payload_size_matches(std::uint8_t type, std::size_t size) {
     switch (type) {
-    case 0x01: return size == kHelloSize;
-    case 0x02: return size == kHelloAckSize;
-    case 0x03: return size == 0;
-    case 0x04: return size == kAckSize;
-    case 0x05: return size >= 2 && size <= 2 + kMaxErrorDetailSize;
-    case 0x10: return size == kStatusCoreSize || size == kStatusFullSize;
-    case 0x20: return size == kControlPayloadSize;
-    case 0x30: return size == kGimbalAttitudeSize;
-    default: return false;
+    case 0x01:
+        return size == kHelloSize;
+    case 0x02:
+        return size == kHelloAckSize;
+    case 0x03:
+        return size == 0;
+    case 0x04:
+        return size == kAckSize;
+    case 0x05:
+        return size >= 2 && size <= 2 + kMaxErrorDetailSize;
+    case 0x10:
+        return size == kStatusCoreSize || size == kStatusFullSize;
+    case 0x20:
+        return size == kControlPayloadSize;
+    case 0x30:
+        return size == kGimbalAttitudeSize;
+    default:
+        return false;
     }
 }
 
-bool class_flags_match(std::uint8_t type, std::uint8_t flags)
-{
+bool class_flags_match(std::uint8_t type, std::uint8_t flags) {
     // 候选协议   按消息类检查槽位标志，避免双方把事件误当状态
     switch (type) {
-    case 0x01: return flags == 0x04;  // HELLO：事件
-    case 0x02: return flags == 0x0C;  // HELLO_ACK：事件响应
-    case 0x03: return flags == 0x00;  // HEARTBEAT：状态
-    case 0x04: return flags == 0x08;  // ACK：状态响应
-    case 0x05: return flags == 0x04;  // ERROR：事件
-    case 0x10: return flags == 0x00;  // SYSTEM_STATUS：状态
-    case 0x20: return flags == 0x02;  // CONTROL_SNAPSHOT：最新值
-    case 0x30: return flags == 0x00;  // GIMBAL_ATTITUDE：状态
-    default: return false;
+    case 0x01:
+        return flags == 0x04; // HELLO：事件
+    case 0x02:
+        return flags == 0x0C; // HELLO_ACK：事件响应
+    case 0x03:
+        return flags == 0x00; // HEARTBEAT：状态
+    case 0x04:
+        return flags == 0x08; // ACK：状态响应
+    case 0x05:
+        return flags == 0x04; // ERROR：事件
+    case 0x10:
+        return flags == 0x00; // SYSTEM_STATUS：状态
+    case 0x20:
+        return flags == 0x02; // CONTROL_SNAPSHOT：最新值
+    case 0x30:
+        return flags == 0x00; // GIMBAL_ATTITUDE：状态
+    default:
+        return false;
     }
 }
 
-}  // 匿名命名空间
+} // namespace
 
-std::vector<std::uint8_t> encode_frame(
-    std::uint16_t frame_seq, std::uint32_t timestamp_us,
-    const std::vector<RoboLinkSlot>& slots)
-{
+std::vector<std::uint8_t> encode_frame(std::uint16_t frame_seq, std::uint32_t timestamp_us,
+                                       const std::vector<RoboLinkSlot>& slots) {
     if (slots.size() > 255) {
         throw std::invalid_argument("槽位数量超过帧头可表示范围");
     }
@@ -150,14 +154,13 @@ std::vector<std::uint8_t> encode_frame(
     out.reserve(frame_size);
     out.push_back(0xD3);
     out.push_back(0x91);
-    out.push_back(0x02);  // 协议主版本。
-    out.push_back(static_cast<std::uint8_t>((has_ack ? 0x01 : 0) |
-                                            (slots.empty() ? 0x02 : 0)));
+    out.push_back(0x02); // 协议主版本。
+    out.push_back(static_cast<std::uint8_t>((has_ack ? 0x01 : 0) | (slots.empty() ? 0x02 : 0)));
     append_u16(out, static_cast<std::uint16_t>(frame_size));
     append_u16(out, frame_seq);
     append_u32(out, timestamp_us);
     out.push_back(static_cast<std::uint8_t>(slots.size()));
-    out.push_back(0);  // 帧头保留位。
+    out.push_back(0); // 帧头保留位。
 
     for (const auto& slot : slots) {
         out.push_back(slot.type);
@@ -170,15 +173,11 @@ std::vector<std::uint8_t> encode_frame(
     return out;
 }
 
-std::optional<std::vector<RoboLinkSlot>> decode_frame(
-    const std::vector<std::uint8_t>& frame)
-{
-    if (frame.size() < kHeaderSize + kCrcSize ||
-        frame.size() > kMaxFrameSize || frame[0] != 0xD3 ||
+std::optional<std::vector<RoboLinkSlot>> decode_frame(const std::vector<std::uint8_t>& frame) {
+    if (frame.size() < kHeaderSize + kCrcSize || frame.size() > kMaxFrameSize || frame[0] != 0xD3 ||
         frame[1] != 0x91 || frame[2] != 0x02 ||
         (frame[3] & static_cast<std::uint8_t>(~0x03u)) != 0 ||
-        read_u16(frame.data() + 4) != frame.size() ||
-        frame[13] != 0 ||
+        read_u16(frame.data() + 4) != frame.size() || frame[13] != 0 ||
         ((frame[3] & 0x02u) != 0) != (frame[12] == 0)) {
         return std::nullopt;
     }
@@ -194,46 +193,43 @@ std::optional<std::vector<RoboLinkSlot>> decode_frame(
     std::size_t offset = kHeaderSize;
     bool has_ack = false;
     for (std::size_t index = 0; index < frame[12]; ++index) {
-        if (offset + kSlotHeaderSize > frame.size() - kCrcSize) return std::nullopt;
+        if (offset + kSlotHeaderSize > frame.size() - kCrcSize)
+            return std::nullopt;
         RoboLinkSlot slot;
         slot.type = frame[offset];
         slot.flags = frame[offset + 1];
         slot.sequence = read_u16(frame.data() + offset + 2);
         const std::size_t payload_size = read_u16(frame.data() + offset + 4);
         offset += kSlotHeaderSize;
-        if (payload_size > kMaxPayloadSize ||
-            payload_size > frame.size() - kCrcSize - offset ||
+        if (payload_size > kMaxPayloadSize || payload_size > frame.size() - kCrcSize - offset ||
             (slot.flags & static_cast<std::uint8_t>(~0x0Fu)) != 0 ||
             !payload_size_matches(slot.type, payload_size) ||
-            !class_flags_match(slot.type, slot.flags)) return std::nullopt;
+            !class_flags_match(slot.type, slot.flags))
+            return std::nullopt;
         slot.payload.assign(frame.begin() + offset, frame.begin() + offset + payload_size);
         offset += payload_size;
         has_ack |= slot.type == 0x04;
         slots.push_back(std::move(slot));
     }
-    if (offset != frame.size() - kCrcSize ||
-        ((frame[3] & 0x01u) != 0) != has_ack) return std::nullopt;
+    if (offset != frame.size() - kCrcSize || ((frame[3] & 0x01u) != 0) != has_ack)
+        return std::nullopt;
     return slots;
 }
 
-std::vector<std::uint8_t> encode_single_slot_frame(
-    std::uint16_t frame_seq, std::uint32_t timestamp_us,
-    const RoboLinkSlot& slot)
-{
+std::vector<std::uint8_t> encode_single_slot_frame(std::uint16_t frame_seq,
+                                                   std::uint32_t timestamp_us,
+                                                   const RoboLinkSlot& slot) {
     return encode_frame(frame_seq, timestamp_us, {slot});
 }
 
-std::optional<RoboLinkSlot> decode_single_slot_frame(
-    const std::vector<std::uint8_t>& frame)
-{
+std::optional<RoboLinkSlot> decode_single_slot_frame(const std::vector<std::uint8_t>& frame) {
     const auto slots = decode_frame(frame);
-    if (!slots || slots->size() != 1) return std::nullopt;
+    if (!slots || slots->size() != 1)
+        return std::nullopt;
     return slots->front();
 }
 // 检查来源和模式和使能位是否符合目前协议
-std::vector<std::uint8_t> encode_control_snapshot_payload(
-    const ControlSnapshot& snapshot)
-{
+std::vector<std::uint8_t> encode_control_snapshot_payload(const ControlSnapshot& snapshot) {
     if (snapshot.source > 4 || snapshot.mode > 7 ||
         (snapshot.flags & static_cast<std::uint16_t>(~0x000Fu)) != 0) {
         throw std::invalid_argument("控制来源、模式或使能位非法");
@@ -254,24 +250,25 @@ std::vector<std::uint8_t> encode_control_snapshot_payload(
     append_f32(out, snapshot.gimbal_pitch_rate);
     append_f32(out, snapshot.friction_rads);
     append_f32(out, snapshot.feeder_rads);
-    append_u16(out, std::min<std::uint16_t>(snapshot.validity_hint_ms, 50));  // 有效期提示最多写入 50 ms；不能用提示值延长电控的硬超时
-    append_u16(out, 0);  // 载荷末尾的保留字段
+    append_u16(
+        out, std::min<std::uint16_t>(snapshot.validity_hint_ms,
+                                     50)); // 有效期提示最多写入 50 ms；不能用提示值延长电控的硬超时
+    append_u16(out, 0); // 载荷末尾的保留字段
     return out;
 }
 
-std::optional<SystemStatus> decode_system_status_payload(
-    const std::uint8_t* data, std::size_t size)
-{
-    if ((size != kStatusCoreSize && size != kStatusFullSize) || data == nullptr ||
-        data[7] != 0 || data[23] != 0 || data[22] > 3) {
+std::optional<SystemStatus> decode_system_status_payload(const std::uint8_t* data,
+                                                         std::size_t size) {
+    if ((size != kStatusCoreSize && size != kStatusFullSize) || data == nullptr || data[7] != 0 ||
+        data[23] != 0 || data[22] > 3) {
         return std::nullopt;
     }
 
     SystemStatus out;
     out.uptime_ms = read_u32(data);
-    out.mode = data[4] <= 7 ? data[4] : 6;  // 未知模式按 SAFETY。
-    out.control_source = data[5] <= 4 ? data[5] : 0;  // 未知来源按 NONE。
-    out.safety_state = data[6] <= 3 ? data[6] : 2;  // v0.2 §4.6：未知值按控制失联。
+    out.mode = data[4] <= 7 ? data[4] : 6;           // 未知模式按 SAFETY。
+    out.control_source = data[5] <= 4 ? data[5] : 0; // 未知来源按 NONE。
+    out.safety_state = data[6] <= 3 ? data[6] : 2;   // v0.2 §4.6：未知值按控制失联。
     out.last_rx_control_seq = read_u32(data + 8);
     out.last_accepted_control_seq = read_u32(data + 12);
     out.last_applied_control_seq = read_u32(data + 16);
@@ -296,10 +293,10 @@ std::optional<SystemStatus> decode_system_status_payload(
     return out;
 }
 
-std::optional<GimbalAttitude> decode_gimbal_attitude_payload(
-    const std::uint8_t* data, std::size_t size)
-{
-    if (data == nullptr || size != kGimbalAttitudeSize) return std::nullopt;
+std::optional<GimbalAttitude> decode_gimbal_attitude_payload(const std::uint8_t* data,
+                                                             std::size_t size) {
+    if (data == nullptr || size != kGimbalAttitudeSize)
+        return std::nullopt;
 
     GimbalAttitude out;
     out.sample_time_us = read_u32(data);
@@ -315,23 +312,25 @@ std::optional<GimbalAttitude> decode_gimbal_attitude_payload(
     if (out.attitude_valid) {
         float norm_sq = 0;
         for (const float component : out.quaternion_wxyz) {
-            if (!std::isfinite(component)) return std::nullopt;
+            if (!std::isfinite(component))
+                return std::nullopt;
             norm_sq += component * component;
         }
         for (const float component : out.gyro_rad_s) {
-            if (!std::isfinite(component)) return std::nullopt;
+            if (!std::isfinite(component))
+                return std::nullopt;
         }
         // 拒绝零向量等明显非法姿态；量化误差由后续姿态消费者处理。
-        if (!std::isfinite(norm_sq) || norm_sq <= 0) return std::nullopt;
+        if (!std::isfinite(norm_sq) || norm_sq <= 0)
+            return std::nullopt;
     }
     return out;
 }
 
-std::vector<std::uint8_t> encode_hello_payload(const Hello& message)
-{
+std::vector<std::uint8_t> encode_hello_payload(const Hello& message) {
     if (message.proto_ver_major != 2 || message.device_type > 1 ||
-        message.heartbeat_period_ms == 0 ||
-        message.max_frame_bytes < 96 || message.max_frame_bytes > 512) {
+        message.heartbeat_period_ms == 0 || message.max_frame_bytes < 96 ||
+        message.max_frame_bytes > 512) {
         throw std::invalid_argument("HELLO 版本、设备类型或周期非法");
     }
     std::vector<std::uint8_t> out;
@@ -348,10 +347,8 @@ std::vector<std::uint8_t> encode_hello_payload(const Hello& message)
     return out;
 }
 
-std::optional<Hello> decode_hello_payload(const std::uint8_t* data, std::size_t size)
-{
-    if (size != kHelloSize || data == nullptr || data[2] > 1 ||
-        read_u16(data + 20) < 96 ||
+std::optional<Hello> decode_hello_payload(const std::uint8_t* data, std::size_t size) {
+    if (size != kHelloSize || data == nullptr || data[2] > 1 || read_u16(data + 20) < 96 ||
         read_u16(data + 20) > 512) {
         return std::nullopt;
     }
@@ -368,10 +365,8 @@ std::optional<Hello> decode_hello_payload(const std::uint8_t* data, std::size_t 
     return out;
 }
 
-std::vector<std::uint8_t> encode_hello_ack_payload(const HelloAck& message)
-{
-    if (message.status > 2 ||
-        message.heartbeat_period_ms == 0) {
+std::vector<std::uint8_t> encode_hello_ack_payload(const HelloAck& message) {
+    if (message.status > 2 || message.heartbeat_period_ms == 0) {
         throw std::invalid_argument("HELLO_ACK 协商结果非法");
     }
     std::vector<std::uint8_t> out;
@@ -384,10 +379,8 @@ std::vector<std::uint8_t> encode_hello_ack_payload(const HelloAck& message)
     return out;
 }
 
-std::optional<HelloAck> decode_hello_ack_payload(const std::uint8_t* data, std::size_t size)
-{
-    if (size != kHelloAckSize || data == nullptr || data[3] > 2 ||
-        read_u16(data + 6) != 0) {
+std::optional<HelloAck> decode_hello_ack_payload(const std::uint8_t* data, std::size_t size) {
+    if (size != kHelloAckSize || data == nullptr || data[3] > 2 || read_u16(data + 6) != 0) {
         return std::nullopt;
     }
     HelloAck out;
@@ -398,8 +391,7 @@ std::optional<HelloAck> decode_hello_ack_payload(const std::uint8_t* data, std::
     return out;
 }
 
-std::vector<std::uint8_t> encode_ack_payload(const Ack& message)
-{
+std::vector<std::uint8_t> encode_ack_payload(const Ack& message) {
     if (message.ack_state > 3 || message.error_code > 5) {
         throw std::invalid_argument("ACK 状态或错误码非法");
     }
@@ -413,10 +405,9 @@ std::vector<std::uint8_t> encode_ack_payload(const Ack& message)
     return out;
 }
 
-std::optional<Ack> decode_ack_payload(const std::uint8_t* data, std::size_t size)
-{
-    if (size != kAckSize || data == nullptr || data[3] > 3 ||
-        read_u16(data + 4) > 5 || data[6] != 0) {
+std::optional<Ack> decode_ack_payload(const std::uint8_t* data, std::size_t size) {
+    if (size != kAckSize || data == nullptr || data[3] > 3 || read_u16(data + 4) > 5 ||
+        data[6] != 0) {
         return std::nullopt;
     }
     Ack out;
@@ -427,8 +418,7 @@ std::optional<Ack> decode_ack_payload(const std::uint8_t* data, std::size_t size
     return out;
 }
 
-std::vector<std::uint8_t> encode_error_payload(const ErrorMessage& message)
-{
+std::vector<std::uint8_t> encode_error_payload(const ErrorMessage& message) {
     if (message.error_code > 5 || message.detail.size() > kMaxErrorDetailSize) {
         throw std::invalid_argument("ERROR 错误码或详情长度非法");
     }
@@ -439,10 +429,8 @@ std::vector<std::uint8_t> encode_error_payload(const ErrorMessage& message)
     return out;
 }
 
-std::optional<ErrorMessage> decode_error_payload(const std::uint8_t* data, std::size_t size)
-{
-    if (size < 2 || size > 2 + kMaxErrorDetailSize || data == nullptr ||
-        read_u16(data) > 5) {
+std::optional<ErrorMessage> decode_error_payload(const std::uint8_t* data, std::size_t size) {
+    if (size < 2 || size > 2 + kMaxErrorDetailSize || data == nullptr || read_u16(data) > 5) {
         return std::nullopt;
     }
     ErrorMessage out;
@@ -451,21 +439,19 @@ std::optional<ErrorMessage> decode_error_payload(const std::uint8_t* data, std::
     return out;
 }
 // 生成完整帧
-std::vector<std::uint8_t> make_control_snapshot_frame(
-    std::uint16_t frame_seq, std::uint32_t timestamp_us,
-    std::uint16_t message_seq, const ControlSnapshot& snapshot)
-{
+std::vector<std::uint8_t> make_control_snapshot_frame(std::uint16_t frame_seq,
+                                                      std::uint32_t timestamp_us,
+                                                      std::uint16_t message_seq,
+                                                      const ControlSnapshot& snapshot) {
     RoboLinkSlot slot;
-    slot.type = 0x20;    // 声明是控制指令
-    slot.flags = 0x02;  // 控制快照属于 LATEST 类。
-    slot.sequence = message_seq;  // 消息编号
+    slot.type = 0x20;            // 声明是控制指令
+    slot.flags = 0x02;           // 控制快照属于 LATEST 类。
+    slot.sequence = message_seq; // 消息编号
     slot.payload = encode_control_snapshot_payload(snapshot);
     return encode_single_slot_frame(frame_seq, timestamp_us, slot);
 }
 
-std::optional<SystemStatus> decode_system_status_frame(
-    const std::vector<std::uint8_t>& frame)
-{
+std::optional<SystemStatus> decode_system_status_frame(const std::vector<std::uint8_t>& frame) {
     const auto slot = decode_single_slot_frame(frame);
     if (!slot.has_value() || slot->type != 0x10 || slot->flags != 0) {
         return std::nullopt;
@@ -473,4 +459,4 @@ std::optional<SystemStatus> decode_system_status_frame(
     return decode_system_status_payload(slot->payload.data(), slot->payload.size());
 }
 
-}  // namespace diesel::platform::link
+} // namespace diesel::platform::link
