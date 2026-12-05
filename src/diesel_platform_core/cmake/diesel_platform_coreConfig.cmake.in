@@ -3,6 +3,19 @@
 include(CMakeFindDependencyMacro)
 find_dependency(yaml-cpp)
 
+# yaml-cpp 0.7 只导出裸名 `yaml-cpp`，新版本导出 `yaml-cpp::yaml-cpp`；
+# 本包导出的 target 一律引用后者，这里补齐缺失的那一个名字。
+if(NOT TARGET yaml-cpp::yaml-cpp)
+    add_library(yaml-cpp::yaml-cpp INTERFACE IMPORTED)
+    set_target_properties(yaml-cpp::yaml-cpp PROPERTIES
+        INTERFACE_LINK_LIBRARIES yaml-cpp)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/diesel_platform_coreTargets.cmake")
+
+# 特权网络 helper 的安装路径：本包独占定义（core 的 CMakeLists.txt 里
+# DIESEL_HELPER_PATH_REL），驱动侧从这里派生编译期默认值，不再各自拼路径。
+# PATH_VARS 生成的 PACKAGE_ 前缀变量以 PACKAGE_PREFIX_DIR 为准，随安装前缀重定位。
+set(DIESEL_PLATFORM_NET_HELPER "@PACKAGE_DIESEL_PLATFORM_NET_HELPER@")
 
 check_required_components(diesel_platform_core)
