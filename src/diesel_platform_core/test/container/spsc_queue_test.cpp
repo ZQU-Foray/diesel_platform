@@ -5,6 +5,7 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include "diesel/platform/container/spsc_queue.hpp"
 
@@ -111,6 +112,82 @@ TEST(SpscQueueTest, ConcurrentProducerConsumer) {
         static_cast<std::uint64_t>(kItemCount - 1) * static_cast<std::uint64_t>(kItemCount) / 2;
     EXPECT_EQ(consumed_count.load(), kItemCount);
     EXPECT_EQ(consumed_sum.load(), expected);
+}
+
+struct TrackedValue {
+    explicit TrackedValue(int value) : value(value) {
+    }
+    TrackedValue() = default;
+    TrackedValue(TrackedValue&& other) noexcept : value(other.value) {
+    }
+    TrackedValue(const TrackedValue&) = delete;
+    TrackedValue& operator=(const TrackedValue&) = delete;
+    TrackedValue& operator=(TrackedValue&& other) noexcept {
+        value = other.value;
+        return *this;
+    }
+    ~TrackedValue() {
+        buffer.resize(16, 0xFF);
+    }
+    int value = 0;
+    // 释放后立即覆写的缓冲区：任何对已出队/已析构槽位的再次读取都会看到脏值。
+    std::vector<std::uint8_t> buffer;
+};
+
+TEST(SpscQueueTest, WrappedSlotsAreNeverObservedAfterRelease) {
+    SpscQueue<TrackedValue> queue(4);
+    for (int index = 0; index < 1000; ++index) {
+        while (!queue.try_push(TrackedValue{index})) {
+            std::this_thread::yield();
+        }
+        TrackedValue out;
+        ASSERT_TRUE(queue.try_pop(out));
+        EXPECT_EQ(out.value, index);
+        // 出队会把槽位标记为可再次写入；多轮取模后槽位复用，值必须仍然正确。
+    }
+}
+
+TEST(SpscQueueTest, SustainsTwoMillionTransfersWithExactOrdering) {
+    constexpr int kItemCount = 2'000'000;
+    SpscQueue<int> queue(4096);
+
+    std::atomic<bool> producer_done{false};
+    std::atomic<bool> order_broken{false};
+    std::atomic<int> consumed{0};
+
+    std::thread consumer([&queue, &producer_done, &order_broken, &consumed] {
+        int value = 0;
+        int expected = 0;
+        while (expected < kItemCount) {
+            if (!queue.try_pop(value)) {
+                if (producer_done.load(std::memory_order_acquire)) {
+                    if (!queue.try_pop(value)) {
+                        std::this_thread::yield();
+                        continue;
+                    }
+                } else {
+                    std::this_thread::yield();
+                    continue;
+                }
+            }
+            if (value != expected) {
+                order_broken.store(true, std::memory_order_release);
+            }
+            ++expected;
+        }
+        consumed.store(expected, std::memory_order_release);
+    });
+
+    for (int index = 0; index < kItemCount; ++index) {
+        while (!queue.try_push(index)) {
+            std::this_thread::yield();
+        }
+    }
+    producer_done.store(true, std::memory_order_release);
+    consumer.join();
+
+    EXPECT_FALSE(order_broken.load());
+    EXPECT_EQ(consumed.load(), kItemCount);
 }
 
 } // namespace

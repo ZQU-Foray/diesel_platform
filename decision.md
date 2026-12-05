@@ -845,3 +845,169 @@ Decision:
 Reason: 频率不可用可以降级，但现场必须区分型号不支持与实际读取错误。
 不改变公共HAL接口、默认时间源或跨设备时钟语义。日期作为独立新条目记录，
 不把本次修订插入2026-10旧条目造成时间歧义。
+
+## Decision
+
+Date: 2026-12-05
+
+Context:（B3-1）`ConfigResolver::load_file` 对 include 递归没有任何上限，循环引用靠
+`std::set<std::string> stack` 检测。B0-1 验收期间漏看的路径上，用户写了一个
+自包含链（f0 → f1 → … → fN）时深度无界：ASan 下 237 帧后
+`AddressSanitizer: stack-overflow`，进程 139 退出；正常构建则是 SIGSEGV，
+没有一行可读错误。
+
+Decision: `ConfigDocument` 新增两个旋钮 `max_include_depth = 32`、
+`max_include_files = 1000`；每次 `load()` 为每层新建 `LoadBudget`，超限即
+`kSourceFailure` 并写清限制值与旋钮名。深度检查放在循环引用检查**之前**。
+
+Reason:
+- 32 的依据是真实配置栈：`shared.yaml` → 机型 → 单机，加条件分支最多 4 层，
+  留一个数量级余量，远低于 237 帧的崩溃点；1000 个文件按"每次 reload 全量读取"
+  估算，正常配置是百级以内，1000 只拦病态用例；
+- 检查必须先于循环检测：菱形 include（A→B、A→C、B→C）在"先查循环"的实现里
+  没问题，但"自包含链"若先查循环，错误消息会变成 `include cycle detected`，
+  既误导用户（没有循环）又拿不到限制信息；
+- 上限做成旋钮而不是硬编码常量，测试可以把 32/1000 压到 3/2 秒级验证边界。
+
+Alternatives:
+- 只设深度上限、不设文件数：并发 include 的"宽树"仍可耗尽时间/内存；
+- 用迭代式（显式栈）加载代替递归：能从根上消除栈溢出，但要把
+  `load_file` 的"先解析 include 再写值"顺序、`stack` 生命周期与错误位置
+  全部重写，收益小于风险；
+- 把上限写死为常量：测试无法在秒级覆盖边界。
+
+Rejected:
+- 不设上限只捕获 SIGSEGV：不是错误处理，且拿不到出错 include 链。
+
+## 已确认遗留
+- 错误只报"深度超限"并指向触发超限的那一层文件，不打印完整 include 链；
+  需要时可由 `-la` 日志补齐，当前错误消息已足够定位。
+
+## Decision
+
+Date: 2026-12-05
+
+Context:（B3-2）`ParamSpec::hot_reloadable` 默认 `true`，而相机 42 个键里只有部分能经
+`Camera::apply` 真正下发。用户热改 `camera.serial` 会成功、日志干净、设备行为
+不变——"接受但永不生效"是最难排查的一类现场问题。同时 `CameraTuning` 与
+`ParamChange` 之间没有任何库内映射，驱动只能各自抄一份键名表，`-1` 哨兵语义
+散落各处。
+
+Decision: `hot_reloadable` 默认改为 `false`；`make_camera_param_schema()` 对
+16 个有下发路径的键显式置 `true`；新增公共 API
+`hal::bind_camera_tuning(schema, changes)` 与 `hal::tuning_key_spec(schema, name)`。
+
+Reason:
+- 在"默认可热改"与"默认不可热改"之间，后者是安全默认：漏标会导致一次明确的
+  `kNotHotReloadable` 拒绝（可观测、可修），前者会导致一次静默失效（不可观测）；
+- 不引入 `-1` 哨兵作为库级约定：`CameraTuning` 已经是双层 `optional`，
+  "负值=清除"由 `bind_camera_tuning` 统一解释一次，驱动不再各自判断；
+- 映射从 schema 推导（而非另写一张表），"级"列与 `hot_reloadable` 只有一个来源。
+
+Alternatives:
+- 保持默认 `true`，改为在驱动 `apply` 里对不支持的键记警告：警告会被日志淹没，
+  且 `ParamManager` 侧仍认为它已生效；
+- 把 `hot_reloadable` 设为必填（去掉默认值）：全部既有 `ParamSpec` 构造点都要改，
+  收益与默认 `false` 相同而改动面更大。
+
+Rejected:
+- 保留 `-1` 哨兵并写进公共头文件：`CameraTuning` 已能表达"清除"，
+  再叠加哨兵会出现两种"清除"写法。
+
+## Decision
+
+Date: 2026-12-05
+
+Context:（B3-3）env 层只遍历 schema 中声明的参数，环境里多写的 `DIESEL_CAMRA_WIDTH`
+被静默忽略（拼错等于没配）；include 图里两个文件同时给 `camera.width` 时，
+后者静默覆盖前者，`provenance` 只留下胜者，无法回答"是谁被顶掉了"。
+
+Decision: `EnvProvider` 增加非破坏性的
+`virtual std::vector<std::string> names(std::string_view prefix) const { return {}; }`；
+`MapEnvProvider`/`ProcessEnvProvider` 实现之。未认领的 `DIESEL_*` 报
+`kUnknownParam`；跨文件/跨层覆盖记入新增的 `ConfigSnapshot::superseded`
+（`name`/`source`/`layer`）；新增 `ConfigDocument::ConflictPolicy`：
+`kApplyInOrder`（默认，保持已发布语义 + 记录 superseded）与 `kDiagnose`
+（本层内同键跨文件即报 `kDuplicateParam`）。
+
+Reason:
+- `names()` 带默认实现，第三方 `EnvProvider` 不需要改就能编译，只有实现了它的
+  提供者才有"多余变量"检查——检查能力随能力声明开启，而不是要求所有人升级；
+- 默认仍是"后者覆盖"而不是直接报错：分层覆盖是配置栈的核心手段，`kDiagnose`
+  只为 CI/现场诊断准备；
+- `kDiagnose` 只查"本层内跨文件"重复：同一文件经菱形 include 被读两次是合法
+  且常见的组织方式，不能算冲突。
+
+Alternatives:
+- 一律严格（任何重复键都报错）：`shared.yaml` + 机型覆盖是文档明确支持的用法，
+  一刀切会把正常配置判死；
+- 只记录不报错：CI 里永远不会有人去看 `superseded`。
+
+Rejected:
+- 用 `std::set<std::string>` 记录"已见过"的键（不考虑层）：会把跨层覆盖误报成冲突。
+
+## Decision
+
+Date: 2026-12-05
+
+Context:（B3-4）`normalize_env_key` 把 `.` 与 `_` 都映射成 `_`，于是 `a.b_c` 与
+`a_b.c` 共用 `DIESEL_A_B_C`。`apply_env_layer` 按 schema 顺序写值，后写入者
+胜出；若两者类型不同还会报一条与真实原因无关的 `kTypeMismatch`。
+
+Decision: 新增 `EnvKeyIndex`（变量名 → 拥有它的参数列表）。env 层应用前检查，
+**仅当该变量确实存在于环境中**时报 `kInvalidSchema`，消息写明变量名、
+两个冲突参数名与规则 `'.' and '_' both normalize to '_'; rename one of the parameters`。
+
+Reason:
+- 参数名规则（点分段 + 下划线）已经是已发布契约，改成"禁止下划线段"会打断
+  `hot_reload_example`、`serial.port` 等既有键与上游配置，破坏面远大于收益；
+- 改为不可歧义编码（如 `.`→`__`）会改变全部用户的环境变量名，是破坏性变更，
+  且要靠文档让用户重学，而碰撞本身极其罕见——只在碰撞发生时报错是性价比最高的解；
+- 未设置的变量不构成歧义：只声明两个"会碰撞"的参数（例如同一 schema 里
+  `a.b_c` 与 `a_b.c` 都存在，但没人用环境变量配它们）不应失败。
+
+Alternatives:
+- 无条件报错（即使变量不存在）：schema 里合法的两个参数名会让整个加载失败，
+  等于禁止这类命名组合，比现状更严苛；
+- 只发警告：与 B3-3 同理，警告不会阻止错误的生效。
+
+Rejected:
+- 按 schema 顺序"先到先得"（当前行为）：结果依赖声明顺序，且没有信号。
+
+## Decision
+
+Date: 2026-12-05
+
+Context:（B3-5）`schema_json` 把点分参数名当作属性名（`"camera.width": {...}`），而
+YAML 写的是嵌套映射；再配上 `additionalProperties: false`，任何合法配置都会被
+判为"未知键 camera"。这份 schema 本来只供 IDE 提示，但如果它连合法文件都标红，
+就等于没有。
+
+Decision: 由点分名构建前缀树后渲染嵌套 `properties`；参数路径上同时有子参数时
+（`a` 与 `a.b` 并存）用 `allOf` 承载叶子约束；全部层级使用
+`unevaluatedProperties: false`；根补 `$id`、`required: ["include"]` 与 include
+子树。文件头 `description` 明确写出"仅用于 IDE 提示与结构校验，运行期校验以
+`ConfigResolver` 为准"。
+
+Reason:
+- `unevaluatedProperties` 的 annotations 会沿 `allOf` 与子 schema 传播，
+  因此 `camera: {width: 1920}` 与 `"camera.width": 1920` 两种写法都能通过，
+  同时根级的未声明属性仍会被拦下；
+- 不使用 `additionalProperties`：它不做跨 sibling 的 annotations 合并，
+  嵌套映射在子 schema 里会被误判为未声明；
+- 这份 schema 与运行期校验存在**已知且刻意**的差距（运行期还做类型宽化、
+  环境变量层映射、跨字段约束），不假装等价，用 `description` 讲清楚。
+
+Alternatives:
+- 放弃 JSON Schema、只导出 JSON 形式的参数清单：IDE 完全没有提示能力；
+- 只导出点分结构并标注"仅供 IDE"：仍会对合法配置文件标红，属于负资产。
+
+Rejected:
+- 让运行时也用这份 schema 校验：等于在 C++ 里重实现一份 JSON Schema 解释器，
+  与 `ConfigResolver` 的语义（宽化、env 层、`include`）不可对齐。
+
+## 已确认遗留
+- 点分残写（YAML 里直接写 `"camera.width": 1920`）在根级会被判为未声明的
+  `camera.width` 属性而报错；但 `camera: {"width": 1920}` 这类混排仍能通过。
+  `ConfigResolver::flatten` 两者都接受——这是刻意的宽容，不是漏检。
+- 树形 schema 体积约 11.8 KB（点分版远小），导出文件用于 IDE 时体积不是瓶颈。

@@ -113,6 +113,15 @@ else()
 endif()
 target_link_libraries(diesel_platform_core PUBLIC ${DIESEL_YAML_CPP_TARGET})
 
+# 安装接口里只留 yaml-cpp::yaml-cpp：上游导出版本新旧不一（0.7 导出 yaml-cpp，
+# 新版本导出 yaml-cpp::yaml-cpp），若把裸名写进导出文件，下游拿不到同名 ALIAS
+# 时会退化成 `-lyaml-cpp` 这种库名搜索。Config 文件保证同名 ALIAS 一定存在。
+if(NOT TARGET yaml-cpp::yaml-cpp)
+    add_library(yaml-cpp::yaml-cpp ALIAS yaml-cpp)
+endif()
+set_target_properties(diesel_platform_core PROPERTIES
+    INTERFACE_LINK_LIBRARIES "$<BUILD_INTERFACE:${DIESEL_YAML_CPP_TARGET}>;yaml-cpp::yaml-cpp")
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(diesel_platform_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -155,6 +164,8 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         PRIVATE diesel_platform_link diesel_platform_net diesel_platform_hal
                 diesel_platform_core GTest::gtest_main
     )
+    # 测试公共工具按 `#include "support/xxx.hpp"` 引用，根为测试源码目录。
+    target_include_directories(diesel_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(diesel_platform_tests PRIVATE -Wall -Wextra -Wpedantic)

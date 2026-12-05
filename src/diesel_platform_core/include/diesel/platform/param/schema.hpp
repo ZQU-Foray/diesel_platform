@@ -37,8 +37,15 @@ struct ParamSpec {
     /// @brief 单位（物理量建议填写，例如 `m/s`、`rad`）。
     std::string unit;
 
-    /// @brief 是否允许热加载修改。启动期初始加载不受此限制。
-    bool hot_reloadable = true;
+    /**
+     * @brief 是否允许热加载修改；启动期初始加载不受此限制。
+     *
+     * 默认 `false`：热加载只能改**显式声明为 `true`** 的参数。旧默认值 `true`
+     * 意味着任何新加的规格都自动可热改，而驱动侧只有几十个键有真正的运行时
+     * 下发路径（`Camera::apply(CameraTuning)`），其余键热改会被静默接受却永远
+     * 不生效。安全默认 + 逐键放行，见 `decision.md` 的 B3-2 决策。
+     */
+    bool hot_reloadable = false;
 
     /// @brief 数值下界（含）。仅对 `kInt` / `kDouble` 有效。
     std::optional<ParamValue> minimum;

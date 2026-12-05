@@ -44,7 +44,7 @@
 │   │   │   ├── time/            Duration · Timestamp · Clock
 │   │   │   ├── param/           schema · snapshot · store · source · manager
 │   │   │   ├── result/          ErrorCode · Error · Result<T>
-│   │   │   ├── container/       有界 SPSC 队列（header-only）
+│   │   │   ├── container/       有界 SPSC 队列（header-only，每槽原子序号配对）
 │   │   │   ├── config/          document · resolver · snapshot · exporter · tool
 │   │   │   ├── hal/             Device · Camera · Lidar · 帧 · FrameLease/FramePool · ConfigBinder
 │   │   │   └── link/            UsbCdcPort · CRC · 组帧 · 帧解析 · 消息编解码 · HostLink
@@ -57,6 +57,7 @@
 │   │   │   ├── link/            USB CDC 设备 · CRC-32 · 帧/字节流 · 编解码 · 主机链路
 │   │   │   └── hal/config_binder.cpp
 │   │   ├── test/
+│   │   │   ├── support/         跨进程唯一临时路径（unique_temp_path.hpp）
 │   │   │   ├── time/            时钟单测
 │   │   │   ├── param/           参数系统单测
 │   │   │   ├── result/          错误码 / Result 单测
@@ -64,7 +65,7 @@
 │   │   │   ├── config/          分层 / include / env / 导出单测
 │   │   │   ├── net/             MTU / 计划 / 回滚 / 跨桥 / bootstrap 单测
 │   │   │   ├── link/            设备生命周期 · CRC · 组帧 · 解析 · 编解码 · 链路单测
-│   │   │   └── hal/             类型 / 帧池与租约 / ConfigBinder / Fake 传感器单测
+│   │   │   └── hal/             类型 / 帧池与租约 / ConfigBinder（含 bind_camera_tuning） / Fake 传感器单测
 │   │   ├── apps/diesel_net_helper.cpp  特权网络自举 helper（pkexec）
 │   │   └── data/polkit/         polkit 动作与可选免密规则
 │   ├── diesel_platform_driver_livox/  Livox SDK2 驱动（纯 CMake，不依赖 ROS）
