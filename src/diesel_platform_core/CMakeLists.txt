@@ -164,7 +164,13 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/link/robolink_codec_test.cpp
         test/link/robolink_byte_channel_test.cpp
         test/link/robolink_host_link_test.cpp
+        test/link/robolink_golden_vector_test.cpp
+        test/link/robolink_validation_matrix_test.cpp
     )
+    # RoboLink v0.2 黄金向量：拷贝自 foray_mcu/test/data/robolink/golden_v0_2.txt，
+    # 来源与 sha256 见 test/link/data/README.md。
+    target_compile_definitions(diesel_platform_tests PRIVATE
+        DIESEL_ROBOLINK_GOLDEN_FILE="${CMAKE_CURRENT_SOURCE_DIR}/test/link/data/golden_v0_2.txt")
     # 测试公共工具按 `#include "support/xxx.hpp"` 引用，根为测试源码目录。
     target_include_directories(diesel_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
     target_link_libraries(diesel_platform_tests
