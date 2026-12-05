@@ -496,7 +496,8 @@ MVS 侧可用信息：
   `diesel_hikvision_backend_objects`（ON 时 `mvs_api_real.cpp`，OFF 时 `mvs_api_stub.cpp`），
   合成 `diesel_platform_driver_hikvision`，ALIAS `diesel_platform::driver_hikvision`，
   导出 `DIESEL_DRIVER_HIKVISION_HAS_SDK=0/1`；
-  静态库时通过 Config.cmake.in 的 `find_dependency(MVS)` 重定位。
+  只有 ON 静态库才通过 Config.cmake.in 的 `find_dependency(MVS)` 重定位；OFF 构建在
+  无 MVS 的机器上可直接配置成功。
 - 部署（补进 `driver_deployment.md` §4）：
   - MVS 安装包提供 `/opt/MVS` 与 udev 规则，普通用户权限依赖它；
   - GigE：巨帧 MTU ≥ 9014，网段与相机一致；

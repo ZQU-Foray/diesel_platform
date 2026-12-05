@@ -112,21 +112,18 @@ target_include_directories(diesel_platform_core
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-if(TARGET yaml-cpp::yaml-cpp)
-    set(DIESEL_YAML_CPP_TARGET yaml-cpp::yaml-cpp)
-else()
-    set(DIESEL_YAML_CPP_TARGET yaml-cpp)
-endif()
-target_link_libraries(diesel_platform_core PUBLIC ${DIESEL_YAML_CPP_TARGET})
-
-# 安装接口里只留 yaml-cpp::yaml-cpp：上游导出版本新旧不一（0.7 导出 yaml-cpp，
-# 新版本导出 yaml-cpp::yaml-cpp），若把裸名写进导出文件，下游拿不到同名 ALIAS
-# 时会退化成 `-lyaml-cpp` 这种库名搜索。Config 文件保证同名 ALIAS 一定存在。
+# yaml-cpp 的名字跨版本不一致：本机 0.7 只导出裸名 `yaml-cpp`，新版本给
+# `yaml-cpp::yaml-cpp`。两个坑都实测过：裸名写进导出文件会让下游退化成
+# `-lyaml-cpp` 库名搜索；用 ALIAS 补命名空间名又会被导出器改回裸名。
+# 因此：构建树用 INTERFACE IMPORTED 补出命名空间名（导出器不会改写它），
+# 链接接口直接写 `yaml-cpp::yaml-cpp`，导出文件与下游保持同一个名字；
+# 下游的补名在 diesel_platform_coreConfig.cmake.in 里做同样的事。
 if(NOT TARGET yaml-cpp::yaml-cpp)
-    add_library(yaml-cpp::yaml-cpp ALIAS yaml-cpp)
+    add_library(yaml-cpp::yaml-cpp INTERFACE IMPORTED)
+    set_target_properties(yaml-cpp::yaml-cpp PROPERTIES
+        INTERFACE_LINK_LIBRARIES yaml-cpp)
 endif()
-set_target_properties(diesel_platform_core PROPERTIES
-    INTERFACE_LINK_LIBRARIES "$<BUILD_INTERFACE:${DIESEL_YAML_CPP_TARGET}>;yaml-cpp::yaml-cpp")
+target_link_libraries(diesel_platform_core PUBLIC yaml-cpp::yaml-cpp)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(diesel_platform_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -192,6 +189,14 @@ install(FILES package.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME})
 
 # 特权网络 helper：只能由 pkexec/polkit 以 root 启动，安装到 libexec 避免被
 # 普通用户直接调用；实际参数白名单在工具内校验。
+#
+# 目录只在这里定义一次：驱动侧（diesel_lidar_up / diesel_hikvision_up）不拼路径，
+# 而是用 find_package(diesel_platform_core) 得到的 DIESEL_PLATFORM_NET_HELPER
+# （见 cmake/diesel_platform_coreConfig.cmake.in）作为编译期默认值。
+set(DIESEL_HELPER_PATH_REL
+    "${CMAKE_INSTALL_LIBEXECDIR}/${PROJECT_NAME}/diesel-net-helper")
+# 构建期给当前前缀下的绝对路径；安装后的包由 Config 在下游前缀下重新解析。
+set(DIESEL_PLATFORM_NET_HELPER "${CMAKE_INSTALL_PREFIX}/${DIESEL_HELPER_PATH_REL}")
 add_executable(diesel-net-helper apps/diesel_net_helper.cpp)
 target_link_libraries(diesel-net-helper PRIVATE diesel_platform_net)
 # 授权判定函数是 net 库的内部实现（src/net/polkit.hpp），helper 直接复用同一份。
@@ -202,8 +207,7 @@ endif()
 install(TARGETS diesel-net-helper RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/${PROJECT_NAME})
 
 # polkit：把 helper 注册成 org.diesel.netconfig.bootstrap，pkexec 只放行该程序。
-set(DIESEL_HELPER_PATH
-    "${CMAKE_INSTALL_FULL_LIBEXECDIR}/${PROJECT_NAME}/diesel-net-helper")
+set(DIESEL_HELPER_PATH "${DIESEL_PLATFORM_NET_HELPER}")
 configure_file(data/polkit/org.diesel.netconfig.policy.in
     ${CMAKE_CURRENT_BINARY_DIR}/org.diesel.netconfig.policy
     @ONLY)
@@ -234,10 +238,14 @@ install(EXPORT diesel_platform_coreTargets
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/diesel_platform_core
 )
 
+# ${CMAKE_INSTALL_PREFIX} 不会随 configure_package_config_file 的 @PACKAGE_INIT@
+# 重定位；用 PATH_VARS 把 helper 路径换算成 PACKAGE_PREFIX_DIR 派生值，下游用
+# --prefix / CPack 换前缀时导出的路径跟着变。
 configure_package_config_file(
     cmake/diesel_platform_coreConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/diesel_platform_coreConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/diesel_platform_core
+    PATH_VARS DIESEL_PLATFORM_NET_HELPER
 )
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/diesel_platform_coreConfigVersion.cmake

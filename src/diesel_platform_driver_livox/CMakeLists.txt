@@ -212,9 +212,10 @@ if(DIESEL_LIVOX_BUILD_TOOLS)
 
     # 一键编排：网络自举（可经 pkexec）+ 驱动启动 + 读帧健康确认。
     add_executable(diesel_lidar_up apps/lidar_up.cpp)
-    # 安装后的 helper 不在 PATH 里，编译期给一个默认绝对路径。
+    # 安装后的 helper 不在 PATH 里，编译期给一个默认绝对路径；路径由 core 包
+    # 导出（DIESEL_PLATFORM_NET_HELPER），这里不重复拼目录名。
     target_compile_definitions(diesel_lidar_up PRIVATE
-        DIESEL_NET_HELPER_DEFAULT="${CMAKE_INSTALL_FULL_LIBEXECDIR}/diesel_platform/diesel-net-helper")
+        DIESEL_NET_HELPER_DEFAULT="${DIESEL_PLATFORM_NET_HELPER}")
     target_link_libraries(diesel_lidar_up
         PRIVATE diesel_platform_driver_livox diesel_platform::net)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

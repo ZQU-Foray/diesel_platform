@@ -348,7 +348,9 @@ Decision:
 - `DIESEL_DRIVER_LIVOX_HAS_SDK` 作为最终 target 的 PUBLIC 定义（0/1），
   描述已安装产物能力；下游用 `#if` 判断；
 - 静态库的 SDK 依赖以 `$<LINK_ONLY:LivoxSDK2::shared>` 导出，
-  下游由包 Config 的 `find_dependency(LivoxSDK2)` 重新定位。
+  下游由包 Config 的 `find_dependency(LivoxSDK2)` 重新定位；**仅当构建期真的
+  链接了 SDK**（`DIESEL_DRIVER_LIVOX_HAS_SDK=1` 且静态库）才要求，SDK OFF
+  的安装包在无 SDK 机器上可直接 `find_package`。
 
 Reason:
 - 符合组织规范：不提交厂商 SDK、不使用 submodule、不做无必要的 fork；
