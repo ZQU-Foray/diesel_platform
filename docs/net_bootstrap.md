@@ -45,7 +45,11 @@ NetworkManager 凭据、巨帧 MTU、设备 IP 与主机端口。手工 `ip link
 ## 3. 特权边界
 
 - 不写 setuid 程序；root 权限只来自 polkit/pkexec；
-- `diesel-net-helper` 安装到 `libexec`，参数只有
+- `diesel-net-helper` 安装到 `<prefix>/libexec/diesel_platform_core/`（默认前缀下
+  即 `/usr/libexec/diesel_platform_core/`）。该目录名只在 core 的
+  `CMakeLists.txt` 定义一次，core 的包配置导出变量 `DIESEL_PLATFORM_NET_HELPER`
+  给出绝对路径，`diesel_lidar_up` / `diesel_hikvision_up` 在编译期从它派生默认值；
+  参数只有
   iface/bridge/host-ip/prefix/mtu/allow-reassign-master，名字走白名单
   （`[A-Za-z0-9_.-]`、≤15 字符），IP 走 `Ipv4::parse`，MTU 限制 576–65535
   （576 = RFC 791 最小重组缓冲区，65535 = 16 位上限）；

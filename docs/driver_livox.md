@@ -206,7 +206,8 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
 - TSan：30/30 通过（mock 的 `uninit()` 模拟 SDK 等待回调归零）；
 - `ldd`：core 测试不出现 Livox SDK；backend 测试在 ON 下链接 SDK；
 - 安装后下游 `find_package(diesel_platform_driver_livox)` 可链接
-  `diesel_platform::driver_livox`；ON 静态库经 `find_dependency(LivoxSDK2)` 重新定位。
+  `diesel_platform::driver_livox`；只有 ON 静态库才经 `find_dependency(LivoxSDK2)`
+  重新定位，OFF 构建在无 SDK 的机器上可直接配置成功。
 
 ## 11. 已知限制
 
