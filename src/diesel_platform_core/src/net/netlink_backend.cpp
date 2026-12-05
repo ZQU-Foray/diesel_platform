@@ -106,9 +106,8 @@ Result<void> send_request(std::vector<char>& request, const std::string& what) {
     kernel.nl_family = AF_NETLINK;
     auto* header = reinterpret_cast<nlmsghdr*>(request.data());
     header->nlmsg_seq = 1;
-    const ssize_t sent =
-        ::sendto(socket.fd(), request.data(), request.size(), 0,
-                 reinterpret_cast<const sockaddr*>(&kernel), sizeof(kernel));
+    const ssize_t sent = ::sendto(socket.fd(), request.data(), request.size(), 0,
+                                  reinterpret_cast<const sockaddr*>(&kernel), sizeof(kernel));
     if (sent < 0) {
         return map_errno(errno, what);
     }
@@ -120,8 +119,8 @@ Result<void> send_request(std::vector<char>& request, const std::string& what) {
     }
     // NLMSG_NEXT 会就地递减长度，因此需要非 const 的副本。
     auto remaining = received;
-    for (auto* message = reinterpret_cast<nlmsghdr*>(response.data());
-         NLMSG_OK(message, remaining); message = NLMSG_NEXT(message, remaining)) {
+    for (auto* message = reinterpret_cast<nlmsghdr*>(response.data()); NLMSG_OK(message, remaining);
+         message = NLMSG_NEXT(message, remaining)) {
         if (message->nlmsg_type == NLMSG_ERROR) {
             const auto* error = reinterpret_cast<const nlmsgerr*>(NLMSG_DATA(message));
             if (error->error != 0) {
@@ -231,8 +230,7 @@ class NetlinkBackend final : public NetBackend {
 
     Result<void> set_mtu(const std::string& name, std::uint32_t mtu) override {
         if (mtu < 576 || mtu > 65535) {
-            return Error{ErrorCode::kInvalidArgument,
-                         "MTU 超出 576–65535: " + std::to_string(mtu)};
+            return Error{ErrorCode::kInvalidArgument, "MTU 超出 576–65535: " + std::to_string(mtu)};
         }
         const std::uint32_t index = index_of(name);
         if (index == 0) {
@@ -249,15 +247,15 @@ class NetlinkBackend final : public NetBackend {
         // 只改 MTU，ifi_flags/ifi_change 保持 0，避免顺带改动 flags。
         add_attr(request, IFLA_MTU, &mtu, sizeof(mtu));
         header->nlmsg_len = static_cast<std::uint32_t>(request.size());
-        return send_request(request,
-                            "设置 " + name + " 的 MTU 为 " + std::to_string(mtu));
+        return send_request(request, "设置 " + name + " 的 MTU 为 " + std::to_string(mtu));
     }
 
     Result<void> add_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
         return address_request(RTM_NEWADDR, name, ip, prefix, "配置地址");
     }
 
-    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
+    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                             std::uint8_t prefix) override {
         return address_request(RTM_DELADDR, name, ip, prefix, "删除地址");
     }
 

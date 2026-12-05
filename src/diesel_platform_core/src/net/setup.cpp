@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <sstream>
 
-#include "diesel/platform/net/nm_backend.hpp"
 #include "diesel/platform/net/netlink_backend.hpp"
+#include "diesel/platform/net/nm_backend.hpp"
 #include "diesel/platform/net/process.hpp"
 
 namespace diesel::platform::net {
@@ -69,9 +69,9 @@ void rollback(const std::vector<LinkAction>& applied, NetBackend& backend,
 
 } // namespace
 
-bool link_ready(const Topology& topology, const std::string& iface,
-                const std::string& bridge, std::optional<Ipv4> host_ip,
-                std::uint8_t min_prefix, std::optional<std::uint32_t> min_mtu) {
+bool link_ready(const Topology& topology, const std::string& iface, const std::string& bridge,
+                std::optional<Ipv4> host_ip, std::uint8_t min_prefix,
+                std::optional<std::uint32_t> min_mtu) {
     const InterfaceInfo* port = topology.find(iface);
     const InterfaceInfo* master = topology.find(bridge);
     if (port == nullptr || master == nullptr || port->master != bridge) {
@@ -103,7 +103,8 @@ Result<std::vector<LinkAction>> plan_link(const NetIntent& intent, const Topolog
         return Error{ErrorCode::kInvalidArgument, "iface 与 bridge 不能相同: " + intent.iface};
     }
     if (intent.prefix > 32) {
-        return Error{ErrorCode::kInvalidArgument, "前缀长度超出 0–32: " + std::to_string(intent.prefix)};
+        return Error{ErrorCode::kInvalidArgument,
+                     "前缀长度超出 0–32: " + std::to_string(intent.prefix)};
     }
     if (intent.mtu.has_value() && !valid_mtu(*intent.mtu)) {
         return Error{ErrorCode::kInvalidArgument,
@@ -118,18 +119,18 @@ Result<std::vector<LinkAction>> plan_link(const NetIntent& intent, const Topolog
         return Error{ErrorCode::kInvalidArgument, intent.iface + " 是桥设备，不能作为物理口"};
     }
     // 静默抢占会让另一个桥上的设备无声掉线，必须由调用方显式确认。
-    if (!iface->master.empty() && iface->master != intent.bridge &&
-        !intent.allow_reassign_master) {
+    if (!iface->master.empty() && iface->master != intent.bridge && !intent.allow_reassign_master) {
         return Error{ErrorCode::kInvalidArgument,
-                     "物理口 " + intent.iface + " 已属于桥 " + iface->master +
-                         "；确认要把 " + intent.iface + " 从 " + iface->master + " 抢到 " +
-                         intent.bridge + " 请传 allow_reassign_master"};
+                     "物理口 " + intent.iface + " 已属于桥 " + iface->master + "；确认要把 " +
+                         intent.iface + " 从 " + iface->master + " 抢到 " + intent.bridge +
+                         " 请传 allow_reassign_master"};
     }
 
     std::vector<LinkAction> actions;
     const InterfaceInfo* bridge = find_bridge(topology, intent.bridge);
     if (bridge == nullptr) {
-        actions.push_back({"ensure_bridge", intent.bridge, "创建桥 " + intent.bridge, std::nullopt, 0});
+        actions.push_back(
+            {"ensure_bridge", intent.bridge, "创建桥 " + intent.bridge, std::nullopt, 0});
     }
     if (iface->master != intent.bridge) {
         actions.push_back({"set_slave", intent.iface,
@@ -142,16 +143,15 @@ Result<std::vector<LinkAction>> plan_link(const NetIntent& intent, const Topolog
         // 物理口先于桥：Linux 要求 slave MTU ≥ bridge MTU，反序会 EINVAL。
         if (iface->mtu != *intent.mtu) {
             actions.push_back({"set_mtu", intent.iface,
-                               "把 " + intent.iface + " 的 MTU 设为 " +
-                                   std::to_string(*intent.mtu),
+                               "把 " + intent.iface + " 的 MTU 设为 " + std::to_string(*intent.mtu),
                                std::nullopt, 0, *intent.mtu});
         }
         const std::uint32_t bridge_mtu = bridge != nullptr ? bridge->mtu : 0;
         if (bridge_mtu != *intent.mtu) {
-            actions.push_back({"set_mtu", intent.bridge,
-                               "把 " + intent.bridge + " 的 MTU 设为 " +
-                                   std::to_string(*intent.mtu),
-                               std::nullopt, 0, *intent.mtu});
+            actions.push_back(
+                {"set_mtu", intent.bridge,
+                 "把 " + intent.bridge + " 的 MTU 设为 " + std::to_string(*intent.mtu),
+                 std::nullopt, 0, *intent.mtu});
         }
     }
     if (intent.host_ip.has_value() && bridge != nullptr) {
@@ -162,8 +162,8 @@ Result<std::vector<LinkAction>> plan_link(const NetIntent& intent, const Topolog
             }
             if (address.same_subnet(*intent.host_ip, intent.prefix)) {
                 actions.push_back({"remove_ipv4", intent.bridge,
-                                   "移除 " + intent.bridge + " 上的旧地址 " +
-                                       address.to_string() + "/" + std::to_string(prefix),
+                                   "移除 " + intent.bridge + " 上的旧地址 " + address.to_string() +
+                                       "/" + std::to_string(prefix),
                                    address, prefix});
             }
         }
@@ -230,10 +230,9 @@ Result<LinkReport> ensure_link(const NetIntent& intent, const Topology& topology
                 // 1500 实测能跑（720×540@125 Hz），MTU 失败只降低余量，不阻断自举。
                 const InterfaceInfo* target = topology.find(action.target);
                 const std::uint32_t actual = target != nullptr ? target->mtu : 0;
-                report.warnings.push_back(
-                    "MTU 设置为 " + std::to_string(action.mtu) + " 失败（" + action.target +
-                    "，实际 " + std::to_string(actual) + "），GigE 高分辨率下可能丢包: " +
-                    result.error().message);
+                report.warnings.push_back("MTU 设置为 " + std::to_string(action.mtu) + " 失败（" +
+                                          action.target + "，实际 " + std::to_string(actual) +
+                                          "），GigE 高分辨率下可能丢包: " + result.error().message);
                 report.applied.push_back(action);
                 continue;
             }

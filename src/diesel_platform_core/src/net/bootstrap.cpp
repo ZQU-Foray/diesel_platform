@@ -20,8 +20,7 @@ Result<BootstrapOutcome> bootstrap_link(const BootstrapOptions& options, Process
 }
 
 Result<BootstrapOutcome> bootstrap_link(const BootstrapOptions& options, const Topology& topology,
-                                        ProcessRunner& runner,
-                                        ProcessOutput* observed_output) {
+                                        ProcessRunner& runner, ProcessOutput* observed_output) {
     if (link_ready(topology, options.iface, options.bridge, options.host_ip, options.min_prefix,
                    options.mtu)) {
         BootstrapOutcome outcome;
@@ -61,9 +60,9 @@ Result<BootstrapOutcome> bootstrap_link(const BootstrapOptions& options, const T
         *observed_output = outcome.output;
     }
     if (outcome.output.exit_code != 0) {
-        return Error{ErrorCode::kInternal,
-                     "网络自举退出码 " + std::to_string(outcome.output.exit_code) +
-                         "（可用 --helper 指定路径）"};
+        return Error{ErrorCode::kInternal, "网络自举退出码 " +
+                                               std::to_string(outcome.output.exit_code) +
+                                               "（可用 --helper 指定路径）"};
     }
     return outcome;
 }
