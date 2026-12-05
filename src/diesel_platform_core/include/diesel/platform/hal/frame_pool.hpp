@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include "diesel/platform/hal/frame_lease.hpp"
@@ -103,12 +104,25 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
         bool published_ = false;
     };
 
+    /**
+     * @brief 构造帧池。
+     *
+     * 参数在构造期校验：这两个都是配置错误，检出得越早越便宜，
+     * 且运行期没有安全方式回退（`slot_count == 0` 会让
+     * `try_acquire_writer()` 的环形下标计算除以零，`payload_size == 0`
+     * 只会静默产出零长帧）。
+     *
+     * @param slot_count 槽位数量，必须大于 0。
+     * @param payload_size 每个槽位的载荷字节数，必须大于 0。
+     * @throws std::invalid_argument `slot_count` 或 `payload_size` 为 0（消息带参数名与实际值）。
+     */
     FramePool(std::size_t slot_count, std::size_t payload_size)
         : slot_count_(slot_count), payload_size_(payload_size),
-          slots_(std::make_unique<Slot[]>(slot_count)) {
+          slots_(std::make_unique<Slot[]>(validate_slot_count(slot_count))) {
         for (std::size_t index = 0; index < slot_count_; ++index) {
             slots_[index].state.store(State::kFree, std::memory_order_relaxed);
-            slots_[index].payload = std::make_unique<std::uint8_t[]>(payload_size_);
+            slots_[index].payload = std::make_unique<std::uint8_t[]>(validate_payload_size(
+                payload_size));
         }
     }
 
@@ -194,6 +208,21 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
     };
 
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+
+    static std::size_t validate_slot_count(std::size_t slot_count) {
+        if (slot_count == 0) {
+            throw std::invalid_argument("FramePool slot_count must be greater than zero, got 0");
+        }
+        return slot_count;
+    }
+
+    static std::size_t validate_payload_size(std::size_t payload_size) {
+        if (payload_size == 0) {
+            throw std::invalid_argument(
+                "FramePool payload_size must be greater than zero, got 0");
+        }
+        return payload_size;
+    }
 
     void release_writer(std::size_t index) noexcept {
         slots_[index].state.store(State::kFree, std::memory_order_release);
