@@ -9,6 +9,29 @@
 #include "diesel/platform/net/setup.hpp"
 
 namespace diesel::platform::net {
+namespace {
+
+/// @brief 把 helper 的退出码映射成错误码，不再一律压平成 kInternal（B6-7）。
+///
+/// 退出码定义见 `apps/diesel_net_helper.cpp` 头注释：0 成功 / 1 用法错误 /
+/// 2 权限不足 / 3 配置失败 / 4 环境不支持；其他数值（含 127 命令不存在、
+/// 126 不可执行、128+N 被信号杀死）归为内部错误并原样带在消息里。
+ErrorCode helper_exit_code(int exit_code) {
+    switch (exit_code) {
+    case 1:
+        return ErrorCode::kInvalidArgument;
+    case 2:
+        return ErrorCode::kPermissionDenied;
+    case 3:
+        return ErrorCode::kInternal;
+    case 4:
+        return ErrorCode::kNotSupported;
+    default:
+        return ErrorCode::kInternal;
+    }
+}
+
+} // namespace
 
 Result<BootstrapOutcome> bootstrap_link(const BootstrapOptions& options, ProcessRunner& runner,
                                         ProcessOutput* observed_output) {
@@ -61,7 +84,7 @@ Result<BootstrapOutcome> bootstrap_link(const BootstrapOptions& options, const T
         *observed_output = outcome.output;
     }
     if (outcome.output.exit_code != 0) {
-        return Error{ErrorCode::kInternal,
+        return Error{helper_exit_code(outcome.output.exit_code),
                      "网络自举退出码 " + std::to_string(outcome.output.exit_code) +
                          "（可用 --helper 指定路径）"};
     }
