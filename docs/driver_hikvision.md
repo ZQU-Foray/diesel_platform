@@ -653,6 +653,7 @@ HIL 验收（2026-10-24，MV-CS004-10GC / `DB0985207` / `169.254.114.9`）：
 | P3 | USB3 机型是否确实没有 `GevIEEE1588` | 用 USB3 相机 `enable_ptp=true` 打开 | 期望 open 成功、`stats().optional_errors >= 1`，stderr 有 `[hikvision] 可选节点 GevIEEE1588 写入失败` |
 | P4 | `enable_ptp=false` 打开相机时设备的 PTP 残留状态 | 先 `enable_ptp=true` 让设备成为 Slave，再以 `enable_ptp=false` 重启进程打开，读 `GevIEEE1588Status` | 期望 `Off`（设备掉电复位）；若仍为 `Slave`，需评估是否改回「显式写 Off」（decision.md 的 Alternatives） |
 | P5 | 失败诊断是否可见 | 用 USB3 相机或断开的 GigE 链路打开，检查 stderr 与 `stats().optional_errors` | 期望有节点名 + `code` + `vendor=` 一行；计数与失败次数一致 |
+| P6 | **PTP 生效首帧**是否出现单帧 stamp 跳变 | `enable_ptp=true` 打开，交换机能透传 Sync 且设备已进 `Slave`；从第一批帧开始抓连续帧，记录每帧 `tag`（设备 tag）与 `stamp` 及 `sync` | 期望切到 `kPtp` 的**第一帧**满足 `stamp(n) − stamp(n−1) == tag(n) − tag(n−1)`（在 ±1 tick 与浮点余量内），即切换只改变时间基、不改变帧间间隔；若该帧差值随 PTP 时间基瞬间跃迁，记录跳变量与 `sync` 分界帧号，并判断是否需要在 `timestamp.cpp` 里把切换点对齐到帧边界 |
 
 ### 15.2 去抖（B7-2）
 
