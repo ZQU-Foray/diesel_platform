@@ -89,7 +89,10 @@ struct Hello {
     std::array<std::uint8_t, 3> fw_version{};
     std::uint32_t git_short = 0;
     std::uint64_t capabilities = 0;
+    /// @brief 声明本端心跳周期（ms）；§4.1 要求 > 0（0 按默认 50 处理）。20 与
+    /// `RoboLinkHostLink::kHeartbeatMs` 同一口径（§5.1 心跳默认 20 ms）。
     std::uint16_t heartbeat_period_ms = 20;
+    /// @brief 声明本端可接收的最大帧；§4.1 取值域 [96, 512]，512 为帧层整帧上限（§1.1）。
     std::uint16_t max_frame_bytes = 512;
     std::uint32_t device_id_digest = 0;
 };
@@ -98,6 +101,7 @@ struct HelloAck {
     std::uint16_t acked_msg_seq = 0;
     std::uint8_t negotiated_major = 2;
     std::uint8_t status = 0;
+    /// @brief 本端心跳周期（ms）；§4.2 语义同 HELLO（§4.1，0 按默认 50 处理）。
     std::uint16_t heartbeat_period_ms = 20;
 };
 

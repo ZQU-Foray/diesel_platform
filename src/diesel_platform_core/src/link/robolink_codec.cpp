@@ -447,6 +447,7 @@ std::vector<std::uint8_t> encode_hello_payload(const Hello& message)
 {
     if (message.proto_ver_major != 2 || message.device_type > 1 ||
         message.heartbeat_period_ms == 0 ||
+        // §4.1：max_frame_bytes 取值域 [96, 512]（96 = PC 侧最低可接收帧）。
         message.max_frame_bytes < 96 || message.max_frame_bytes > 512) {
         throw std::invalid_argument("HELLO 版本、设备类型或周期非法");
     }
@@ -476,6 +477,7 @@ std::optional<Hello> decode_hello_payload(const std::uint8_t* data, std::size_t 
     std::copy(data + 3, data + 6, out.fw_version.begin());
     out.git_short = read_u32(data + 6);
     out.capabilities = read_u64(data + 10);
+    // §4.1：heartbeat_period_ms 为 0 视为非法，按默认 50 处理。
     out.heartbeat_period_ms = read_u16(data + 18) == 0 ? 50 : read_u16(data + 18);
     out.max_frame_bytes = read_u16(data + 20);
     out.device_id_digest = read_u32(data + 22);
@@ -507,6 +509,7 @@ std::optional<HelloAck> decode_hello_ack_payload(const std::uint8_t* data, std::
     out.acked_msg_seq = read_u16(data);
     out.negotiated_major = data[2];
     out.status = data[3];
+    // §4.2：heartbeat_period_ms 语义同 HELLO（§4.1），0 按默认 50 处理。
     out.heartbeat_period_ms = read_u16(data + 4) == 0 ? 50 : read_u16(data + 4);
     return out;
 }
