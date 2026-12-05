@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -222,6 +224,46 @@ TEST_F(LidarTest, RejectsConfigWithoutSelector) {
     EXPECT_FALSE(opened.ok());
     EXPECT_EQ(opened.error().code, ErrorCode::kInvalidArgument);
     EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
+}
+
+/// @brief B7-6：资源构造抛出的异常必须变成 `Result` 错误，而不是穿透公有 `open()`。
+///
+/// 让帧池载荷恰好比地址空间上限大 1 MiB（`new[]` 不会 resize，超限即抛
+/// `std::bad_alloc`），从而走 `open_locked` 的构造期异常路径。
+TEST_F(LidarTest, OpenReportsResourceConstructionFailureInsteadOfThrowing) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.130";
+    hal::LidarConfig config = make_config(ip, "lidar");
+
+    constexpr std::size_t kAddressLimit = 64 * 1024 * 1024;
+    constexpr std::size_t kOvershoot = 1024 * 1024;
+    config.point_buffer_capacity =
+        static_cast<std::uint32_t>((kAddressLimit + kOvershoot) / sizeof(hal::PointXYZITL));
+    auto lidar = make_device(config, api);
+    ASSERT_NE(lidar, nullptr);
+
+    rlimit original{};
+    ASSERT_EQ(::getrlimit(RLIMIT_AS, &original), 0);
+    rlimit limited = original;
+    limited.rlim_cur = std::min<rlim_t>(original.rlim_max, rlim_t{kAddressLimit});
+    ASSERT_EQ(::setrlimit(RLIMIT_AS, &limited), 0);
+
+    Result<void> opened = make_error(ErrorCode::kOk, "");
+    EXPECT_NO_THROW(opened = lidar->open());
+    const int restore = ::setrlimit(RLIMIT_AS, &original);
+    EXPECT_EQ(restore, 0);
+
+    EXPECT_FALSE(opened.ok()) << "帧池载荷超出地址空间上限，构造必须失败";
+    EXPECT_EQ(opened.error().code, ErrorCode::kInternal) << opened.error().message;
+    // 构造期异常必须让设备回到 kClosed（release_resources_locked + 状态复位），
+    // 否则下一次 open() 会被 kAlreadyOpen 挡死。
+    EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
+
+    // 失败后链路必须回到可重开状态。
+    config.point_buffer_capacity = 1024;
+    auto retry = make_device(config, api);
+    ASSERT_NE(retry, nullptr);
+    EXPECT_TRUE(retry->open().ok());
 }
 
 TEST_F(LidarTest, RoutesMultipleHandles) {

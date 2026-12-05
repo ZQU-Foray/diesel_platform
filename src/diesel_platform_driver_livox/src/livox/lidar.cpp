@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <new>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -58,8 +60,18 @@ LidarImpl::~LidarImpl() {
 }
 
 Result<void> LidarImpl::open() {
-    std::lock_guard<std::mutex> lock(control_mutex_);
-    return open_locked();
+    // decision.md「公共 API 不抛异常」：open 内部要构造 SpscQueue / FramePool，
+    // 二者在参数越界时会抛标准异常。越界参数已在下文逐项校验并返回
+    // kInvalidArgument；这里再兜一层，保证任何漏网的异常都不会穿透公有 API。
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        return open_locked();
+    } catch (const std::exception& error) {
+        return make_error(ErrorCode::kInternal,
+                          std::string("Livox 打开失败（内部异常）: ") + error.what());
+    } catch (...) {
+        return make_error(ErrorCode::kInternal, "Livox 打开失败（未知内部异常）");
+    }
 }
 
 Result<void> LidarImpl::start() {
@@ -267,6 +279,11 @@ Result<void> LidarImpl::open_locked() {
         std::atomic_store_explicit(&sink_, std::move(sink), std::memory_order_release);
     } catch (const std::bad_alloc&) {
         return fail(make_error(ErrorCode::kInternal, "Livox 驱动内存分配失败"));
+    } catch (const std::exception& error) {
+        // SpscQueue / FramePool 的构造期参数校验（std::invalid_argument /
+        // std::length_error）虽已在上面逐项拦截，这里仍按「不穿透 noexcept 边界」兜底。
+        return fail(make_error(ErrorCode::kInternal,
+                               std::string("Livox 驱动资源构造失败: ") + error.what()));
     }
 
     const Result<void> attached = runtime_->attach(sink_);
