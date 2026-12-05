@@ -124,7 +124,8 @@
 设计与取舍见 [docs/driver_hikvision.md](docs/driver_hikvision.md)。
 - 隔离方式沿用 Livox：`detail::MvsApi` 虚接口，`src/hikvision/mvs_api_real.cpp`
   是唯一 include `MvCameraControl.h` 的翻译单元；公共头只有 HAL 类型；
-  `DIESEL_BUILD_DRIVER_HIKVISION=ON/OFF` + `DIESEL_MVS_ROOT`，ON 找不到 SDK 直接
+  `DIESEL_BUILD_DRIVER_HIKVISION=ON/OFF` + `DIESEL_MVS_ROOT`（须同时给出
+  `-DDIESEL_MVS_PROVIDER=PREBUILT`，否则 CMake 会以「未使用变量」告警并落回 stub），ON 找不到 SDK 直接
   `FATAL_ERROR`；core/backend 两个 OBJECT 目标，mock 测试不链 MVS。
 - 取流模型不同于 Livox：`MV_CC_GetImageBuffer` 是阻塞调用，取流线程即生产者，
   链路为 `GetImageBuffer → memcpy 到 FramePool → FreeImageBuffer`（同线程），
@@ -295,7 +296,8 @@ cmake -S src/diesel_platform_core -B b/core -DCMAKE_BUILD_TYPE=Release \
 cmake --build b/core -j8 && (cd b/core && ctest -j8 --repeat until-fail:10)
 
 cmake -S src/diesel_platform_driver_hikvision -B b/hik -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_MVS_ROOT=<MVS SDK> -DDIESEL_PLATFORM_BUILD_TESTS=ON
+      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_MVS_ROOT=<MVS SDK> \
+      -DDIESEL_MVS_PROVIDER=PREBUILT -DDIESEL_PLATFORM_BUILD_TESTS=ON
 cmake --build b/hik -j8 && (cd b/hik && ctest -j8 --repeat until-fail:10)
 
 cmake -S src/diesel_platform_driver_livox -B b/livox -DCMAKE_BUILD_TYPE=Release \
@@ -303,8 +305,26 @@ cmake -S src/diesel_platform_driver_livox -B b/livox -DCMAKE_BUILD_TYPE=Release 
 cmake --build b/livox -j8 && (cd b/livox && ctest -j8 --repeat until-fail:10)
 ```
 
-历史里程碑段落里的小节数（M6+ 的「163 个」、M12 的「21 个 link 用例」、M13 的「150/36」
-等）是**当时**的快照，保留原文以记录演进；引用当前数字只看本表。
+历史里程碑段落里的小节数（M6+ 的「163 个」、M12 的「21 个 link 用例」、M13 的「平台 178 /
+Hikvision 88 / Livox 36」等）是**当时**的快照，保留原文以记录演进；引用当前数字只看本表。
+
+## 构建选项速查
+
+三包支持的 CMake 选项（未列出的可变项视为内部实现，不作为对外契约）：
+
+| 选项 | 包 | 默认 | 说明 |
+|---|---|---|---|
+| `DIESEL_PLATFORM_BUILD_TESTS` | 三包 | `ON` | 关掉可省掉编译测试与 gtest 依赖 |
+| `DIESEL_BUILD_DRIVER_HIKVISION` | hikvision | `OFF` | `OFF` 时驱动用 stub，`open()` 返回 `kSdkUnavailable` |
+| `DIESEL_MVS_PROVIDER` / `DIESEL_MVS_ROOT` | hikvision | `SYSTEM` / 空 | `PREBUILT` 时必须给 `DIESEL_MVS_ROOT` |
+| `DIESEL_HIKVISION_BUILD_TOOLS` | hikvision | `OFF` | 提供 `diesel_hikvision_dump`，需 SDK 为 `ON` |
+| `DIESEL_BUILD_DRIVER_LIVOX` | livox | `OFF` | `OFF` 时驱动用 stub |
+| `DIESEL_LIVOX_SDK_PROVIDER` / `LIVOX_SDK2_ROOT` | livox | `SYSTEM` / 空 | `PREBUILT` 时指向私有前缀 |
+| `DIESEL_LIVOX_BUILD_TOOLS` | livox | `OFF` | 提供 `livox_dump` / `livox_config` / `lidar_up` |
+| `DIESEL_INSTALL_POLKIT_RULE` | core | `OFF` | 安装 `diesel-net-helper` 的 polkit 免密规则 |
+
+`DIESEL_PLATFORM_NET_HELPER`（helper 绝对路径）是**导出变量**而非输入选项，由
+`find_package(diesel_platform_core)` 的 `Config.cmake` 给出；不要手写。
 
 ## 协议章节号引用规则
 
