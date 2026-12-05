@@ -2,9 +2,9 @@
 
 #include <string>
 
+#include "diesel/platform/param/schema.hpp"
 #include "document.hpp"
 #include "exporter.hpp"
-#include "diesel/platform/param/schema.hpp"
 #include "resolver.hpp"
 
 namespace diesel::platform::config {

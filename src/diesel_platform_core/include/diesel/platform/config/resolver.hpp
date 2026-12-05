@@ -5,9 +5,9 @@
 #include <string>
 #include <string_view>
 
-#include "document.hpp"
 #include "diesel/platform/param/result.hpp"
 #include "diesel/platform/param/schema.hpp"
+#include "document.hpp"
 #include "snapshot.hpp"
 
 namespace diesel::platform::config {
