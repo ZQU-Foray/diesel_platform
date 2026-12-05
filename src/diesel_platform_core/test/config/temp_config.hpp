@@ -23,7 +23,7 @@ namespace diesel::platform::config::test {
  */
 class TempConfigDir {
   public:
-    TempConfigDir() : path_(test::UniqueTemp::path("diesel_config_test_")) {
+    TempConfigDir() : path_(::diesel::platform::test::UniqueTemp::path("diesel_config_test_")) {
         std::filesystem::create_directories(path_);
     }
 

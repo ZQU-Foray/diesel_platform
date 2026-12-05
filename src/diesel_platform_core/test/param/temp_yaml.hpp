@@ -25,7 +25,8 @@ namespace diesel::platform::param::test {
 class TempYaml {
   public:
     explicit TempYaml(std::string content)
-        : path_(test::UniqueTemp::path("diesel_platform_test_").string() + ".yaml") {
+        : path_(::diesel::platform::test::UniqueTemp::path("diesel_platform_test_").string() +
+                ".yaml") {
         write(std::move(content));
     }
 
