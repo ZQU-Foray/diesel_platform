@@ -138,6 +138,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/hal/fake_sensor_test.cpp
         test/net/net_types_test.cpp
         test/net/probe_test.cpp
+        test/net/process_test.cpp
         test/net/setup_test.cpp
         test/net/nm_backend_test.cpp
         test/net/bootstrap_test.cpp
