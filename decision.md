@@ -845,3 +845,72 @@ Decision:
 Reason: 频率不可用可以降级，但现场必须区分型号不支持与实际读取错误。
 不改变公共HAL接口、默认时间源或跨设备时钟语义。日期作为独立新条目记录，
 不把本次修订插入2026-10旧条目造成时间歧义。
+
+## 2026-12-05 相机配置契约统一（B4）
+
+Background: 同一份 conf 在 `docs/camera_config.md`、参数 schema 与 Hikvision 驱动三处
+有五种互相矛盾的含义：像素格式三份清单（文档 12 种旧拼写 `bayer_rg8`、binder 只认
+5 种、`types.hpp` 13 处枚举写成 `bayer_rgg8`）；`exposure_auto` 非 off 时文档说
+「忽略 exposure_us」而驱动照样下发 `ExposureTime`；`frame_rate_hz` 与触发模式冲突时
+文档承诺「忽略 + 一行日志」而实现是硬失败；驱动的 `kUnsupportedFormat` 分支在
+core 层就被前置拒绝不可达；`camera.net_export` 被 schema 与 `supported_keys()` 声明
+却没有任何代码消费它。
+
+Decision:
+- **像素格式以 `types.hpp` 为唯一事实来源**：新增 `kPixelFormatCount` 与
+  `pixel_format_at()` 表；binder 的 `parse_pixel_format()` 与 schema 的
+  `allowed_values` 都遍历该表并由 `to_string()` 反查，文本统一为四字符 CFAPattern
+  拼写（`bayer_rgg8` / `bayer_grbg8` / `bayer_gbrg8` / `bayer_bggr8`）。
+- **配置层只校验「属于枚举」，设备能力交给驱动**：`bind_camera_config()` 不再调用
+  `is_supported_pixel_format()` 提前拒绝，Hikvision 的
+  `apply_geometry() → kUnsupportedFormat` 分支因此可达；映射域与非映射域的边界由
+  `PixelFormatMapMatchesSupportedSet`（遍历枚举表）钉住。
+- **自动曝光不下发 `ExposureTime`**：`exposure_auto != off` 时只写 `ExposureAuto` 与
+  自动上下限；切回 `off` 时写配置里的 `exposure_us`。文档、schema description 与
+  驱动三方按此统一。`gain_db` 本轮保持原行为（不扩散改动面）。
+- **`frame_rate_hz` 与触发模式互斥保持硬失败，改文档**：这是配置期
+  `kInvalidArgument`，删掉文档里「忽略 + `kNotSupported` 级别日志」的承诺——驱动
+  没有日志设施，且触发模式下写自由运行帧率本身就是配置矛盾。
+- **`net_export` 补实现而不是删键**：`DeviceDescriptor::net_export` 由
+  `mvs_api_real.cpp` 从 `MV_GIGE_DEVICE_INFO::nNetExport` 填充，`open()` 在**按 serial
+  去重之前**按它过滤候选集，为空返回 `kDeviceNotFound`。
+
+Reason:
+- 三份手写格式清单是漂移的根源；把枚举表变成唯一表以后，「新增一种格式」只剩一处
+  要改，且 core 与 hikvision 两侧各有一个遍历枚举表的测试同时报错；
+- 文档里 `bayer_rg8` 这类拼写与枚举 `to_string()` 不符，用户按文档写 conf 会得到
+  "unknown value"；统一到枚举拼写后文档、错误消息与代码三处同一字符串；
+- 设备能力是驱动的事实，core 提前拒绝等于复制一份驱动映射表，正是 B4-1 要消灭的
+  模式；放开后驱动的 `kUnsupportedFormat` 变成唯一的、可测的失败点；
+- 自动曝光接管期间写 `ExposureTime` 只会让「配置说 5000、设备在做 3000」多出一个
+  不可解释的状态；不写是唯一能自洽的口径。切回手动用配置值而不是设备当时的
+  随机值，也让运行期改参可重放；
+- 帧率互斥若不硬失败，现场会出现「配置写了 30 Hz、实际由触发决定」的静默分歧，
+  而驱动侧没有任何日志通道可以承诺「提示一次」；文档向实现对齐比新增日志设施
+  代价小且可测；
+- `net_export` 是多网卡主机上唯一能表达「取流走哪个网口」的键，删键会让这个场景
+  无解；而 SDK 已在枚举结构里给出 `nNetExport`，补实现的成本只是传递与一次过滤。
+
+Consequences:
+- 按旧文档写 `pixel_format: bayer_rg8` 的 conf 会在配置期报 "unknown value"（需改成
+  `bayer_rgg8`）；这是有意的破坏性变更，已在 `docs/camera_config.md` §3.2 给出对照表。
+- `mono10/mono12/bayer*10/bayer*12/rgb8/bgr8/yuv422` 从「配置期拒绝」变为「`open()` 时
+  返回 `kUnsupportedFormat`」，错误码不变、发现时机从绑定推迟到打开；
+- 触发模式 + `frame_rate_hz` 的 conf 的错误级别从「运行期忽略」变为「配置期
+  `kInvalidArgument`」；
+- `net_export` 显式配置时 USB3 相机不会命中（USB3 记录的 `nNetExport` 为 -1）；
+- `camera.*` 键总数文档由 40 更正为 42（`live` 16 / `static` 26）。
+
+Alternatives:
+- 以文档的 12 种拼写为准、改枚举 `to_string()`：要动公共 HAL 头与两个驱动的映射，
+  收益只是保留旧文档拼写；
+- 让 binder 直接调用 `is_supported_pixel_format()` 并同时映射驱动域：等于把驱动
+  能力写死在 core，仍在维护两份清单；
+- 自动曝光保留「照样下发 ExposureTime」：需要在文档里解释一个设备会立刻覆盖的值；
+- 帧率互斥改为「忽略 + 计数」：需要给驱动加日志设施，且现场更难排查；
+- 删除 `camera.net_export` 键：多网卡场景无解。
+
+Rejected:
+- 引入日志依赖来表达「提示一次」——本仓不新增依赖，驱动侧也没有日志入口；
+- 在 core 里维护 `mono10` 等格式的「可写/不可写」标志——设备差异应留在驱动；
+- 顺手把 `gain_db` 也改成「自动增益下不下发」——本轮无实机数据支撑，改动面扩散。
