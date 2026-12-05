@@ -232,8 +232,7 @@ void print_stats(const Camera& camera) {
     }
 }
 
-std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor>
-deduplicate_by_serial(
+std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor> deduplicate_by_serial(
     const std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor>& devices) {
     std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor> unique;
     unique.reserve(devices.size());
@@ -253,9 +252,9 @@ deduplicate_by_serial(
     return unique;
 }
 
-diesel::platform::Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>
-pick_device(const std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor>& devices,
-            const Options& options) {
+diesel::platform::Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor> pick_device(
+    const std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor>& devices,
+    const Options& options) {
     using diesel::platform::ErrorCode;
     using diesel::platform::make_error;
     using diesel::platform::Result;
@@ -271,22 +270,20 @@ pick_device(const std::vector<diesel::platform::driver::hikvision::detail::Devic
     };
 
     if (!options.serial.empty()) {
-        const auto found = matches(
-            [&options](const auto& d) { return d.serial == options.serial; });
+        const auto found =
+            matches([&options](const auto& d) { return d.serial == options.serial; });
         if (found.empty()) {
-            return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
-                make_error(ErrorCode::kDeviceNotFound,
-                           "未找到 serial=" + options.serial + " 的相机"));
+            return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(make_error(
+                ErrorCode::kDeviceNotFound, "未找到 serial=" + options.serial + " 的相机"));
         }
         return found.front();
     }
     if (!options.name.empty()) {
-        const auto found = matches(
-            [&options](const auto& d) { return d.user_defined_name == options.name; });
+        const auto found =
+            matches([&options](const auto& d) { return d.user_defined_name == options.name; });
         if (found.empty()) {
             return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
-                make_error(ErrorCode::kDeviceNotFound,
-                           "未找到 name=" + options.name + " 的相机"));
+                make_error(ErrorCode::kDeviceNotFound, "未找到 name=" + options.name + " 的相机"));
         }
         if (found.size() > 1) {
             return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
@@ -302,8 +299,7 @@ pick_device(const std::vector<diesel::platform::driver::hikvision::detail::Devic
         });
         if (found.empty()) {
             return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
-                make_error(ErrorCode::kDeviceNotFound,
-                           "未找到 ip=" + options.ip + " 的相机"));
+                make_error(ErrorCode::kDeviceNotFound, "未找到 ip=" + options.ip + " 的相机"));
         }
         if (found.size() > 1) {
             return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
@@ -313,12 +309,10 @@ pick_device(const std::vector<diesel::platform::driver::hikvision::detail::Devic
         return found.front();
     }
     if (!options.model.empty()) {
-        const auto found =
-            matches([&options](const auto& d) { return d.model == options.model; });
+        const auto found = matches([&options](const auto& d) { return d.model == options.model; });
         if (found.empty()) {
-            return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
-                make_error(ErrorCode::kDeviceNotFound,
-                           "未找到 model=" + options.model + " 的相机"));
+            return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(make_error(
+                ErrorCode::kDeviceNotFound, "未找到 model=" + options.model + " 的相机"));
         }
         if (found.size() > 1) {
             return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
@@ -329,15 +323,13 @@ pick_device(const std::vector<diesel::platform::driver::hikvision::detail::Devic
     }
 
     if (devices.empty()) {
-        return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
-            make_error(ErrorCode::kDeviceNotFound,
-                       "未枚举到 GigE 相机：检查网线、相机供电与 --iface"));
+        return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(make_error(
+            ErrorCode::kDeviceNotFound, "未枚举到 GigE 相机：检查网线、相机供电与 --iface"));
     }
     if (devices.size() > 1) {
-        return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
-            make_error(ErrorCode::kDeviceAmbiguous,
-                       "枚举到 " + std::to_string(devices.size()) +
-                           " 台相机，请用 --serial/--model/--ip/--name 指定"));
+        return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(make_error(
+            ErrorCode::kDeviceAmbiguous, "枚举到 " + std::to_string(devices.size()) +
+                                             " 台相机，请用 --serial/--model/--ip/--name 指定"));
     }
     return devices.front();
 }
@@ -396,8 +388,7 @@ int bootstrap_network(const Options& options) {
 
     diesel::platform::net::ExecProcessRunner runner;
     diesel::platform::net::ProcessOutput observed;
-    const auto result =
-        diesel::platform::net::bootstrap_link(bootstrap, runner, &observed);
+    const auto result = diesel::platform::net::bootstrap_link(bootstrap, runner, &observed);
     if (!observed.out.empty()) {
         std::fputs(observed.out.c_str(), stdout);
     }
@@ -417,8 +408,7 @@ int bootstrap_network(const Options& options) {
 
 int run_usb3() {
     auto api = diesel::platform::driver::hikvision::detail::make_mvs_api();
-    const auto devices =
-        api->enumerate(diesel::platform::hal::Transport::kUsb3);
+    const auto devices = api->enumerate(diesel::platform::hal::Transport::kUsb3);
     if (!devices.ok()) {
         std::fprintf(stderr, "USB3 枚举失败: %s\n", devices.error().message.c_str());
     } else if (devices.value().empty()) {
@@ -435,8 +425,7 @@ int run_usb3() {
 
 int run_camera(const Options& options) {
     auto api = diesel::platform::driver::hikvision::detail::make_mvs_api();
-    const auto enumerated =
-        api->enumerate(diesel::platform::hal::Transport::kGigE);
+    const auto enumerated = api->enumerate(diesel::platform::hal::Transport::kGigE);
     if (!enumerated.ok()) {
         std::fprintf(stderr, "枚举相机失败: %s\n", enumerated.error().message.c_str());
         return kExitEnvironment;
@@ -484,9 +473,8 @@ int run_camera(const Options& options) {
         return kExitDriver;
     }
     const auto info = camera->info();
-    std::printf("已连接: %s %s serial=%s fw=%s ip=%s\n", info.vendor.c_str(),
-                info.model.c_str(), info.serial.c_str(), info.firmware_version.c_str(),
-                info.ip_address.c_str());
+    std::printf("已连接: %s %s serial=%s fw=%s ip=%s\n", info.vendor.c_str(), info.model.c_str(),
+                info.serial.c_str(), info.firmware_version.c_str(), info.ip_address.c_str());
 
     status = camera->start();
     if (!status.ok()) {
@@ -544,8 +532,7 @@ int run_camera(const Options& options) {
         std::printf("帧 %llu: %ux%u stride=%u seq=%llu dev_no=%u sync=%s\n",
                     static_cast<unsigned long long>(received), frame.width, frame.height,
                     frame.stride, static_cast<unsigned long long>(frame.sequence),
-                    frame.device_frame_number,
-                    diesel::platform::hal::to_string(frame.sync));
+                    frame.device_frame_number, diesel::platform::hal::to_string(frame.sync));
     }
 
     if (received > 1U && first_stamp_ns != 0 && last_stamp_ns > first_stamp_ns) {
@@ -559,8 +546,7 @@ int run_camera(const Options& options) {
         if (span_s > 0.0) {
             std::printf("平均帧率（主机节拍）: %.2f Hz（%llu 帧 / %.3f s，%ux%u）\n",
                         static_cast<double>(received) / span_s,
-                        static_cast<unsigned long long>(received), span_s, last_width,
-                        last_height);
+                        static_cast<unsigned long long>(received), span_s, last_width, last_height);
         }
     }
     if (read_timeouts != 0U) {
