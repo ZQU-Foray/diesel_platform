@@ -33,17 +33,6 @@ template <typename T> class SpscQueue {
                   "SpscQueue<T> requires nothrow move assignment");
 
     /**
-     * @brief 可请求的最大容量（超过时构造函数抛 `std::length_error`）。
-     *
-     * 等于 `1 << (sizeof(std::size_t) * 8 - 2)`，与内部向上取整的边界一致。
-     * 调用方可在构造前用它做参数校验，从而在 `noexcept` 边界外报出
-     * `kInvalidArgument` 而不是捕获异常。
-     */
-    static constexpr std::size_t max_capacity() noexcept {
-        return std::size_t{1} << (sizeof(std::size_t) * 8 - 2);
-    }
-
-    /**
      * @brief 构造队列。
      * @param capacity 请求容量；向上取 2 的幂，最小为 1。
      * @throws std::invalid_argument 容量为 0。
@@ -105,7 +94,7 @@ template <typename T> class SpscQueue {
 
         std::size_t power = 1;
         while (power < value) {
-            if (power > max_capacity()) {
+            if (power > (std::size_t{1} << (sizeof(std::size_t) * 8 - 2))) {
                 throw std::length_error("SpscQueue capacity is too large");
             }
             power <<= 1;
