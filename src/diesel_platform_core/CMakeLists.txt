@@ -58,6 +58,7 @@ add_library(diesel_platform_net
     src/net/process.cpp
     src/net/nm_backend.cpp
     src/net/netlink_backend.cpp
+    src/net/netlink_wire.cpp
     src/net/setup.cpp
     src/net/bootstrap.cpp
 )
@@ -138,7 +139,9 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/hal/fake_sensor_test.cpp
         test/net/net_types_test.cpp
         test/net/probe_test.cpp
+        test/net/netlink_wire_test.cpp
         test/net/process_test.cpp
+        test/net/rollback_test.cpp
         test/net/setup_test.cpp
         test/net/nm_backend_test.cpp
         test/net/bootstrap_test.cpp
@@ -154,6 +157,9 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         PRIVATE diesel_platform_link diesel_platform_net diesel_platform_hal
                 diesel_platform_core GTest::gtest_main
     )
+    # 网络层的内部实现（netlink_wire.hpp 的收包校验）允许被单测直接链接，
+    # 以便在没有真实网卡/特权的情况下覆盖 seq/pid/超时逻辑。
+    target_include_directories(diesel_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(diesel_platform_tests PRIVATE -Wall -Wextra -Wpedantic)
