@@ -88,6 +88,40 @@ void control_callback(livox_status status, std::uint32_t /*handle*/,
     awaiter.cv.notify_one();
 }
 
+/// @brief 复位命令的应答回调（`LivoxLidarResetCallback`）。
+///
+/// 应答体 `LivoxLidarResetResponse` 只有 `ret_code`，与 `control_callback` 语义一致，
+/// 但回调类型不同，不能复用。
+void reset_callback(livox_status status, std::uint32_t /*handle*/,
+                    LivoxLidarResetResponse* response, void* client_data) {
+    if (client_data == nullptr) {
+        return;
+    }
+    auto& awaiter = *static_cast<ControlAwaiter*>(client_data);
+    std::lock_guard<std::mutex> lock(awaiter.mutex);
+    awaiter.done = true;
+    awaiter.status = static_cast<std::uint32_t>(status);
+    awaiter.ret_code = response != nullptr ? response->ret_code : 0;
+    awaiter.cv.notify_one();
+}
+
+/// @brief RMC 同步时间命令的应答回调（`LivoxLidarRmcSyncTimeCallBack`）。
+///
+/// 注意字段名是 `ret`（不是 `ret_code`），取值 succ=0 / fail=1，与 `ControlAwaiter`
+/// 「0 表示雷达接受」的约定一致。
+void rmc_sync_callback(livox_status status, std::uint32_t /*handle*/,
+                       LivoxLidarRmcSyncTimeResponse* response, void* client_data) {
+    if (client_data == nullptr) {
+        return;
+    }
+    auto& awaiter = *static_cast<ControlAwaiter*>(client_data);
+    std::lock_guard<std::mutex> lock(awaiter.mutex);
+    awaiter.done = true;
+    awaiter.status = static_cast<std::uint32_t>(status);
+    awaiter.ret_code = response != nullptr ? response->ret : 0;
+    awaiter.cv.notify_one();
+}
+
 /// @brief 把 `std::string` 写入 SDK 的定长字符数组（保证 NUL 结尾、超长截断）。
 void copy_fixed(char* dest, std::size_t capacity, const std::string& value) {
     std::memset(dest, 0, capacity);
@@ -108,6 +142,20 @@ Error sdk_error(const char* operation, livox_status status) {
 template <typename Issue>
 Result<void> issue_async_control(Issue&& issue, ControlAwaiter& awaiter, const char* operation) {
     const livox_status status = issue(&control_callback, &awaiter);
+    if (status != kLivoxLidarStatusSuccess) {
+        return sdk_error(operation, status);
+    }
+    return wait_control(awaiter, operation);
+}
+
+/// @brief 同 `issue_async_control`，但由调用方指定回调函数。
+///
+/// 少数 SDK 控制命令的回调类型与 `LivoxLidarAsyncControlCallback` 不同（应答体结构各异），
+/// 例如 `LivoxLidarRequestReset` 要 `LivoxLidarResetCallback`。
+template <typename Issue>
+Result<void> issue_async_control_with(Issue&& issue, ControlAwaiter& awaiter,
+                                      const char* operation) {
+    const livox_status status = issue(&awaiter);
     if (status != kLivoxLidarStatusSuccess) {
         return sdk_error(operation, status);
     }
@@ -249,9 +297,9 @@ class RealLivoxApi final : public LivoxApi {
 
     Result<void> request_reset(std::uint32_t handle) override {
         ControlAwaiter awaiter;
-        return issue_async_control(
-            [&](const LivoxLidarAsyncControlCallback callback, void* client_data) {
-                return LivoxLidarRequestReset(handle, callback, client_data);
+        return issue_async_control_with(
+            [&](ControlAwaiter* data) {
+                return LivoxLidarRequestReset(handle, &reset_callback, data);
             },
             awaiter, "LivoxLidarRequestReset");
     }
@@ -316,11 +364,11 @@ class RealLivoxApi final : public LivoxApi {
 
     Result<void> set_rmc_sync_time(std::uint32_t handle, const std::string& rmc) override {
         ControlAwaiter awaiter;
-        return issue_async_control(
-            [&](const LivoxLidarAsyncControlCallback callback, void* client_data) {
+        return issue_async_control_with(
+            [&](ControlAwaiter* data) {
                 return SetLivoxLidarRmcSyncTime(handle, rmc.c_str(),
-                                                static_cast<std::uint16_t>(rmc.size()), callback,
-                                                client_data);
+                                                static_cast<std::uint16_t>(rmc.size()),
+                                                &rmc_sync_callback, data);
             },
             awaiter, "SetLivoxLidarRmcSyncTime");
     }
