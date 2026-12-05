@@ -85,6 +85,8 @@ DeviceDescriptor describe(const MV_CC_DEVICE_INFO& info, std::uint32_t index) {
             copy_fixed(gige.chUserDefinedName, sizeof(gige.chUserDefinedName));
         device.firmware = copy_fixed(gige.chDeviceVersion, sizeof(gige.chDeviceVersion));
         device.ip_address = to_ipv4(gige.nCurrentIp);
+        // `MV_GIGE_DEVICE_INFO::nNetExport`：SDK 认为该设备应走的主机网卡索引。
+        device.net_export = static_cast<std::int64_t>(gige.nNetExport);
         return device;
     }
     if (info.nTLayerType == MV_USB_DEVICE) {

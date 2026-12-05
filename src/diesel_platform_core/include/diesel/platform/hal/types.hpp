@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace diesel::platform::hal {
@@ -25,7 +26,10 @@ enum class Transport {
 
 /// @brief 像素格式。
 ///
-/// 首期驱动只保证 `Mono8` 与 `Bayer*8`；其余格式枚举保留给后续扩展。
+/// 首期 Hikvision 驱动只保证 `Mono8` 与 `Bayer*8`（`is_supported_pixel_format()`）；
+/// 其余格式在枚举与配置键空间里合法，但驱动在写入设备前返回 `kUnsupportedFormat`。
+/// 新增枚举值必须同步 `kPixelFormatCount` 与 `pixel_format_at()`——一致性测试
+/// 会遍历二者并要求恰好覆盖本枚举。
 enum class PixelFormat {
     kMono8,
     kBayerRG8,
@@ -226,6 +230,45 @@ constexpr const char* to_string(TimestampSource source) noexcept {
         return "host_receive";
     }
     return "unknown";
+}
+
+/// @brief `PixelFormat` 枚举值的个数，即下面 `pixel_format_at()` 的有效下标范围。
+inline constexpr std::size_t kPixelFormatCount = 12;
+
+/// @brief 按下标取 `PixelFormat`；下标越界返回 `PixelFormat::kMono8`。
+///
+/// 这张表是像素格式的**唯一事实来源**：配置键的取值集合、YAML 文本 ↔ 枚举的
+/// 解析/格式化、驱动映射域的完整性检查全部遍历它，避免三处手写清单漂移
+/// （`docs/camera_config.md` §3.2、`config_binder.cpp`、`mvs_nodes.cpp`）。
+constexpr PixelFormat pixel_format_at(std::size_t index) noexcept {
+    switch (index) {
+    case 0:
+        return PixelFormat::kMono8;
+    case 1:
+        return PixelFormat::kBayerRG8;
+    case 2:
+        return PixelFormat::kBayerGR8;
+    case 3:
+        return PixelFormat::kBayerGB8;
+    case 4:
+        return PixelFormat::kBayerBG8;
+    case 5:
+        return PixelFormat::kMono10;
+    case 6:
+        return PixelFormat::kMono12;
+    case 7:
+        return PixelFormat::kBayerRG10;
+    case 8:
+        return PixelFormat::kBayerRG12;
+    case 9:
+        return PixelFormat::kRgb8;
+    case 10:
+        return PixelFormat::kBgr8;
+    case 11:
+        return PixelFormat::kYuv422;
+    default:
+        return PixelFormat::kMono8;
+    }
 }
 
 /// @brief 每像素字节数；未知/打包格式返回 0。

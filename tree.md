@@ -47,6 +47,7 @@
 │   │   │   ├── container/       有界 SPSC 队列（header-only，每槽原子序号配对）
 │   │   │   ├── config/          document · resolver · snapshot · exporter · tool
 │   │   │   ├── hal/             Device · Camera · Lidar · 帧 · FrameLease/FramePool · ConfigBinder
+│   │   │   │                    types.hpp 的 PixelFormat 枚举表是像素格式唯一事实来源
 │   │   │   └── link/            UsbCdcPort · CRC · 组帧 · 帧解析 · 消息编解码 · HostLink
 │   │   ├── src/
 │   │   │   ├── time/clock.cpp
@@ -108,7 +109,7 @@
 │       │   ├── mvs_api.hpp      MVS 函数表抽象
 │       │   ├── mvs_api_real.cpp MVS ON 时的真实实现
 │       │   ├── mvs_api_stub.cpp MVS OFF 时的 stub
-│       │   ├── mvs_nodes.cpp/.hpp   CameraConfig/CameraTuning → 节点名与值
+│       │   ├── mvs_nodes.cpp/.hpp   CameraConfig/CameraTuning → 节点名与值（含像素格式映射域）
 │       │   ├── mvs_error.cpp/.hpp   MV_E_* → ErrorCode 映射
 │       │   └── timestamp.cpp/.hpp   PTP / 标定偏移 / 主机接收三路径换算
 │       ├── apps/

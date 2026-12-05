@@ -102,7 +102,7 @@
 
 - 目标：上游 robots 仓只写 conf，就能覆盖相机的设备选择、几何、采集、触发、传输、
   缓冲与时间语义；设计见 [docs/camera_config.md](docs/camera_config.md)；
-- `hal/types.hpp` 新增 `AutoMode` / `TimestampSource`；`CameraConfig` 扩到 40 个键，
+- `hal/types.hpp` 新增 `AutoMode` / `TimestampSource`；`CameraConfig` 扩到 42 个键，
   新增 binning/decimation、自动曝光/增益及其上下限、包长/包间隔/心跳、
   帧池内存上限、`timestamp_source`；`TriggerConfig` 增加显式 `source`；
 - `ParamManager` 增加变更监听：`add_change_listener` / `remove_change_listener`、
@@ -110,7 +110,12 @@
 - `Camera` 新增非纯虚 `apply(CameraTuning)` / `trigger()` / `supported_keys()`，
   子类不实现也能编译（默认 `kNotSupported`）；
 - 单测：`config_binder_test` +5、`manager_test` +5，全套 163 个用例通过；
-- 未做：驱动侧填充 `supported_keys()`、`SensorInfo` 补同步可观测字段。
+- 驱动侧 `supported_keys()` 已在 B4 补齐（42 键，与 schema 逐项相等）；
+  未做：`SensorInfo` 补同步可观测字段。
+- B4 相机契约统一（2026-12-05）：像素格式以 `types.hpp` 为唯一事实来源、自动曝光
+  不下发 `ExposureTime`、帧率与触发互斥改文档为配置期错误、驱动的
+  `kUnsupportedFormat` 分支改为可达、`camera.net_export` 补实现（`open()` 去重前
+  按 `nNetExport` 过滤）；口径见 [decision.md](decision.md)。
 
 ### M7/M8 交付物（Hikvision）（2026-10-24，已完成）
 

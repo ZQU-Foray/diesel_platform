@@ -122,7 +122,39 @@ TEST(HikvisionConfigMapping, MapsEverySupportedPixelFormat) {
     }
 }
 
-/// @brief 10/12 位与彩色格式在 core 层就拒绝，不把未知语义传给设备。
+/**
+ * @brief 映射域 ⇔ `is_supported_pixel_format()` 的不变式。
+ *
+ * 遍历 `types.hpp` 的 [`kPixelFormatCount`/`pixel_format_at()`] 枚举表：
+ * - `is_supported_pixel_format()` 为 true 的格式，`to_mvs_pixel_format()` 必须非空
+ *   （否则 open() 会把本该能用的格式拒掉）；
+ * - 为 false 的格式必须为空（否则会写出帧池解释不了的 `PixelFormat`）。
+ *
+ * 这条把「文档枚举 / 配置键 / 驱动映射」三方的集合关系钉在 enum 表上：新增枚举值时
+ * 漏改驱动映射会立刻红。8 位 Mono/Bayer 共 5 个，来源 `types.hpp` 的首期支持范围。
+ */
+TEST(HikvisionConfigMapping, PixelFormatMapMatchesSupportedSet) {
+    EXPECT_EQ(hal::kPixelFormatCount, 12U);
+    std::size_t supported = 0;
+    for (std::size_t index = 0; index < hal::kPixelFormatCount; ++index) {
+        const hal::PixelFormat format = hal::pixel_format_at(index);
+        const bool expected = hal::is_supported_pixel_format(format);
+        const std::string_view mapped = detail::to_mvs_pixel_format(format);
+        EXPECT_EQ(!mapped.empty(), expected) << hal::to_string(format);
+        if (expected) {
+            ++supported;
+        }
+    }
+    EXPECT_EQ(supported, 5U);
+}
+
+/**
+ * @brief 10/12 位与彩色格式在驱动写入期拒绝，不把未知语义传给设备。
+ *
+ * 可达性（B4-4）：core 的 binder 只校验取值属于 `PixelFormat` 枚举，`kMono12` 能
+ * 正常绑定；`is_supported_pixel_format(kMono12)` 为 false，因此这里必然命中，
+ * 且 `PixelFormat` 节点一次都不会被碰。
+ */
 TEST(HikvisionConfigMapping, RejectsUnsupportedPixelFormat) {
     MappingFixture fixture;
     hal::CameraConfig config;
@@ -179,9 +211,45 @@ TEST(HikvisionConfigMapping, ExposureAutoWritesLimits) {
 
     ASSERT_TRUE(fixture.apply(config).ok());
     EXPECT_TRUE(fixture.wrote(node::kExposureAuto, "Continuous"));
-    EXPECT_TRUE(fixture.touched(node::kExposureTime));
     EXPECT_TRUE(fixture.touched(node::kExposureLowerLimit));
     EXPECT_TRUE(fixture.touched(node::kExposureUpperLimit));
+}
+
+/**
+ * @brief 自动曝光非 off 时不下发 `camera.exposure_us`（B4-2 口径）。
+ *
+ * 文档、schema description 与驱动三方一致地说「设备接管曝光」；既然设备会立刻覆盖
+ * `ExposureTime`，就不该再写一个只是噪声的值。切回 off 时以配置值为准，
+ * 见 `SwitchingBackToManualWritesConfiguredExposure`。
+ */
+TEST(HikvisionConfigMapping, ExposureAutoSkipsManualValue) {
+    MappingFixture fixture;
+    hal::CameraConfig config;
+    config.width = 720;
+    config.height = 540;
+    config.exposure_auto = hal::AutoMode::kContinuous;
+    config.exposure_us = 5000.0;
+
+    ASSERT_TRUE(fixture.apply(config).ok());
+    EXPECT_TRUE(fixture.wrote(node::kExposureAuto, "Continuous"));
+    EXPECT_FALSE(fixture.touched(node::kExposureTime));
+}
+
+/// @brief 运行期从自动切回手动：写入配置文件里的曝光时间，而不是设备当时的值。
+TEST(HikvisionConfigMapping, SwitchingBackToManualWritesConfiguredExposure) {
+    MappingFixture fixture;
+    hal::CameraConfig config;
+    config.width = 720;
+    config.height = 540;
+    config.exposure_auto = hal::AutoMode::kContinuous;
+    config.exposure_us = 5000.0;
+    ASSERT_TRUE(fixture.apply(config).ok());
+
+    hal::CameraTuning tuning;
+    tuning.exposure_us = 2500.0;
+    ASSERT_TRUE(fixture.tune(tuning).ok());
+
+    EXPECT_TRUE(fixture.wrote(node::kExposureTime, "2500.000000"));
 }
 
 /// @brief 手动曝光模式只写 `ExposureAuto=Off` 与曝光时间，不碰上下限。
