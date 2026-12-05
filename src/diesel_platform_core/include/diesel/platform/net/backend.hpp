@@ -64,7 +64,8 @@ class NetBackend {
     virtual Result<void> add_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) = 0;
 
     /// @brief 删除接口上的 IPv4 地址（回滚用）。
-    virtual Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) = 0;
+    virtual Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                                     std::uint8_t prefix) = 0;
 };
 
 } // namespace diesel::platform::net

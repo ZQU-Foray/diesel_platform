@@ -16,10 +16,10 @@ class ProcessRunner;
 
 /// 期望的网络拓扑：物理口 → 桥 → 宿主 IP。
 struct NetIntent {
-    std::string iface;                  ///< 雷达/相机接出的物理网口
-    std::string bridge;                 ///< 桥名（不存在时创建）
-    std::optional<Ipv4> host_ip;        ///< 桥上的宿主地址；空表示不配置
-    std::uint8_t prefix = 24;           ///< 与 host_ip 配套的前缀长度
+    std::string iface;           ///< 雷达/相机接出的物理网口
+    std::string bridge;          ///< 桥名（不存在时创建）
+    std::optional<Ipv4> host_ip; ///< 桥上的宿主地址；空表示不配置
+    std::uint8_t prefix = 24;    ///< 与 host_ip 配套的前缀长度
     /// @brief 期望的 MTU；空表示不改。物理口先设、桥后设。
     std::optional<std::uint32_t> mtu;
     /**
@@ -63,10 +63,8 @@ struct LinkReport {
  *
  * 探测阶段还不知道设备地址时传空的 `host_ip`，只校验「挂桥 + master up + carrier」。
  */
-bool link_ready(const Topology& topology, const std::string& iface,
-                const std::string& bridge,
-                std::optional<Ipv4> host_ip = std::nullopt,
-                std::uint8_t min_prefix = 16,
+bool link_ready(const Topology& topology, const std::string& iface, const std::string& bridge,
+                std::optional<Ipv4> host_ip = std::nullopt, std::uint8_t min_prefix = 16,
                 std::optional<std::uint32_t> min_mtu = std::nullopt);
 
 /// @brief 把期望拓扑与现状求差，得到有序操作列表（纯函数，不做任何 I/O）。
