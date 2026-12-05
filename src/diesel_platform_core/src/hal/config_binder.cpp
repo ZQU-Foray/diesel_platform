@@ -53,21 +53,18 @@ std::optional<Transport> parse_transport(std::string_view text) {
     return std::nullopt;
 }
 
+/**
+ * @brief 像素格式文本 → 枚举。
+ *
+ * 遍历 `hal::pixel_format_at()`（`types.hpp` 的枚举表）按 `hal::to_string()` 反查，
+ * 因此配置键接受的取值集合恒等于 `PixelFormat` 枚举集合，不会与枚举漂移。
+ */
 std::optional<PixelFormat> parse_pixel_format(std::string_view text) {
-    if (text == "mono8") {
-        return PixelFormat::kMono8;
-    }
-    if (text == "bayer_rgg8") {
-        return PixelFormat::kBayerRG8;
-    }
-    if (text == "bayer_grbg8") {
-        return PixelFormat::kBayerGR8;
-    }
-    if (text == "bayer_gbrg8") {
-        return PixelFormat::kBayerGB8;
-    }
-    if (text == "bayer_bggr8") {
-        return PixelFormat::kBayerBG8;
+    for (std::size_t index = 0; index < kPixelFormatCount; ++index) {
+        const PixelFormat format = pixel_format_at(index);
+        if (text == to_string(format)) {
+            return format;
+        }
     }
     return std::nullopt;
 }
@@ -231,23 +228,29 @@ param::ParamSchema make_camera_param_schema() {
     add(schema, std::move(offset_y));
 
     param::ParamSpec format = make_spec("camera.pixel_format", param::ParamType::kString,
-                                        param::ParamValue("bayer_rgg8"));
+                                        param::ParamValue(to_string(PixelFormat::kBayerRG8)));
     format.hot_reloadable = false;
-    allow(format, {"mono8", "bayer_rgg8", "bayer_grbg8", "bayer_gbrg8", "bayer_bggr8"});
+    // 允许值来自 `types.hpp` 的枚举表：键空间与 `PixelFormat` 枚举恒等。
+    // 哪些格式真的能写进设备由驱动在 open() 时判定（返回 kUnsupportedFormat）。
+    for (std::size_t index = 0; index < kPixelFormatCount; ++index) {
+        format.allowed_values.emplace_back(to_string(pixel_format_at(index)));
+    }
     add(schema, std::move(format));
 
     param::ParamSpec frame_rate =
         make_spec("camera.frame_rate_hz", param::ParamType::kDouble, param::ParamValue(0.0));
     frame_rate.minimum = param::ParamValue(0.0);
     frame_rate.maximum = param::ParamValue(1000.0);
-    frame_rate.description = "自由运行帧率；0 表示未设置，触发模式下必须为 0";
+    frame_rate.description =
+        "自由运行帧率（Hz）；0 表示未设置；与 camera.trigger_mode 非 off 互斥（配置期报错）";
     add(schema, std::move(frame_rate));
 
     param::ParamSpec exposure =
         make_spec("camera.exposure_us", param::ParamType::kDouble, param::ParamValue(-1.0));
     exposure.minimum = param::ParamValue(-1.0);
     exposure.maximum = param::ParamValue(10000000.0);
-    exposure.description = "曝光时间（微秒）；-1 表示未设置";
+    exposure.description =
+        "曝光时间（微秒）；-1 表示未设置；camera.exposure_auto 非 off 时不下发，切回 off 时生效";
     add(schema, std::move(exposure));
 
     param::ParamSpec gain =
@@ -330,7 +333,8 @@ param::ParamSchema make_camera_param_schema() {
     param::ParamSpec exposure_auto = make_spec("camera.exposure_auto", param::ParamType::kString,
                                                param::ParamValue("off"));
     allow(exposure_auto, {"off", "once", "continuous"});
-    exposure_auto.description = "曝光自动模式；非 off 时 camera.exposure_us 被忽略";
+    exposure_auto.description =
+        "曝光自动模式；非 off 时设备接管曝光，camera.exposure_us 不下发";
     add(schema, std::move(exposure_auto));
 
     param::ParamSpec exposure_lower = make_spec(
@@ -601,15 +605,15 @@ Result<CameraConfig> bind_camera_config(const param::ParamSnapshot& snapshot) {
     config.offset_x = static_cast<std::uint32_t>(offset_x);
     config.offset_y = static_cast<std::uint32_t>(offset_y);
 
-    const std::string format_text = snapshot.get_string("camera.pixel_format", "bayer_rgg8");
+    const std::string format_text =
+        snapshot.get_string("camera.pixel_format", to_string(PixelFormat::kBayerRG8));
     const std::optional<PixelFormat> format = parse_pixel_format(format_text);
     if (!format.has_value()) {
         return invalid<CameraConfig>("camera.pixel_format: unknown value '" + format_text + "'");
     }
-    if (!is_supported_pixel_format(*format)) {
-        return invalid<CameraConfig>("camera.pixel_format: '" + format_text +
-                                     "' is not supported in this phase");
-    }
+    // 这里只校验「是否是可解析的枚举值」；设备能力是驱动的事——Hikvision 对
+    // 8 位 Mono/Bayer 之外的格式在 apply_geometry() 返回 kUnsupportedFormat，
+    // 该分支因此可达（B4-4）。core 不替驱动预筛，避免与驱动映射表漂移。
     config.pixel_format = *format;
 
     const double frame_rate = snapshot.get_double("camera.frame_rate_hz", 0.0);
