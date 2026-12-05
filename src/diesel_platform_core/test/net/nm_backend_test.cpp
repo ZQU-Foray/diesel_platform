@@ -154,11 +154,11 @@ TEST(NmBackendTest, ClearSlaveKeepsForeignProfile) {
 
 TEST(NmBackendTest, SetMtuUsesNmcli) {
     auto runner = running_manager();
-    runner.responses[kList] = ProcessOutput{
-        0,
-        "br-camera:uuid-1:bridge:br-camera\n"
-        "diesel-enp0s13f0u1-slave:uuid-2:bridge-slave:enp0s13f0u1\n",
-        {}};
+    runner.responses[kList] =
+        ProcessOutput{0,
+                      "br-camera:uuid-1:bridge:br-camera\n"
+                      "diesel-enp0s13f0u1-slave:uuid-2:bridge-slave:enp0s13f0u1\n",
+                      {}};
     auto backend = make_network_manager_backend(runner);
     ASSERT_TRUE(backend.ok());
 
@@ -170,8 +170,10 @@ TEST(NmBackendTest, SetMtuUsesNmcli) {
 
     const auto bridge_set = backend.value()->set_mtu("br-camera", 9014);
     ASSERT_TRUE(bridge_set.ok());
-    EXPECT_TRUE(runner.called("nmcli --colors no connection modify br-camera "
-                              "802-3-ethernet.mtu 9014"));
+    // B6-7：桥连接的 MTU 属性是 bridge.mtu；802-3-ethernet.mtu 在 bridge 类型上无效。
+    EXPECT_TRUE(runner.called("nmcli --colors no connection modify br-camera bridge.mtu 9014"));
+    EXPECT_FALSE(runner.called("nmcli --colors no connection modify br-camera "
+                               "802-3-ethernet.mtu 9014"));
     EXPECT_TRUE(runner.called("nmcli --colors no connection up br-camera"));
 }
 

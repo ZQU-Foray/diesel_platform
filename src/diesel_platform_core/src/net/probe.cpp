@@ -193,8 +193,9 @@ Result<Topology> probe_topology(const ProbeOptions& options) {
         topology.interfaces.push_back(std::move(info));
     }
 
-    std::sort(topology.interfaces.begin(), topology.interfaces.end(),
-              [](const InterfaceInfo& lhs, const InterfaceInfo& rhs) { return lhs.name < rhs.name; });
+    std::sort(
+        topology.interfaces.begin(), topology.interfaces.end(),
+        [](const InterfaceInfo& lhs, const InterfaceInfo& rhs) { return lhs.name < rhs.name; });
     return topology;
 }
 

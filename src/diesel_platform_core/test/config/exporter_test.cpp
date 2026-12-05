@@ -77,13 +77,60 @@ TEST(ConfigExporterTest, JsonSchemaContainsTypesBoundsAndEnum) {
     const std::string json = ConfigExporter::schema_json(make_schema());
 
     EXPECT_NE(json.find("\"$schema\""), std::string::npos);
-    EXPECT_NE(json.find("\"additionalProperties\": false"), std::string::npos);
-    EXPECT_NE(json.find("\"camera.width\""), std::string::npos);
+    EXPECT_NE(json.find("\"$id\""), std::string::npos);
     EXPECT_NE(json.find("\"type\": \"integer\""), std::string::npos);
     EXPECT_NE(json.find("\"minimum\": 1"), std::string::npos);
     EXPECT_NE(json.find("\"maximum\": 4096"), std::string::npos);
     EXPECT_NE(json.find("\"enum\": [\"idle\", \"run\"]"), std::string::npos);
     EXPECT_NE(json.find("\"type\": \"boolean\""), std::string::npos);
+}
+
+TEST(ConfigExporterTest, JsonSchemaIsNestedNotDotted) {
+    // B3-5：旧导出的 `properties` 全是点分键（"camera.width"），编辑器无法用它
+    // 校验嵌套 YAML；现在必须是嵌套结构，点分键不得出现在 `properties` 里。
+    const std::string json = ConfigExporter::schema_json(make_schema());
+
+    EXPECT_EQ(json.find("\"camera.width\""), std::string::npos);
+    EXPECT_NE(json.find("\"camera\": {"), std::string::npos);
+    EXPECT_NE(json.find("\"width\": {"), std::string::npos);
+    EXPECT_NE(json.find("\"properties\": {\n        \"width\""), std::string::npos);
+}
+
+TEST(ConfigExporterTest, JsonSchemaDeclaresIncludeAndRejectsUnknownKeys) {
+    const std::string json = ConfigExporter::schema_json(make_schema());
+
+    EXPECT_NE(json.find("\"required\": [\"include\"]"), std::string::npos);
+    EXPECT_NE(json.find("\"oneOf\""), std::string::npos);
+    EXPECT_NE(json.find("{\"type\": \"array\", \"items\": {\"type\": \"string\"}}"),
+              std::string::npos);
+    // 嵌套结构不能靠 additionalProperties 传播：annotations 不会跨子 schema 传播，
+    // 只有 unevaluatedProperties 能同时容纳「点分混排键」与「保留 include」。
+    EXPECT_EQ(json.find("\"additionalProperties\""), std::string::npos);
+    EXPECT_NE(json.find("\"unevaluatedProperties\": false"), std::string::npos);
+    // 文档必须明确职责边界（B3-5：不得含糊）。
+    EXPECT_NE(json.find("运行期校验以"), std::string::npos);
+}
+
+TEST(ConfigExporterTest, JsonSchemaMarksLeafTypesInsideAllOf) {
+    // 路径既是参数又是父节点时（如 `a` 与 `a.b` 并存），叶子约束放进 allOf，
+    // 避免 `type` 出现两次这种非法 JSON。
+    param::ParamSchema schema;
+    param::ParamSpec parent;
+    parent.name = "a";
+    parent.type = param::ParamType::kInt;
+    parent.default_value = param::ParamValue(1);
+    ASSERT_TRUE(schema.add(parent).ok());
+    param::ParamSpec child;
+    child.name = "a.b";
+    child.type = param::ParamType::kBool;
+    child.default_value = param::ParamValue(true);
+    ASSERT_TRUE(schema.add(child).ok());
+
+    const std::string json = ConfigExporter::schema_json(schema);
+    EXPECT_NE(json.find("\"allOf\""), std::string::npos);
+    const std::string duplicate = "\"type\": \"integer\",\n      \"default\": 1";
+    EXPECT_NE(json.find(duplicate), std::string::npos);
+    EXPECT_NE(json.find("\"b\": {"), std::string::npos);
 }
 
 TEST(ConfigToolTest, ExportsThroughFacade) {

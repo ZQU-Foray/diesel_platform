@@ -345,7 +345,8 @@ int main(int argc, char** argv) {
         last_stamp_ns = frame.stamp.nanoseconds_since_epoch();
 
         if (view_requested && !viewer_ready && !viewer_failed) {
-            auto opened = viewer.open(static_cast<int>(frame.width), static_cast<int>(frame.height));
+            auto opened =
+                viewer.open(static_cast<int>(frame.width), static_cast<int>(frame.height));
             if (!opened.ok()) {
                 // 打不开窗口不该让整次取流作废（远程 SSH、无显示设备的现场很常见）。
                 std::fprintf(stderr, "警告: 无法打开预览窗口: %s\n继续以文本模式运行\n",
@@ -363,13 +364,13 @@ int main(int argc, char** argv) {
         // 预览模式下每帧一行会把终端刷爆，也拖慢取流节奏。
         const bool verbose = !viewer_ready || received <= 3U || (received % 60U) == 0U;
         if (verbose) {
-            std::printf(
-                "帧 %llu: %ux%u stride=%u seq=%llu dev_no=%u 曝光=%.1fus 增益=%.2fdB "
-                "sync=%s 丢包=%u\n",
-                static_cast<unsigned long long>(received), frame.width, frame.height, frame.stride,
-                static_cast<unsigned long long>(frame.sequence), frame.device_frame_number,
-                static_cast<double>(frame.exposure_time_us), static_cast<double>(frame.gain_db),
-                sync_name(frame.sync), frame.lost_packets);
+            std::printf("帧 %llu: %ux%u stride=%u seq=%llu dev_no=%u 曝光=%.1fus 增益=%.2fdB "
+                        "sync=%s 丢包=%u\n",
+                        static_cast<unsigned long long>(received), frame.width, frame.height,
+                        frame.stride, static_cast<unsigned long long>(frame.sequence),
+                        frame.device_frame_number, static_cast<double>(frame.exposure_time_us),
+                        static_cast<double>(frame.gain_db), sync_name(frame.sync),
+                        frame.lost_packets);
         }
 
         if (viewer_ready) {

@@ -33,7 +33,8 @@
 │   ├── driver_deployment.md     SDK2 / 网络 / PPS-PTP 部署
 │   ├── net_bootstrap.md         特权网络自举与 polkit 动作
 │   ├── sdk_packaging_survey.md  厂商相机 SDK 打包与调用横评
-│   └── robolink_protocol_review.md  候选 RoboLink 线协议对账（待电控逐字节确认）
+│   ├── robolink_protocol_review.md  候选 RoboLink 线协议对账（待电控逐字节确认）
+│   └── robolink_spec_pin.md     协议 §x.y 锚点表：行号 + 逐字摘录（注释引用必须在此登记）
 ├── src/
 │   ├── diesel_platform_core/     合并包：L1 core + L2 hal（不依赖 ROS）
 │   │   ├── CMakeLists.txt
@@ -44,27 +45,29 @@
 │   │   │   ├── time/            Duration · Timestamp · Clock
 │   │   │   ├── param/           schema · snapshot · store · source · manager
 │   │   │   ├── result/          ErrorCode · Error · Result<T>
-│   │   │   ├── container/       有界 SPSC 队列（header-only）
+│   │   │   ├── container/       有界 SPSC 队列（header-only，每槽原子序号配对）
 │   │   │   ├── config/          document · resolver · snapshot · exporter · tool
 │   │   │   ├── hal/             Device · Camera · Lidar · 帧 · FrameLease/FramePool · ConfigBinder
+│   │   │   │                    types.hpp 的 PixelFormat 枚举表是像素格式唯一事实来源
 │   │   │   └── link/            UsbCdcPort · CRC · 组帧 · 帧解析 · 消息编解码 · HostLink
 │   │   ├── src/
 │   │   │   ├── time/clock.cpp
 │   │   │   ├── param/           实现、内部校验与 YAML 工具
 │   │   │   ├── result/error.cpp
 │   │   │   ├── config/          resolver · exporter · tool
-│   │   │   ├── net/             probe · process · NM/netlink 后端 · plan/ensure_link · bootstrap
+│   │   │   ├── net/             probe · process · netlink_wire · NM/netlink 后端 · plan/ensure_link · polkit · bootstrap
 │   │   │   ├── link/            USB CDC 设备 · CRC-32 · 帧/字节流 · 编解码 · 主机链路
 │   │   │   └── hal/config_binder.cpp
 │   │   ├── test/
+│   │   │   ├── support/         跨进程唯一临时路径（unique_temp_path.hpp）
 │   │   │   ├── time/            时钟单测
 │   │   │   ├── param/           参数系统单测
 │   │   │   ├── result/          错误码 / Result 单测
 │   │   │   ├── container/       SPSC 队列单测
 │   │   │   ├── config/          分层 / include / env / 导出单测
-│   │   │   ├── net/             MTU / 计划 / 回滚 / 跨桥 / bootstrap 单测
+│   │   │   ├── net/             MTU / 计划 / 回滚 / 跨桥 / netlink 回包 / 进程收流 / polkit / bootstrap 单测
 │   │   │   ├── link/            设备生命周期 · CRC · 组帧 · 解析 · 编解码 · 链路单测
-│   │   │   └── hal/             类型 / 帧池与租约 / ConfigBinder / Fake 传感器单测
+│   │   │   └── hal/             类型 / 帧池与租约 / ConfigBinder（含 bind_camera_tuning） / Fake 传感器单测
 │   │   ├── apps/diesel_net_helper.cpp  特权网络自举 helper（pkexec）
 │   │   └── data/polkit/         polkit 动作与可选免密规则
 │   ├── diesel_platform_driver_livox/  Livox SDK2 驱动（纯 CMake，不依赖 ROS）
@@ -107,7 +110,7 @@
 │       │   ├── mvs_api.hpp      MVS 函数表抽象
 │       │   ├── mvs_api_real.cpp MVS ON 时的真实实现
 │       │   ├── mvs_api_stub.cpp MVS OFF 时的 stub
-│       │   ├── mvs_nodes.cpp/.hpp   CameraConfig/CameraTuning → 节点名与值
+│       │   ├── mvs_nodes.cpp/.hpp   CameraConfig/CameraTuning → 节点名与值（含像素格式映射域）
 │       │   ├── mvs_error.cpp/.hpp   MV_E_* → ErrorCode 映射
 │       │   └── timestamp.cpp/.hpp   PTP / 标定偏移 / 主机接收三路径换算
 │       ├── apps/
@@ -121,7 +124,8 @@
 ```
 
 > L2 HAL（同包 `hal` target）已落地；`link` target 的 USB CDC 与候选 RoboLink 编解码、主机链路
-> 已离线全绿（尚无装配程序，未与 MCU 固件联调）；Livox 驱动已落地（mock 全绿，真实 SDK 待部署验证）；
+> 已离线全绿（尚无装配程序，未与 MCU 固件联调）。v0.2 协议对齐后测试数据在
+> `src/diesel_platform_core/test/link/data/`（固件黄金向量 `golden_v0_2.txt` 及其来源说明）；Livox 驱动已落地（mock 全绿，真实 SDK 待部署验证）；
 > Hikvision 驱动已落地（mock 全绿，MV-CS004-10GC 实机取流已验证）；ROS 适配层按计划加入。
 
 > PR #6本地修订：`mvs_nodes`兼容三类tick频率节点；读取异常保留计数和厂商码，

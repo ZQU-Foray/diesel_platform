@@ -34,9 +34,13 @@ struct CallbackSink {
     /// @brief 原始包环形队列；由 sink 与 `Lidar` 共同持有。
     std::shared_ptr<container::SpscQueue<PacketSlot>> queue;
 
-    /// @brief 选择条件；只在下线前由控制线程写，回调读取。
-    std::string serial;
-    std::string ip_address;
+    /// @brief 选择条件；控制线程（构造时）与 SDK 回调线程（InfoChange 补齐）都会写。
+    ///
+    /// 用 `std::atomic_store/load<shared_ptr>` 发布**不可变副本**：读者拿到的是一份
+    /// 生命周期独立于 sink 的 `const std::string`，不会与控制线程的赋值/析构交错，
+    /// 也不需要在热路径上取锁（`std::string` 的 COW/SSO 写会让并发读读到半更新状态）。
+    std::shared_ptr<const std::string> serial;
+    std::shared_ptr<const std::string> ip_address;
 
     /// @brief 单个包最大字节数；由创建者在注册前写入。
     std::uint16_t max_packet_bytes = static_cast<std::uint16_t>(kMaxPacketBytes);

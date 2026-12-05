@@ -58,7 +58,6 @@ struct TimingResult {
  *
  * 纯函数，不读时钟、不碰设备，可独立单测。
  */
-TimingResult compute_timing(const TimingSample& sample,
-                            const TimestampConfig& config) noexcept;
+TimingResult compute_timing(const TimingSample& sample, const TimestampConfig& config) noexcept;
 
 } // namespace diesel::platform::driver::hikvision::detail

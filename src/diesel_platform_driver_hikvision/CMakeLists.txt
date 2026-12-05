@@ -232,9 +232,10 @@ if(DIESEL_HIKVISION_BUILD_TOOLS)
     add_executable(diesel_hikvision_up apps/camera_up.cpp)
     target_include_directories(diesel_hikvision_up
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    # 安装后的 helper 不在 PATH 里，编译期给一个默认绝对路径。
+    # 安装后的 helper 不在 PATH 里，编译期给一个默认绝对路径；路径由 core 包
+    # 导出（DIESEL_PLATFORM_NET_HELPER），这里不重复拼目录名。
     target_compile_definitions(diesel_hikvision_up PRIVATE
-        DIESEL_NET_HELPER_DEFAULT="${CMAKE_INSTALL_FULL_LIBEXECDIR}/diesel_platform/diesel-net-helper")
+        DIESEL_NET_HELPER_DEFAULT="${DIESEL_PLATFORM_NET_HELPER}")
     target_link_libraries(diesel_hikvision_up
         PRIVATE diesel_platform_driver_hikvision diesel_platform::net)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

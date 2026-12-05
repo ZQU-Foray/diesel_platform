@@ -129,14 +129,24 @@ Result<std::string> connection_for(ProcessRunner& runner, const std::string& nam
             return row.name;
         }
     }
-    return Error{ErrorCode::kDeviceNotFound,
-                 "找不到 " + name + " 的 NetworkManager 连接"};
+    return Error{ErrorCode::kDeviceNotFound, "找不到 " + name + " 的 NetworkManager 连接"};
 }
 
 /// 用户自建 profile 只停用、不删除；已停用时 nmcli 会报错，这里视为成功。
 Result<void> deactivate(ProcessRunner& runner, const std::string& connection) {
     (void)nmcli(runner, {"connection", "down", connection});
     return Result<void>();
+}
+
+/// 接口在 NetworkManager 里是否是桥（用于选择 bridge.mtu 还是 802-3-ethernet.mtu）。
+bool is_bridge(ProcessRunner& runner, const std::string& name) {
+    auto rows = list_connections(runner);
+    if (!rows.ok()) {
+        return false;
+    }
+    return std::any_of(rows.value().begin(), rows.value().end(), [&name](const ConnectionRow& row) {
+        return row.type == "bridge" && (row.device == name || row.name == name);
+    });
 }
 
 std::vector<std::string> current_ipv4(ProcessRunner& runner, const std::string& bridge) {
@@ -197,9 +207,9 @@ class NetworkManagerBackend final : public NetBackend {
         if (existing != nullptr && existing->device == iface) {
             return activate(runner_, slave_id);
         }
-        const auto added = nmcli(runner_, {"connection", "add", "type", "bridge-slave", "ifname",
-                                           iface, "master", bridge, "con-name", slave_id,
-                                           "autoconnect", "yes"});
+        const auto added =
+            nmcli(runner_, {"connection", "add", "type", "bridge-slave", "ifname", iface, "master",
+                            bridge, "con-name", slave_id, "autoconnect", "yes"});
         if (!added.ok()) {
             return added.error();
         }
@@ -233,21 +243,53 @@ class NetworkManagerBackend final : public NetBackend {
         return activate(runner_, connection.value());
     }
 
+    Result<void> set_down(const std::string& name) override {
+        auto connection = bridge_connection(runner_, name, false);
+        if (!connection.ok()) {
+            return Result<void>();
+        }
+        auto down = deactivate(runner_, connection.value());
+        if (!down.ok()) {
+            return down;
+        }
+        // 只 down 而不关 autoconnect 的话，NetworkManager 下一次扫描会把它重新拉起。
+        auto modified = nmcli(runner_, {"connection", "modify", connection.value(),
+                                        "autoconnect", "no"});
+        return modified.ok() ? Result<void>() : Result<void>(modified.error());
+    }
+
+    Result<void> delete_bridge(const std::string& bridge) override {
+        auto connection = bridge_connection(runner_, bridge, false);
+        if (!connection.ok()) {
+            // 幂等：没有对应 profile 说明桥不存在。
+            return Result<void>();
+        }
+        auto down = deactivate(runner_, connection.value());
+        if (!down.ok()) {
+            return down;
+        }
+        auto deleted = nmcli(runner_, {"connection", "delete", connection.value()});
+        return deleted.ok() ? Result<void>() : Result<void>(deleted.error());
+    }
+
     Result<void> set_mtu(const std::string& name, std::uint32_t mtu) override {
         if (mtu < 576 || mtu > 65535) {
-            return Error{ErrorCode::kInvalidArgument,
-                         "MTU 超出 576–65535: " + std::to_string(mtu)};
+            return Error{ErrorCode::kInvalidArgument, "MTU 超出 576–65535: " + std::to_string(mtu)};
         }
         auto connection = connection_for(runner_, name);
         if (!connection.ok()) {
             return connection.error();
         }
-        auto modified = nmcli(runner_, {"connection", "modify", connection.value(),
-                                        "802-3-ethernet.mtu", std::to_string(mtu)});
+        // B6-7：桥连接的 MTU 属性是 bridge.mtu；802-3-ethernet.mtu 对 bridge 类型无效
+        // （nmcli 会报 unknown property），桥 MTU 实际从未被设置。
+        const std::string property =
+            is_bridge(runner_, name) ? "bridge.mtu" : "802-3-ethernet.mtu";
+        auto modified = nmcli(
+            runner_, {"connection", "modify", connection.value(), property, std::to_string(mtu)});
         if (!modified.ok()) {
             return Error{modified.error().code, "设置 " + name + " 的 MTU 失败（profile " +
-                                                    connection.value() + "）: " +
-                                                    modified.error().message};
+                                                    connection.value() +
+                                                    "）: " + modified.error().message};
         }
         return activate(runner_, connection.value());
     }
@@ -262,27 +304,28 @@ class NetworkManagerBackend final : public NetBackend {
         if (std::find(existing.begin(), existing.end(), cidr) != existing.end()) {
             return Result<void>();
         }
-        auto added = nmcli(runner_, {"connection", "modify", connection.value(), "+ipv4.addresses",
-                                     cidr});
+        auto added =
+            nmcli(runner_, {"connection", "modify", connection.value(), "+ipv4.addresses", cidr});
         if (!added.ok()) {
             return added.error();
         }
-        auto manual = nmcli(runner_, {"connection", "modify", connection.value(), "ipv4.method",
-                                      "manual"});
+        auto manual =
+            nmcli(runner_, {"connection", "modify", connection.value(), "ipv4.method", "manual"});
         if (!manual.ok()) {
             return manual.error();
         }
         return activate(runner_, connection.value());
     }
 
-    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
+    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                             std::uint8_t prefix) override {
         auto connection = bridge_connection(runner_, name, false);
         if (!connection.ok()) {
             return connection.error();
         }
         const std::string cidr = ip.to_string() + "/" + std::to_string(prefix);
-        auto removed = nmcli(runner_, {"connection", "modify", connection.value(), "-ipv4.addresses",
-                                       cidr});
+        auto removed =
+            nmcli(runner_, {"connection", "modify", connection.value(), "-ipv4.addresses", cidr});
         if (!removed.ok()) {
             return removed.error();
         }

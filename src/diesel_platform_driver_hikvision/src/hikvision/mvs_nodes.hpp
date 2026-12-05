@@ -75,6 +75,17 @@ Result<void> apply_config(MvsApi& api, void* handle, const hal::CameraConfig& co
  */
 Result<void> apply_tuning(MvsApi& api, void* handle, const hal::CameraTuning& tuning);
 
+/**
+ * @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
+ *
+ * 映射域必须恰好等于 `hal::is_supported_pixel_format()` 为 true 的集合——前者是
+ * 「能写进设备」，后者是「取流链路能解释」。两侧不一致时 `open()` 会写出帧池
+ * 解释不了的格式，或者把本来支持的格式误判为 `kUnsupportedFormat`；
+ * `config_mapping_test` 的 `PixelFormatMapMatchesSupportedSet` 遍历
+ * `types.hpp` 的枚举表把这条不变式钉住。
+ */
+std::string_view to_mvs_pixel_format(hal::PixelFormat format) noexcept;
+
 /// @brief `GevIEEE1588Status == "Slave"`；节点不存在或读取失败都返回 false。
 bool query_ptp_slave(MvsApi& api, void* handle) noexcept;
 

@@ -6,11 +6,20 @@ include(CMakeFindDependencyMacro)
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
 
 find_dependency(Threads)
-find_dependency(diesel_platform)
+find_dependency(diesel_platform_core)
 
 # 静态驱动库会把 SDK 以 LINK_ONLY 依赖传给下游；由下游环境重新定位。
-if(@DIESEL_DRIVER_LIVOX_NEEDS_SDK_AT_LINK@)
+# 只有在构建期真的链接了 SDK 时才需要：SDK OFF 构建出的包在无 SDK 机器上
+# 必须能直接 find_package 成功（HAS_SDK=0 已告诉调用方 open() 只返回 kSdkUnavailable）。
+if(@DIESEL_DRIVER_LIVOX_HAS_SDK_VALUE@ AND @DIESEL_DRIVER_LIVOX_NEEDS_SDK_AT_LINK@)
     find_dependency(LivoxSDK2)
+elseif(@DIESEL_DRIVER_LIVOX_HAS_SDK_VALUE@)
+    # 共享库构建：SDK 由驱动库自身解析，下游只做尽力探测并告知。
+    find_package(LivoxSDK2 QUIET)
+    if(NOT LivoxSDK2_FOUND)
+        message(STATUS "diesel_platform_driver_livox: 构建期链接了 Livox SDK2，但当前环境未找到；"
+                       "运行时请确保 SDK 库可用")
+    endif()
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/diesel_platform_driver_livoxTargets.cmake")

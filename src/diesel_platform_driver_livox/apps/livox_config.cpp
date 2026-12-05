@@ -9,17 +9,17 @@
  */
 
 #include <chrono>
-#include <filesystem>
-#include <fstream>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <unistd.h>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unistd.h>
 
 #include "livox/config_json.hpp"
 #include "livox/livox_api.hpp"
@@ -52,21 +52,19 @@ struct Options {
 };
 
 void print_usage() {
-    std::fputs(
-        "用法: diesel_lidar_config --host-ip <IPv4> [--json <配置文件>] [选项]\n"
-        "  省略 --json 时自动生成临时配置（含 host_ip）\n"
-        "  --set-lidar-ip <IPv4>   改写雷达 IP（危险：改错会失联）\n"
-        "  --net-mask <IPv4>       与 --set-lidar-ip 搭配的掩码\n"
-        "  --gateway <IPv4>        与 --set-lidar-ip 搭配的网关\n"
-        "  --roll/--pitch/--yaw <度>  --x/--y/--z <mm>   安装姿态\n"
-        "  --pps <0|1>             PPS 同步模式（Mid-360s 不支持，会失败）\n"
-        "  --host-port <端口> --lidar-port <端口>  点云端口对\n"
-        "  --dry-run               只读回，不下发\n",
-        stderr);
+    std::fputs("用法: diesel_lidar_config --host-ip <IPv4> [--json <配置文件>] [选项]\n"
+               "  省略 --json 时自动生成临时配置（含 host_ip）\n"
+               "  --set-lidar-ip <IPv4>   改写雷达 IP（危险：改错会失联）\n"
+               "  --net-mask <IPv4>       与 --set-lidar-ip 搭配的掩码\n"
+               "  --gateway <IPv4>        与 --set-lidar-ip 搭配的网关\n"
+               "  --roll/--pitch/--yaw <度>  --x/--y/--z <mm>   安装姿态\n"
+               "  --pps <0|1>             PPS 同步模式（Mid-360s 不支持，会失败）\n"
+               "  --host-port <端口> --lidar-port <端口>  点云端口对\n"
+               "  --dry-run               只读回，不下发\n",
+               stderr);
 }
 
-template <typename T>
-bool parse_number(const std::string& text, T& value) {
+template <typename T> bool parse_number(const std::string& text, T& value) {
     try {
         std::size_t consumed = 0;
         const long long parsed = std::stoll(text, &consumed);
@@ -123,8 +121,9 @@ bool parse_options(int argc, char** argv, Options& options) {
             if (!next_value(text) || !parse_number(text, value)) {
                 return false;
             }
-            (arg == "--roll" ? options.roll : arg == "--pitch" ? options.pitch : options.yaw) =
-                value;
+            (arg == "--roll"    ? options.roll
+             : arg == "--pitch" ? options.pitch
+                                : options.yaw) = value;
         } else if (arg == "--x" || arg == "--y" || arg == "--z") {
             std::string text;
             std::int32_t value = 0;
@@ -245,8 +244,8 @@ int run(const Options& options) {
     int exit_code = 0;
 
     if (!options.lidar_ip.empty()) {
-        const auto applied = control.set_lidar_ip(handle, options.lidar_ip, options.net_mask,
-                                                   options.gateway);
+        const auto applied =
+            control.set_lidar_ip(handle, options.lidar_ip, options.net_mask, options.gateway);
         if (!applied.ok()) {
             std::fprintf(stderr, "改写雷达 IP 失败: %s\n", applied.error().message.c_str());
             exit_code = 4;
@@ -292,8 +291,8 @@ int run(const Options& options) {
             api->uninit();
             return 1;
         }
-        const auto applied = control.set_host_port_cfg(handle, host_ip, *options.host_port,
-                                                       *options.lidar_port);
+        const auto applied =
+            control.set_host_port_cfg(handle, host_ip, *options.host_port, *options.lidar_port);
         if (!applied.ok()) {
             std::fprintf(stderr, "下发主机端口失败: %s\n", applied.error().message.c_str());
             exit_code = 4;

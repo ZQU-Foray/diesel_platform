@@ -9,20 +9,19 @@ namespace {
 /// @brief 这些错误重试没有意义：环境/参数本身有问题。
 bool retryable(const Error& error) {
     switch (error.code) {
-        case ErrorCode::kTimeout:
-        case ErrorCode::kSdkError:
-        case ErrorCode::kBusy:
-        case ErrorCode::kNoData:
-            return true;
-        default:
-            return false;
+    case ErrorCode::kTimeout:
+    case ErrorCode::kSdkError:
+    case ErrorCode::kBusy:
+    case ErrorCode::kNoData:
+        return true;
+    default:
+        return false;
     }
 }
 
 } // namespace
 
-LivoxControl::LivoxControl(LivoxApi& api, ControlPolicy policy)
-    : api_(api), policy_(policy) {
+LivoxControl::LivoxControl(LivoxApi& api, ControlPolicy policy) : api_(api), policy_(policy) {
     if (policy_.max_attempts <= 0) {
         policy_.max_attempts = 1;
     }
@@ -47,8 +46,7 @@ Result<void> LivoxControl::retry(const char* operation,
 }
 
 Result<void> LivoxControl::set_lidar_ip(std::uint32_t handle, const std::string& ip,
-                                        const std::string& net_mask,
-                                        const std::string& gateway) {
+                                        const std::string& net_mask, const std::string& gateway) {
     return retry("set_lidar_ip", [&] { return api_.set_lidar_ip(handle, ip, net_mask, gateway); });
 }
 
@@ -79,8 +77,8 @@ Result<void> LivoxControl::verify_lidar_ip(std::uint32_t handle, const std::stri
         return make_error(ErrorCode::kNoData, "雷达没有回报 IP 配置");
     }
     if (info.value().ip_address != expected_ip) {
-        return make_error(ErrorCode::kSdkError,
-                          "雷达 IP 与期望不一致: " + info.value().ip_address + " != " + expected_ip);
+        return make_error(ErrorCode::kSdkError, "雷达 IP 与期望不一致: " + info.value().ip_address +
+                                                    " != " + expected_ip);
     }
     return Result<void>();
 }

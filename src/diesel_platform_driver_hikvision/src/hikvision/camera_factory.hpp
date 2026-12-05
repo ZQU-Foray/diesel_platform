@@ -13,6 +13,6 @@ namespace diesel::platform::driver::hikvision::detail {
  * 公共 `make_camera()` 只是它的 `make_mvs_api()` 包装，便于单测完全绕过 SDK。
  */
 Result<std::unique_ptr<hal::Camera>> make_camera(const hal::CameraConfig& config,
-                                                std::shared_ptr<MvsApi> api);
+                                                 std::shared_ptr<MvsApi> api);
 
 } // namespace diesel::platform::driver::hikvision::detail

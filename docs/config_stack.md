@@ -71,10 +71,21 @@ lidar:
 规则：
 
 - 顶层 `include`：字符串或字符串序列；路径相对当前文件；
-- 循环 include 会报错；同一文件可被多个分支重复 include（后者覆盖前者）；
+- 循环 include 会报错；同一文件可被多个分支重复 include（后者覆盖前者，来源相同
+  不算覆盖）；
+- 深度与文件数有上限：顶层文件记为深度 1，`ConfigDocument::max_include_depth`
+  默认 32（真实配置栈 4 层量级，32 留一个数量级余量且远低于栈溢出点）；
+  `max_include_files` 默认 1000（单层含 include 的总文件数）。超限报
+  `kSourceFailure`，消息写明 `include depth exceeds limit N` /
+  `include file count exceeds limit N`。深度检查先于循环检查：菱形 include 图
+  由预算收敛，不会被误报成环；
 - 嵌套映射展开为点分名称（`camera.width`）；
 - 同一文件内重复键（含 `camera: {width: ...}` 与 `camera.width: ...` 混用）报错；
-- 未知键严格报错，防止拼写错误被静默忽略。
+- 未知键严格报错，防止拼写错误被静默忽略；
+- 跨文件同名参数：默认 `ConflictPolicy::kApplyInOrder`（后者覆盖前者，**不报错**，
+  保持既有配置仓语义）；设为 `ConflictPolicy::kDiagnose` 时同层内跨文件重复定义
+  报 `kDuplicateParam` 并指出被覆盖的文件。跨层覆盖永远合法。两种策略下被覆盖的
+  来源都记录在 `ConfigSnapshot::superseded`。
 
 ## 5. 环境变量
 
@@ -93,9 +104,19 @@ camera.width  ->  DIESEL_CAMERA_WIDTH
 lidar.host_ip ->  DIESEL_LIDAR_HOST_IP
 ```
 
+命名规则：小写字母大写化，其余非字母数字字符（`.` 与 `_`）**都变成 `_`**。
+
 - 变量存在时覆盖文件值；
 - 类型/范围仍按 schema 校验；
-- provenance 记为 `env:DIESEL_CAMERA_WIDTH`。
+- provenance 记为 `env:DIESEL_CAMERA_WIDTH`，被覆盖的文件值记入 `superseded`；
+- **归一化冲突必须报错**：规则不是单射，`a.b_c` 与 `a_b.c` 都映射到
+  `DIESEL_A_B_C`。若该变量确实被设置且同时对应多个参数，加载失败并报
+  `kInvalidSchema`，消息列出变量名与冲突的参数名。未设置时不报错
+  （两个参数各自从文件取值）。修复方式是改名其中一个参数，而不是靠调整
+  环境变量；
+- **多余变量报错**：`DIESEL_` 前缀下既不属于任何参数、也不是纯前缀的变量
+  （如拼错的 `DIESEL_CAMRA_WIDTH`）报 `kUnknownParam`。提供者若未实现
+  `EnvProvider::names()`（默认返回空）则跳过该检查，不会误报。
 
 ## 6. 来源追踪
 
@@ -110,6 +131,19 @@ if (const std::string* source = snapshot.source("camera.width")) {
 
 未显式配置的参数使用 schema 默认值，`source()` 返回 `nullptr`。
 provenance 只在配置加载期保留，不进入 HAL 热路径。
+
+被覆盖的值单独记录在 `ConfigSnapshot::superseded`（按覆盖顺序），用于回答
+「我的值为什么没生效」：
+
+```cpp
+for (const SupersededValue& entry : snapshot.superseded) {
+    // entry.name    camera.width
+    // entry.source  /path/to/sub_edge.yaml 或 env:DIESEL_CAMERA_WIDTH
+    // entry.layer   被覆盖值所属的层名
+}
+```
+
+成功与失败两种结果都会填充，`ConfigTool::validate` 也透传。
 
 ## 7. 校验
 
@@ -127,11 +161,22 @@ ConfigExporter::schema_markdown(schema);     // 文档/评审表格
 ConfigExporter::schema_json(schema);         // JSON Schema draft 2020-12
 ```
 
+`schema_json` 输出**嵌套**结构：点分参数名拆成嵌套 `properties`，根与各层
+声明 `unevaluatedProperties: false`，并带 `include` 子树（字符串、字符串数组，
+或嵌套对象）与 `$id`/`required: ["include"]`。
+
+> **定位**：`schema_json` **只用于 IDE 提示与编辑期结构校验，不参与运行期校验**。
+> 类型宽化（`int -> double`）、include 层叠、环境变量层等语义只有
+> `ConfigResolver` 实现，schema 不重复表达，也不会被加载器读取。运行期的唯一
+> 权威是 `ConfigResolver`。另外，`unevaluatedProperties` 会沿子 schema 传播，
+> 嵌套映射因此能以合法 YAML（映射或点分残写）通过——这是刻意取舍，避免把
+> 合法配置误判为错误。
+
 用途：
 
 - `dump`：启动日志、排障、CI 工件；
 - `schema_markdown`：配置文档；
-- `schema_json`：编辑器补全/CI 校验。
+- `schema_json`：编辑器补全/结构提示（**非运行期校验**）。
 
 ## 9. CLI
 

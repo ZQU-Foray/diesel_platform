@@ -2,12 +2,22 @@
 
 #include <cstring>
 #include <filesystem>
+#include <memory>
+#include <string>
 #include <utility>
 
 #include "diesel/platform/time/clock.hpp"
 #include "livox/config_json.hpp"
 
 namespace diesel::platform::driver::livox::detail {
+namespace {
+
+/// @brief 副本为空或未发布（`nullptr`）都视为「还没有真实值」。
+bool is_blank(const std::shared_ptr<const std::string>& value) noexcept {
+    return value == nullptr || value->empty();
+}
+
+} // namespace
 
 void CallbackSink::push(const PacketView& packet) noexcept {
     if (!active.load(std::memory_order_acquire)) {
@@ -199,10 +209,15 @@ void LivoxRuntime::on_info(const InfoView& info) {
                 continue;
             }
 
-            const bool serial_matches = !candidate->serial.empty() && info.serial != nullptr &&
-                                        candidate->serial == info.serial;
-            const bool ip_matches = !candidate->ip_address.empty() && info.ip_address != nullptr &&
-                                    candidate->ip_address == info.ip_address;
+            const std::shared_ptr<const std::string> candidate_serial =
+                std::atomic_load_explicit(&candidate->serial, std::memory_order_acquire);
+            const std::shared_ptr<const std::string> candidate_ip =
+                std::atomic_load_explicit(&candidate->ip_address, std::memory_order_acquire);
+
+            const bool serial_matches = candidate_serial != nullptr && !candidate_serial->empty() &&
+                                        info.serial != nullptr && *candidate_serial == info.serial;
+            const bool ip_matches = candidate_ip != nullptr && !candidate_ip->empty() &&
+                                    info.ip_address != nullptr && *candidate_ip == info.ip_address;
             if (!serial_matches && !ip_matches) {
                 continue;
             }
@@ -218,11 +233,19 @@ void LivoxRuntime::on_info(const InfoView& info) {
     }
 
     sink->dev_type.store(info.dev_type, std::memory_order_relaxed);
-    if (sink->serial.empty() && info.serial != nullptr) {
-        sink->serial = info.serial;
+    // 只在为空时补齐：读取 → 构造新副本 → 发布。并发回调最多各自发布一份等价副本，
+    // 不会撕裂字符串，也不需要加锁。
+    if (info.serial != nullptr && is_blank(std::atomic_load_explicit(
+                                      &sink->serial, std::memory_order_acquire))) {
+        std::atomic_store_explicit(
+            &sink->serial, std::make_shared<const std::string>(info.serial),
+            std::memory_order_release);
     }
-    if (sink->ip_address.empty() && info.ip_address != nullptr) {
-        sink->ip_address = info.ip_address;
+    if (info.ip_address != nullptr && is_blank(std::atomic_load_explicit(
+                                          &sink->ip_address, std::memory_order_acquire))) {
+        std::atomic_store_explicit(
+            &sink->ip_address, std::make_shared<const std::string>(info.ip_address),
+            std::memory_order_release);
     }
     sink->info_received.store(true, std::memory_order_release);
 }

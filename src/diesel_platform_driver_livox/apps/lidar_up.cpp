@@ -40,13 +40,12 @@ struct Options {
 };
 
 void print_usage() {
-    std::fputs(
-        "用法: diesel_lidar_up --iface <物理口> --bridge <网桥> --host-ip <IPv4> \\\n"
-        "                      [--lidar-ip <IPv4>] [--json <配置>] [--helper <路径>] \\\n"
-        "                      [--frames N] [--timeout-ms N] [--dry-run]\n"
-        "  --frames 0   读到为止（Ctrl-C 停止）\n"
-        "  --dry-run    只做网络自举规划与载波检查，不启动驱动\n",
-        stderr);
+    std::fputs("用法: diesel_lidar_up --iface <物理口> --bridge <网桥> --host-ip <IPv4> \\\n"
+               "                      [--lidar-ip <IPv4>] [--json <配置>] [--helper <路径>] \\\n"
+               "                      [--frames N] [--timeout-ms N] [--dry-run]\n"
+               "  --frames 0   读到为止（Ctrl-C 停止）\n"
+               "  --dry-run    只做网络自举规划与载波检查，不启动驱动\n",
+               stderr);
 }
 
 bool take_value(int argc, char** argv, int& i, std::string& out) {
@@ -214,8 +213,8 @@ int run(const Options& options) {
     const double elapsed_s =
         static_cast<double>((time::SteadyClock{}.now() - begin).nanoseconds()) / 1e9;
     std::printf("汇总: frames=%llu points=%llu elapsed_s=%.2f\n",
-                static_cast<unsigned long long>(frames),
-                static_cast<unsigned long long>(points), elapsed_s);
+                static_cast<unsigned long long>(frames), static_cast<unsigned long long>(points),
+                elapsed_s);
     std::printf("stats: packets=%llu packets_dropped=%llu frames_dropped=%llu timeouts=%llu\n",
                 static_cast<unsigned long long>(stats.packets_received),
                 static_cast<unsigned long long>(stats.packets_dropped),
