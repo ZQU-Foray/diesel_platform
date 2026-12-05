@@ -321,7 +321,7 @@ const char* model_name(std::uint8_t dev_type) noexcept {
 std::uint32_t ipv4_to_handle(const std::string& ip) noexcept {
     // SDK 的 handle 就是 sockaddr_in::sin_addr.s_addr 的原始数值；
     // 在小端机上它看起来是字节反序的，不能用 (a<<24)|... 手工拼接。
-    struct in_addr address{};
+    struct in_addr address {};
     if (inet_pton(AF_INET, ip.c_str(), &address) != 1) {
         return 0;
     }
@@ -332,7 +332,7 @@ std::string handle_to_ipv4(std::uint32_t handle) {
     if (handle == 0) {
         return {};
     }
-    struct in_addr address{};
+    struct in_addr address {};
     address.s_addr = handle;
     char buffer[INET_ADDRSTRLEN] = {};
     if (inet_ntop(AF_INET, &address, buffer, sizeof(buffer)) == nullptr) {

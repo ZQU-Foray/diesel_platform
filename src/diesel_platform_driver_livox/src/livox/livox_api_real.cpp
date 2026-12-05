@@ -115,8 +115,7 @@ Result<void> wait_control(ControlAwaiter& awaiter, const char* operation) {
         return sdk_error(operation, awaiter.status);
     }
     if (awaiter.ret_code != 0) {
-        return make_error(ErrorCode::kSdkError,
-                          std::string("Livox ") + operation + " 被雷达拒绝",
+        return make_error(ErrorCode::kSdkError, std::string("Livox ") + operation + " 被雷达拒绝",
                           static_cast<std::int32_t>(awaiter.ret_code));
     }
     return Result<void>();
@@ -172,8 +171,8 @@ void query_callback(livox_status status, std::uint32_t /*handle*/,
     auto& awaiter = *static_cast<QueryAwaiter*>(client_data);
     std::lock_guard<std::mutex> lock(awaiter.mutex);
     awaiter.done = true;
-    awaiter.ok = status == kLivoxLidarStatusSuccess && response != nullptr &&
-                 response->ret_code == 0;
+    awaiter.ok =
+        status == kLivoxLidarStatusSuccess && response != nullptr && response->ret_code == 0;
     if (awaiter.ok) {
         awaiter.info = parse_internal_info(*response);
     }
@@ -322,7 +321,8 @@ class RealLivoxApi final : public LivoxApi {
         }
         std::unique_lock<std::mutex> lock(awaiter.mutex);
         if (!awaiter.cv.wait_for(lock, kControlTimeout, [&awaiter] { return awaiter.done; })) {
-            return make_error(ErrorCode::kTimeout, "Livox QueryLivoxLidarInternalInfo 等待应答超时");
+            return make_error(ErrorCode::kTimeout,
+                              "Livox QueryLivoxLidarInternalInfo 等待应答超时");
         }
         if (!awaiter.ok) {
             return make_error(ErrorCode::kSdkError, "Livox QueryLivoxLidarInternalInfo 返回错误");
