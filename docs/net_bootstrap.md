@@ -29,18 +29,33 @@ NetworkManager 凭据、巨帧 MTU、设备 IP 与主机端口。手工 `ip link
   主机 IP 在位」；`host_ip` 留空只校验链路，`diesel_hikvision_up` 在地址由
   `plan_host_address()` 推导前先用它判断是否需要授权；
 - `plan_link(intent, topology)` 只读拓扑，输出动作序列
-  `ensure_bridge → set_slave → set_up → set_mtu(物理口) → set_mtu(网桥)
-  → remove_ipv4 → add_ipv4`，已就绪的步骤自动省略；物理口先于网桥，
-  因为 Linux 要求 slave 的 MTU 不小于 master；
+  `ensure_bridge → set_up(网桥) → set_mtu(网桥) → set_mtu(物理口) → set_slave
+  → remove_ipv4 → add_ipv4`，已就绪的步骤自动省略；
+  **网桥的 MTU 必须排在最前**：`ip-link(8)` 的 Bridge Caveats 规定 enslave 时
+  新 slave 的 MTU 不得大于已有成员的 MTU，否则内核返回 `ERANGE`。旧顺序
+  （先 `set_slave` 再调 MTU）在「桥是新建的、默认 1500」且要求巨帧 9014 时
+  必然失败；
+- `plan_link` 拒绝 `prefix == 0`（`kInvalidArgument`）：`0` 会生成
+  `0.0.0.0/0` 式地址，且 `link_ready` 的 `prefix >= min_prefix` 判定恒真，
+  等于「任何地址都算就绪」；合法范围 1–32；
 - 物理口已属于另一个网桥时 `plan_link` 返回 `kInvalidArgument`，错误信息给出
   两个桥名与迁移提示；只有 `NetIntent::allow_reassign_master = true`
   （CLI `--allow-reassign-master`）才放行，避免把雷达口从 `br-lidar` 静默抢走；
 - `ensure_link(..., dry_run=true)` 只打印计划，不碰后端；
 - MTU 设置失败只记 `warnings`（期望值、实际值、接口名）并继续，不进回滚：
   1500 下 GigE 720×540@125 Hz 实测可跑，9014 是推荐值；
-- 其余任一步失败按逆序回滚已执行的动作（`add_ipv4 → remove_ipv4`、
-  `set_slave → clear_slave`），回滚失败记入 `warnings` 而非吞掉；
-- 所有后端接口都要求幂等：重复执行不产生副作用、不报错。
+- 其余任一步失败按**逆操作栈**回滚：每成功执行一个动作就把它的逆动作压栈
+  （`ensure_bridge → delete_bridge`、`set_slave → set_slave(原主桥)` 或
+  `clear_slave`、`set_up → set_down`（仅当快照里原本是 down）、
+  `set_mtu → set_mtu(快照旧值)`、`add_ipv4 → remove_ipv4`、
+  `remove_ipv4 → add_ipv4`），失败时**逆序**逐项撤销；
+  旧实现对未执行的动作也会调用撤销、且只覆盖 3 种操作，桥/MTU/链路状态泄漏；
+- 快照里查不到旧 MTU（例如本轮刚建的桥）时该步登记为「无法完整撤销」并记
+  `warnings`，不臆造一个 1500 去设；回滚失败同样记 `warnings` 而非吞掉；
+- 同一份 intent 可重放：回滚撤干净后重跑，动作序列与首次逐项一致
+  （`RollbackStackTest.RollbackIsIdempotentWhenReplayed`）；
+- 所有后端接口都要求幂等：重复执行不产生副作用、不报错；`delete_bridge`
+  与 `set_down` 在目标已不存在时返回成功（NetworkManager 后端找不到连接即幂等）。
 
 ## 3. 特权边界
 
@@ -51,6 +66,19 @@ NetworkManager 凭据、巨帧 MTU、设备 IP 与主机端口。手工 `ip link
   （576 = RFC 791 最小重组缓冲区，65535 = 16 位上限）；
 - polkit 动作 `org.diesel.netconfig.bootstrap` 用 `exec.path` 注解把 pkexec
   限定到该 helper 一个程序；
+- **helper 只认 polkit 授权，不认 uid 0**：`geteuid() == 0` 仅说明进程是 root，
+  而 `sudo diesel-net-helper ...` 同样能让任意用户在 root 下跑 helper。因此
+  helper 要求环境里同时存在 `POLKIT_ACTION_ID`（必须等于本动作）与
+  `POLKIT_ACTION_UID`（调用者 uid）——这两项由 pkexec 与 polkitd 在校验通过后
+  注入，`sudo` 不会注入，绕过路径因此被堵死；检测到 `SUDO_UID` 与
+  `POLKIT_ACTION_UID` 同时存在时直接拒绝（pkexec 之上不该再套 sudo）；
+- `--dry-run` 只读不写，允许用 `--allow-unprivileged-dry-run` 免授权预演，
+  其余组合仍需 polkit 授权；
+- 免密规则 `data/polkit/60-diesel-netconfig.rules` **默认不安装**，需
+  `-DDIESEL_INSTALL_POLKIT_RULE=ON` 显式开启；规则同时要求
+  `subject.local && subject.active && subject.isInGroup("diesel")`——本地
+  （非远程会话）且会话处于活跃状态才免密，远程 SSH 会话即便属于 diesel 组也
+  必须交互认证；
 - 物理口必须是以太网口、不能是网桥本身；无线口只给 warning 不静默配置。
 
 ## 4. CLI
@@ -79,6 +107,24 @@ diesel_hikvision_up --iface enp0s13f0u1 --dry-run
 #         hikvision_up 3=环境/网络，4=没挑到相机，5=打开失败，6=没取到帧
 ```
 
+### 4.1 helper 退出码 → `ErrorCode`（权威清单）
+
+上层只能看到 `error().code`，**不得**再解析 message 文本。改动 helper 的退出
+码时必须同步本表与 `src/net/bootstrap.cpp::helper_exit_code()`，并补
+`test/net/bootstrap_test.cpp` 的用例。
+
+| helper 退出码 | 含义 | 映射 `ErrorCode` | 上层建议动作 |
+|---|---|---|---|
+| 0 | 成功 | —（不进错误分支） | 继续取流 |
+| 1 | 命令行参数错误（缺参、IP/前缀/MTU 越界、未知参数） | `kInvalidArgument` | 修命令行，不重试 |
+| 2 | 未获得 polkit 授权（非 root、环境变量缺失、sudo 套壳） | `kPermissionDenied` | 改用 `pkexec` 重跑并提示用户授权 |
+| 3 | 执行失败（探测/规划/后端调用失败、回滚告警） | `kInternal` | 允许重试；仍失败则查 `warnings` |
+| 4 | 环境不支持（非以太网口、NetworkManager 不可用等） | `kNotSupported` | 换后端或换口，不重试 |
+| 其他（如 127） | 程序不存在/被信号杀死等 | `kInternal` | 查 `--helper` 路径 |
+
+> 退出码原样保留在 `Error::message`（`网络自举退出码 N（可用 --helper 指定路径）`）
+> 里，便于日志排查；判定分支只许看 `code`。
+
 ## 5. 与驱动、工具的关系
 
 - `diesel_livox_dump` 只负责取流（PCD/PPM/`--stream`），不碰网络；
@@ -97,10 +143,19 @@ diesel_hikvision_up --iface enp0s13f0u1 --dry-run
   缺失/非法回退 0；
 - `test/net/setup_test.cpp`：计划顺序、幂等、dry-run、失败回滚、MTU 动作与
   软失败、跨桥拒绝/放行、`link_ready` 的 MTU 与空地址分支；
-- `test/net/nm_backend_test.cpp`：`FakeRunner` 断言 `nmcli` 命令行（含
-  `802-3-ethernet.mtu`）；
-- `test/net/bootstrap_test.cpp`：就绪跳过、helper argv 顺序、非 0 退出码透传、
-  dry-run 与 `--allow-reassign-master`；
+- `test/net/nm_backend_test.cpp`：`FakeRunner` 断言 `nmcli` 命令行
+  （网桥用 `bridge.mtu`，物理口用 `802-3-ethernet.mtu`）；
+- `test/net/netlink_wire_test.cpp`：seq 过滤、errno 映射、分批收流、超时，以及
+  三类畸形回包（长度越界、类型与长度不匹配、属性链越界/踩边界/`rta_len=0`）
+  与两个正例（合法属性链、一批多报文）；
+- `test/net/rollback_test.cpp`：执行顺序、逆操作栈回滚、抢桥还原、回滚失败
+  不致命、MTU 降级、`prefix=0` 拒绝、重放幂等、NM 后端撤销能力；
+- `test/net/process_test.cpp`：stdout/stderr 并发收流（200 KB 反向巨量输出）、
+  退出码透传、超时 SIGKILL；
+- `test/net/polkit_test.cpp`：helper 授权环境判定（缺变量、动作 id 不符、
+  sudo 套壳、免授权预演）；
+- `test/net/bootstrap_test.cpp`：就绪跳过、helper argv 顺序、非 0 退出码按
+  §4.1 映射、dry-run 与 `--allow-reassign-master`；
 - 驱动侧 `test/livox/livox_control_test.cpp`：重试、读回校验、不可用不重试；
 - 驱动侧 `test/hikvision/camera_bootstrap_test.cpp`：LLA/同网段地址规划。
 

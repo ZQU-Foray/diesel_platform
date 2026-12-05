@@ -1079,3 +1079,57 @@ Rejected:
 - 引入日志依赖来表达「提示一次」——本仓不新增依赖，驱动侧也没有日志入口；
 - 在 core 里维护 `mono10` 等格式的「可写/不可写」标志——设备差异应留在驱动；
 - 顺手把 `gain_db` 也改成「自动增益下不下发」——本轮无实机数据支撑，改动面扩散。
+## 2026-12-05 网络 helper：失败可逆、授权可溯、回包可信（B6 批次）
+
+Context: 网络自举是相机/雷达上电后的第一步，失败时必须把系统还原到执行前，
+且不能让一条畸形的 netlink 回包或一个卡死的子进程把整条启动链拖住。审计
+（`.dsh-tmp/defect-checklist.md` B6）发现七处问题：回滚不完整且带顺序错误、
+helper 只看 `geteuid()` 可被 sudo 绕过、polkit 免密规则无条件安装且只判组、
+子进程管道死锁、netlink 不校验 pid/seq 且无超时、`prefix=0` 被接受、
+桥 MTU 用错 nmcli 属性、自举退出码被压平。
+
+Decision:
+- **规划顺序以内核约束为准**：`set_mtu(网桥) → set_mtu(物理口) → set_slave`。
+  `ip-link(8)` Bridge Caveats：enslave 时 slave 的 MTU 不得大于已有成员的
+  MTU，否则 `ERANGE`。旧顺序在「新建桥默认 1500 + 要求巨帧」时必然失败。
+- **回滚改为逆操作栈**，而不是「照计划反向跑一遍」：只有真正执行成功的动作
+  才压入逆操作，失败时逆序弹出。对未执行动作调用撤销会制造新故障（例如对
+  本来不存在于任何桥的端口执行 `clear_slave`）。
+- **`NetBackend` 新增 `set_down` / `delete_bridge` 两个纯虚接口**，`LinkAction`
+  新增 `previous_master`。这是破坏性接口变更：所有 `NetBackend` 实现方
+  （netlink / NetworkManager / 测试桩）必须同步实现。替代方案「在 setup 层用
+  `set_up`+`set_mtu` 拼出撤销」不可行——删桥与下链路没有等价组合。
+- **`prefix = 0` 一律拒绝**：`0` 会生成 `0.0.0.0/0` 式地址，且
+  `link_ready` 的 `prefix >= min_prefix` 对 0 恰好为真，等于「任何地址都算就绪」。
+- **helper 的授权判据从 uid 改为 polkit 会话凭证**：`geteuid()==0` 无法区分
+  pkexec 与 sudo，故要求 `POLKIT_ACTION_ID` + `POLKIT_ACTION_UID` 同时存在，
+  并拒绝 `SUDO_UID` 与之共存。`--dry-run --allow-unprivileged-dry-run` 是唯一
+  免授权路径（只读）。免密规则改为 CMake 选项 `DIESEL_INSTALL_POLKIT_RULE`
+  **默认关闭**，开启时规则要求 `subject.local && subject.active`，远程会话
+  仍需交互认证。
+- **`ErrorCode` 新增 `kUnauthorized`**：授权失败与「内核拒绝」是不同的处置
+  （前者换 pkexec，后者查配置），共用一个码会丢信息。
+- **netlink 收包按报文校验长度**：`valid_message_length()` 对批内每条报文
+  （不只 seq 匹配的）检查 `nlmsg_len`、`NLMSG_ERROR` 载荷、`rtattr` 链，
+  畸形报文明确报 `kInternal`，不再退化成 2 s 超时。
+  不接受的做法：只看 seq —— 畸形报文会让游标按伪造长度前进，后续报文全部错位。
+- **子进程收流与回收分离**：先 `poll` 并发读两路直到 EOF/超时，再 `waitpid` 循环，
+  超时 `SIGKILL`。旧实现「先读 stdout 读完再读 stderr」在任一管道超过 64 KiB
+  时互等死锁。
+- **helper 退出码按语义映射**（1→`kInvalidArgument`、2→`kPermissionDenied`、
+  3→`kInternal`、4→`kNotSupported`），权威清单写在
+  `docs/net_bootstrap.md` §4.1。退出码原样留在 message 里，判定只用 code。
+
+Alternatives:
+- 回滚时二次探测拓扑拿旧值（多一次特权 I/O，且探测失败会让回滚完全停摆）
+- 保留 `geteuid()` 并在文档里说明「请勿 sudo」（无法约束行为，属于文档级防线）
+- 免密规则继续无条件安装（任何 diesel 组成员在任何会话免密，风险不可接受）
+
+Reason: 这三条共同服务于同一个目标——失败必须**可逆、可溯、可诊断**。回滚
+不完整会把一次失败放大成「桥留着但口挂错了」；授权口径不清会把提权面留在
+sudo 路径上；回包不校验会把内核侧的错误变成一句无从排查的超时。
+
+验证: 见 `docs/net_bootstrap.md` §6 与各分支 commit 正文；本批新增
+`test/net/{netlink_wire,rollback,process,polkit}_test.cpp`，
+全量 `ctest -j8` 通过。无硬件、无真实网卡的破坏性实验：所有危险路径都用
+mock 后端、假 ProcessRunner、伪造 netlink 报文、bwrap 模拟 root 完成。

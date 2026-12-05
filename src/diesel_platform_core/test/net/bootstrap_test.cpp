@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,6 +97,33 @@ TEST(BootstrapTest, PropagatesHelperFailure) {
     EXPECT_EQ(observed.exit_code, 3);
     EXPECT_EQ(observed.out, runner.out);
     EXPECT_EQ(observed.err, runner.err);
+}
+
+TEST(BootstrapTest, MapsHelperExitCodeToErrorCode) {
+    // helper 退出码 1/2/3/4 分别对应用法错误/权限/配置失败/环境不支持；
+    // 以前一律压平成 kInternal，调用方无法区分「没授权」和「配置失败」（B6-7）。
+    const std::array<std::pair<int, ErrorCode>, 4> cases = {{
+        {1, ErrorCode::kInvalidArgument},
+        {2, ErrorCode::kPermissionDenied},
+        {3, ErrorCode::kInternal},
+        {4, ErrorCode::kNotSupported},
+    }};
+    for (const auto& [exit_code, code] : cases) {
+        FakeRunner runner;
+        runner.exit_code = exit_code;
+        const auto result = bootstrap_link(camera_options(), Topology{}, runner);
+        ASSERT_FALSE(result.ok()) << "exit " << exit_code;
+        EXPECT_EQ(result.error().code, code) << "exit " << exit_code;
+        EXPECT_NE(result.error().message.find(std::to_string(exit_code)), std::string::npos);
+    }
+}
+
+TEST(BootstrapTest, UnknownHelperExitCodeStaysInternal) {
+    FakeRunner runner;
+    runner.exit_code = 127; // 命令不存在
+    const auto result = bootstrap_link(camera_options(), Topology{}, runner);
+    ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.error().code, ErrorCode::kInternal);
 }
 
 TEST(BootstrapTest, AppendsDryRunAndReassignFlags) {
