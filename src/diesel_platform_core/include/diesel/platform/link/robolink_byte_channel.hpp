@@ -15,7 +15,8 @@ class RoboLinkByteChannel {
 public:
     explicit RoboLinkByteChannel(UsbCdcPort& port);
 
-    // 一次只容纳一帧待发送；上一帧未发完时返回 false，不覆盖旧数据。
+    // 使用独立的帧校验器：上一帧未发完时仍可排队新帧，新帧会接管发送缓冲
+    // （旧帧剩余字节被丢弃）。帧必须能拼成完整且合法的候选帧，否则返回 false。
     bool queue_frame(const std::vector<std::uint8_t>& frame);
     bool has_pending_write() const;
 
@@ -31,6 +32,7 @@ public:
 private:
     UsbCdcPort& port_;
     RoboLinkFrameParser parser_;
+    RoboLinkFrameParser tx_verifier_;
     std::vector<std::uint8_t> tx_pending_;
     std::size_t tx_offset_ = 0;
 };
