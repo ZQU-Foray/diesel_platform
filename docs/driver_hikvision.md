@@ -355,9 +355,9 @@ Result<void> CameraImpl::read(FrameLease<ImageFrame>& out, time::Duration timeou
 | `trigger.mode = kSoftware` | `TriggerMode=On` + `TriggerSource=Software` | 两次 `SetEnumValue` | 触发命令走 `Camera::trigger()` → `MV_CC_TriggerSoftwareExecute` |
 | `trigger.source` | `TriggerSource` | `SetEnumValue` | 显式覆盖由 `mode` 推导的值；binder 已校验一致性 |
 | `trigger.activation` | `TriggerActivation` | `SetEnumValueByString` | 用字符串（`RisingEdge`/`FallingEdge`/`LevelHigh`/`LevelLow`）避开型号枚举差异 |
-| `trigger.debounce_us` | `LineDebouncerTime` | `SetFloatValue` | 已由 binder 映射 |
+| `trigger.debounce_us` | `LineDebouncerTime` | `SetIntValueEx` | 已由 binder 映射；该节点是**整型**（µs），HAL 的 `debounce_us` 同为 µs，写入时 `llround` 就近取整、不做比例换算；负值/NaN/Inf 报 `kInvalidArgument` |
 | `sdk_node_count` | —（函数） | `MV_CC_SetImageNodeNum` | 必须在 `StartGrabbing` 之前 |
-| `enable_ptp` | `GevIEEE1588` | `SetBoolValue` | 仅 GigE；USB3 配 PTP → `kNotSupported` |
+| `enable_ptp` | `GevIEEE1588` | `SetEnumValueByString("On")` | 仅 GigE；`GevIEEE1588` 是**枚举**（`Off`/`On`）不是布尔；`enable_ptp=false` 不写（设备默认关）；USB3 无该节点 → 只计 `optional_errors` 并打 stderr 诊断，不阻断 open |
 | `buffer_count` | —（HAL 帧池） | — | 槽数 `max(2, buffer_count)` |
 | `pool_memory_limit_bytes` | —（HAL 帧池） | — | 0 表示不限制；超限时 `kQueueFull` |
 | `packet_size` | `GevSCPSPacketSize` | `SetIntValueEx` | 0 表示不改；非 0 时先用 `MV_CC_GetOptimalPacketSize` 做上限提示 |
@@ -450,7 +450,13 @@ MVS 侧可用信息：
 ## 9. 恢复
 
 - 异常回调（`MV_CC_RegisterExceptionCallBack`）只做两件事：`state = kError`
-  与 `reconnects_/sdk_errors_` 计数；**回调线程不调任何控制接口**（MVS 未承诺可重入）。
+  与 `sdk_errors_` 计数；**回调线程不调任何控制接口**（MVS 未承诺可重入）。
+- `stats().reconnects` 的定义是「相机被重新打开的累计次数」，**不是** `recover()`
+  调用次数：首次 `open()` 不计，此后每次成功 `open()`（无论来自 `recover()` 还是
+  `close()` + `open()`）计 1。同时 `ImageFrame::sequence` 跨重连**单调递增、不归零**
+  （`sequence_` 只在构造时从 0 开始），下游按序号去重/算时延不会因重连回退；
+  需要「本会话第几帧」看 `device_frame_number`，需要「帧间隔基线是否作废」看
+  `reconnects`。
 - 取流线程连续 `kMaxConsecutiveErrors` 次非超时错误 → `kError` 并退出（不自动重连）。
 - `recover()` 走 §4.3 的重开路径；**不做 `libusb_reset_device`**：
   `sp_vision_25` 的守护线程按 VID/PID 直接 reset，会命中同型号的另一台相机。
@@ -591,7 +597,8 @@ HIL 验收（2026-10-24，MV-CS004-10GC / `DB0985207` / `169.254.114.9`）：
 
 - `device_to_host_offset_ns` / `exposure_to_host_latency_ns` → `timestamp.cpp` 的
   `TimestampConfig`，`apply()` 可在运行期热改；
-- `trigger.debounce_us` → `LineDebouncerTime`，内层空值写 0；
+- `trigger.debounce_us` → `LineDebouncerTime`（整型 µs，`SetIntValueEx`，`llround` 取整），
+  内层空值写 0（明确清零，不是跳过）；
 - `Camera::trigger()` → `MV_CC_TriggerSoftwareExecute`，`diesel_hikvision_dump
   --trigger-software` 已实机验证。
 
@@ -639,4 +646,40 @@ HIL 验收（2026-10-24，MV-CS004-10GC / `DB0985207` / `169.254.114.9`）：
 - **已实机核对**：`MV_CC_EnumDevicesEx2` 不需要 `strManufacturerName` 过滤，
   传 `nullptr` 即可；PTP 状态节点 `GevIEEE1588Status` 在非 PTP 场景返回 `"Off"`；
 - 待确认：拔插恢复的实机行为（`recover()` 退避逻辑有单测覆盖，但未做物理拔插）；
+- 待确认：`GevIEEE1588` / `GevIEEE1588Status` / `LineDebouncerTime` 的节点类型与取值、
+  kPtp 时钟域；清单见 §15（B7-1 / B7-2 / B7-8）；
 - 待确认：30 分钟长跑的 `packets_dropped` / 重连计数是否需要额外告警阈值。
+
+## 15. B7 驱动批次的实机验证清单（本地无 MVS SDK / 无相机，全部待核对）
+
+以下每一项都在单测（mock 强制节点类型）覆盖了「按正确类型写」，但**节点真实类型与单位
+只能上实机确认**；确认前不要把本批的行为当作实机保证。
+
+### 15.1 PTP（B7-1）
+
+| # | 待核对项 | 方法 | 期望 / 失败时的处置 |
+|---|---|---|---|
+| P1 | `GevIEEE1588` 的 NodeType 与可写字面量 | MVS 客户端节点树，或 `camera_dump --list-nodes`（若已实现）；同时 `SetEnumValueByString` 试写 `Off` / `On` | 期望 Enumeration，字面量恰为 `Off`/`On`；若不是，改 `mvs_nodes.cpp` 里的字面量并同步本节 |
+| P2 | `GevIEEE1588Status` 从钟状态的字符串 | 开启 PTP（`enable_ptp=true` + 交换机能透传 Sync），读 `GevIEEE1588Status` | 期望恰好 `Slave`；若为 `Passive`/`Master` 需确认 `query_ptp_slave()` 的判据 |
+| P3 | USB3 机型是否确实没有 `GevIEEE1588` | 用 USB3 相机 `enable_ptp=true` 打开 | 期望 open 成功、`stats().optional_errors >= 1`，stderr 有 `[hikvision] 可选节点 GevIEEE1588 写入失败` |
+| P4 | `enable_ptp=false` 打开相机时设备的 PTP 残留状态 | 先 `enable_ptp=true` 让设备成为 Slave，再以 `enable_ptp=false` 重启进程打开，读 `GevIEEE1588Status` | 期望 `Off`（设备掉电复位）；若仍为 `Slave`，需评估是否改回「显式写 Off」（decision.md 的 Alternatives） |
+| P5 | 失败诊断是否可见 | 用 USB3 相机或断开的 GigE 链路打开，检查 stderr 与 `stats().optional_errors` | 期望有节点名 + `code` + `vendor=` 一行；计数与失败次数一致 |
+| P6 | **PTP 生效首帧**是否出现单帧 stamp 跳变 | `enable_ptp=true` 打开，交换机能透传 Sync 且设备已进 `Slave`；从第一批帧开始抓连续帧，记录每帧 `tag`（设备 tag）与 `stamp` 及 `sync` | 期望切到 `kPtp` 的**第一帧**满足 `stamp(n) − stamp(n−1) == tag(n) − tag(n−1)`（在 ±1 tick 与浮点余量内），即切换只改变时间基、不改变帧间间隔；若该帧差值随 PTP 时间基瞬间跃迁，记录跳变量与 `sync` 分界帧号，并判断是否需要在 `timestamp.cpp` 里把切换点对齐到帧边界 |
+
+### 15.2 去抖（B7-2）
+
+| # | 待核对项 | 方法 | 期望 / 失败时的处置 |
+|---|---|---|---|
+| D1 | `LineDebouncerTime` 的 NodeType / 单位 / Inc / 范围 | MVS 客户端节点树；`camera_dump` 打印节点属性 | 期望 Integer、单位 µs、`Inc = 1`、范围与 `camera.trigger_debounce_us` schema 一致 |
+| D2 | 四舍五入后是否需要 clamp | 配 `camera.trigger_debounce_us = 999999999` 打开 | 期望得到明确的 `kInvalidArgument`（本批不做 clamp）或 SDK 的 range 错误，不能静默截断 |
+| D3 | 实际生效值 | 配 `camera.trigger_debounce_us = 50.6`，读回节点 | 期望读回 `51`（µs） |
+
+### 15.3 PTP 时间戳时钟域（B7-8，B7-1 修好后才可达）
+
+| # | 待核对项 | 方法 | 期望 / 失败时的处置 |
+|---|---|---|---|
+| T1 | 设备时间戳是否真在 PTP 时基 | `enable_ptp=true` 成为 Slave 后，`camera_dump --frames 100` 打印 `stamp` / `device_time_ns`，与主机 `CLOCK_REALTIME` 同时刻对比 | 期望 `kPtp` 路径与主机墙钟差 < 1 ms 且**单调跟随**；若差值是固定偏移，说明设备 PTP 从钟未同步主机 grandmaster |
+| T2 | 相对时基（无 GNSS） | 只在一台交换机内做 PTP，长时间（10 min）采样 | 期望差值稳定（无漂移）；漂移说明主机/设备 tick 频率补偿未生效 |
+| T3 | `nDevTimeStampHigh/Low` 的单位与回绕 | 高频取帧 10 min，观察 `device_time_ns` | 期望 64 位不回绕、相邻帧间隔与帧率一致（±1 tick）；若回绕需改 `timestamp.cpp` 的高低位拼接 |
+| T4 | `TimestampTickFrequency` 与 `GevTimestampTickFrequency` 的取值 | 读回两个节点 | 两值不同时以 `GevTimestampTickFrequency` 为准（GigE 设备用 GV timestamp）；确认 `timestamp.cpp` 的选择顺序 |
+| T5 | 时钟域切换瞬间 | 运行中把 `GevIEEE1588` 从 Off 切到 On（需重启取流） | 期望 `sync` 从 `kHostReceive`/`kDeviceCalibrated` 变到 `kPtp`，且帧时间内无跳变；跳变需要下游按 `sync` 分行统计 |

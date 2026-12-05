@@ -846,290 +846,42 @@ Reason: 频率不可用可以降级，但现场必须区分型号不支持与实
 不改变公共HAL接口、默认时间源或跨设备时钟语义。日期作为独立新条目记录，
 不把本次修订插入2026-10旧条目造成时间歧义。
 
-## Decision
+## 2026-12-05 HIK PTP / 去抖节点类型口径（B7-1 / B7-2）
 
-Date: 2026-12-05
-
-Context:（B3-1）`ConfigResolver::load_file` 对 include 递归没有任何上限，循环引用靠
-`std::set<std::string> stack` 检测。B0-1 验收期间漏看的路径上，用户写了一个
-自包含链（f0 → f1 → … → fN）时深度无界：ASan 下 237 帧后
-`AddressSanitizer: stack-overflow`，进程 139 退出；正常构建则是 SIGSEGV，
-没有一行可读错误。
-
-Decision: `ConfigDocument` 新增两个旋钮 `max_include_depth = 32`、
-`max_include_files = 1000`；每次 `load()` 为每层新建 `LoadBudget`，超限即
-`kSourceFailure` 并写清限制值与旋钮名。深度检查放在循环引用检查**之前**。
-
-Reason:
-- 32 的依据是真实配置栈：`shared.yaml` → 机型 → 单机，加条件分支最多 4 层，
-  留一个数量级余量，远低于 237 帧的崩溃点；1000 个文件按"每次 reload 全量读取"
-  估算，正常配置是百级以内，1000 只拦病态用例；
-- 检查必须先于循环检测：菱形 include（A→B、A→C、B→C）在"先查循环"的实现里
-  没问题，但"自包含链"若先查循环，错误消息会变成 `include cycle detected`，
-  既误导用户（没有循环）又拿不到限制信息；
-- 上限做成旋钮而不是硬编码常量，测试可以把 32/1000 压到 3/2 秒级验证边界。
-
-Alternatives:
-- 只设深度上限、不设文件数：并发 include 的"宽树"仍可耗尽时间/内存；
-- 用迭代式（显式栈）加载代替递归：能从根上消除栈溢出，但要把
-  `load_file` 的"先解析 include 再写值"顺序、`stack` 生命周期与错误位置
-  全部重写，收益小于风险；
-- 把上限写死为常量：测试无法在秒级覆盖边界。
-
-Rejected:
-- 不设上限只捕获 SIGSEGV：不是错误处理，且拿不到出错 include 链。
-
-## 已确认遗留
-- 错误只报"深度超限"并指向触发超限的那一层文件，不打印完整 include 链；
-  需要时可由 `-la` 日志补齐，当前错误消息已足够定位。
-
-## Decision
-
-Date: 2026-12-05
-
-Context:（B3-2）`ParamSpec::hot_reloadable` 默认 `true`，而相机 42 个键里只有部分能经
-`Camera::apply` 真正下发。用户热改 `camera.serial` 会成功、日志干净、设备行为
-不变——"接受但永不生效"是最难排查的一类现场问题。同时 `CameraTuning` 与
-`ParamChange` 之间没有任何库内映射，驱动只能各自抄一份键名表，`-1` 哨兵语义
-散落各处。
-
-Decision: `hot_reloadable` 默认改为 `false`；`make_camera_param_schema()` 对
-16 个有下发路径的键显式置 `true`；新增公共 API
-`hal::bind_camera_tuning(schema, changes)` 与 `hal::tuning_key_spec(schema, name)`。
-
-Reason:
-- 在"默认可热改"与"默认不可热改"之间，后者是安全默认：漏标会导致一次明确的
-  `kNotHotReloadable` 拒绝（可观测、可修），前者会导致一次静默失效（不可观测）；
-- 不引入 `-1` 哨兵作为库级约定：`CameraTuning` 已经是双层 `optional`，
-  "负值=清除"由 `bind_camera_tuning` 统一解释一次，驱动不再各自判断；
-- 映射从 schema 推导（而非另写一张表），"级"列与 `hot_reloadable` 只有一个来源。
-
-Alternatives:
-- 保持默认 `true`，改为在驱动 `apply` 里对不支持的键记警告：警告会被日志淹没，
-  且 `ParamManager` 侧仍认为它已生效；
-- 把 `hot_reloadable` 设为必填（去掉默认值）：全部既有 `ParamSpec` 构造点都要改，
-  收益与默认 `false` 相同而改动面更大。
-
-Rejected:
-- 保留 `-1` 哨兵并写进公共头文件：`CameraTuning` 已能表达"清除"，
-  再叠加哨兵会出现两种"清除"写法。
-
-## Decision
-
-Date: 2026-12-05
-
-Context:（B3-3）env 层只遍历 schema 中声明的参数，环境里多写的 `DIESEL_CAMRA_WIDTH`
-被静默忽略（拼错等于没配）；include 图里两个文件同时给 `camera.width` 时，
-后者静默覆盖前者，`provenance` 只留下胜者，无法回答"是谁被顶掉了"。
-
-Decision: `EnvProvider` 增加非破坏性的
-`virtual std::vector<std::string> names(std::string_view prefix) const { return {}; }`；
-`MapEnvProvider`/`ProcessEnvProvider` 实现之。未认领的 `DIESEL_*` 报
-`kUnknownParam`；跨文件/跨层覆盖记入新增的 `ConfigSnapshot::superseded`
-（`name`/`source`/`layer`）；新增 `ConfigDocument::ConflictPolicy`：
-`kApplyInOrder`（默认，保持已发布语义 + 记录 superseded）与 `kDiagnose`
-（本层内同键跨文件即报 `kDuplicateParam`）。
-
-Reason:
-- `names()` 带默认实现，第三方 `EnvProvider` 不需要改就能编译，只有实现了它的
-  提供者才有"多余变量"检查——检查能力随能力声明开启，而不是要求所有人升级；
-- 默认仍是"后者覆盖"而不是直接报错：分层覆盖是配置栈的核心手段，`kDiagnose`
-  只为 CI/现场诊断准备；
-- `kDiagnose` 只查"本层内跨文件"重复：同一文件经菱形 include 被读两次是合法
-  且常见的组织方式，不能算冲突。
-
-Alternatives:
-- 一律严格（任何重复键都报错）：`shared.yaml` + 机型覆盖是文档明确支持的用法，
-  一刀切会把正常配置判死；
-- 只记录不报错：CI 里永远不会有人去看 `superseded`。
-
-Rejected:
-- 用 `std::set<std::string>` 记录"已见过"的键（不考虑层）：会把跨层覆盖误报成冲突。
-
-## Decision
-
-Date: 2026-12-05
-
-Context:（B3-4）`normalize_env_key` 把 `.` 与 `_` 都映射成 `_`，于是 `a.b_c` 与
-`a_b.c` 共用 `DIESEL_A_B_C`。`apply_env_layer` 按 schema 顺序写值，后写入者
-胜出；若两者类型不同还会报一条与真实原因无关的 `kTypeMismatch`。
-
-Decision: 新增 `EnvKeyIndex`（变量名 → 拥有它的参数列表）。env 层应用前检查，
-**仅当该变量确实存在于环境中**时报 `kInvalidSchema`，消息写明变量名、
-两个冲突参数名与规则 `'.' and '_' both normalize to '_'; rename one of the parameters`。
-
-Reason:
-- 参数名规则（点分段 + 下划线）已经是已发布契约，改成"禁止下划线段"会打断
-  `hot_reload_example`、`serial.port` 等既有键与上游配置，破坏面远大于收益；
-- 改为不可歧义编码（如 `.`→`__`）会改变全部用户的环境变量名，是破坏性变更，
-  且要靠文档让用户重学，而碰撞本身极其罕见——只在碰撞发生时报错是性价比最高的解；
-- 未设置的变量不构成歧义：只声明两个"会碰撞"的参数（例如同一 schema 里
-  `a.b_c` 与 `a_b.c` 都存在，但没人用环境变量配它们）不应失败。
-
-Alternatives:
-- 无条件报错（即使变量不存在）：schema 里合法的两个参数名会让整个加载失败，
-  等于禁止这类命名组合，比现状更严苛；
-- 只发警告：与 B3-3 同理，警告不会阻止错误的生效。
-
-Rejected:
-- 按 schema 顺序"先到先得"（当前行为）：结果依赖声明顺序，且没有信号。
-
-## Decision
-
-Date: 2026-12-05
-
-Context:（B3-5）`schema_json` 把点分参数名当作属性名（`"camera.width": {...}`），而
-YAML 写的是嵌套映射；再配上 `additionalProperties: false`，任何合法配置都会被
-判为"未知键 camera"。这份 schema 本来只供 IDE 提示，但如果它连合法文件都标红，
-就等于没有。
-
-Decision: 由点分名构建前缀树后渲染嵌套 `properties`；参数路径上同时有子参数时
-（`a` 与 `a.b` 并存）用 `allOf` 承载叶子约束；全部层级使用
-`unevaluatedProperties: false`；根补 `$id`、`required: ["include"]` 与 include
-子树。文件头 `description` 明确写出"仅用于 IDE 提示与结构校验，运行期校验以
-`ConfigResolver` 为准"。
-
-Reason:
-- `unevaluatedProperties` 的 annotations 会沿 `allOf` 与子 schema 传播，
-  因此 `camera: {width: 1920}` 与 `"camera.width": 1920` 两种写法都能通过，
-  同时根级的未声明属性仍会被拦下；
-- 不使用 `additionalProperties`：它不做跨 sibling 的 annotations 合并，
-  嵌套映射在子 schema 里会被误判为未声明；
-- 这份 schema 与运行期校验存在**已知且刻意**的差距（运行期还做类型宽化、
-  环境变量层映射、跨字段约束），不假装等价，用 `description` 讲清楚。
-
-Alternatives:
-- 放弃 JSON Schema、只导出 JSON 形式的参数清单：IDE 完全没有提示能力；
-- 只导出点分结构并标注"仅供 IDE"：仍会对合法配置文件标红，属于负资产。
-
-Rejected:
-- 让运行时也用这份 schema 校验：等于在 C++ 里重实现一份 JSON Schema 解释器，
-  与 `ConfigResolver` 的语义（宽化、env 层、`include`）不可对齐。
-
-## 已确认遗留
-- 点分残写（YAML 里直接写 `"camera.width": 1920`）在根级会被判为未声明的
-  `camera.width` 属性而报错；但 `camera: {"width": 1920}` 这类混排仍能通过。
-  `ConfigResolver::flatten` 两者都接受——这是刻意的宽容，不是漏检。
-- 树形 schema 体积约 11.8 KB（点分版远小），导出文件用于 IDE 时体积不是瓶颈。
-## 2026-12-05 相机配置契约统一（B4）
-
-Background: 同一份 conf 在 `docs/camera_config.md`、参数 schema 与 Hikvision 驱动三处
-有五种互相矛盾的含义：像素格式三份清单（文档 12 种旧拼写 `bayer_rg8`、binder 只认
-5 种、`types.hpp` 13 处枚举写成 `bayer_rgg8`）；`exposure_auto` 非 off 时文档说
-「忽略 exposure_us」而驱动照样下发 `ExposureTime`；`frame_rate_hz` 与触发模式冲突时
-文档承诺「忽略 + 一行日志」而实现是硬失败；驱动的 `kUnsupportedFormat` 分支在
-core 层就被前置拒绝不可达；`camera.net_export` 被 schema 与 `supported_keys()` 声明
-却没有任何代码消费它。
+Context: 海康驱动在配置期按**错误的写接口类型**访问两个 MVS 节点，失败被当成「相机不支持」静默掉：
+- `GevIEEE1588` 是 GenICam **枚举**（`Off`/`On`），原实现用 `SetBoolValue` 写 → MVS 以节点类型不符拒绝；
+  失败又被 `apply_optional_nodes` 的「只计 `optional_errors`」吞掉，于是
+  `GevIEEE1588Status` 永远不是 `Slave`，`TimestampSync::kPtp` 分支不可达，PTP 时间戳实际从未生效。
+- `LineDebouncerTime` 是 **Integer**（µs），原实现用 `SetFloatValue` 写 → 配置期该写入位于
+  `apply_trigger` 的必需路径，SDK 拒绝后整个 `open()` 失败，线路触发配置不可用。
 
 Decision:
-- **像素格式以 `types.hpp` 为唯一事实来源**：新增 `kPixelFormatCount` 与
-  `pixel_format_at()` 表；binder 的 `parse_pixel_format()` 与 schema 的
-  `allowed_values` 都遍历该表并由 `to_string()` 反查，文本统一为四字符 CFAPattern
-  拼写（`bayer_rgg8` / `bayer_grbg8` / `bayer_gbrg8` / `bayer_bggr8`）。
-- **配置层只校验「属于枚举」，设备能力交给驱动**：`bind_camera_config()` 不再调用
-  `is_supported_pixel_format()` 提前拒绝，Hikvision 的
-  `apply_geometry() → kUnsupportedFormat` 分支因此可达；映射域与非映射域的边界由
-  `PixelFormatMapMatchesSupportedSet`（遍历枚举表）钉住。
-- **自动曝光不下发 `ExposureTime`**：`exposure_auto != off` 时只写 `ExposureAuto` 与
-  自动上下限；切回 `off` 时写配置里的 `exposure_us`。文档、schema description 与
-  驱动三方按此统一。`gain_db` 本轮保持原行为（不扩散改动面）。
-- **`frame_rate_hz` 与触发模式互斥保持硬失败，改文档**：这是配置期
-  `kInvalidArgument`，删掉文档里「忽略 + `kNotSupported` 级别日志」的承诺——驱动
-  没有日志设施，且触发模式下写自由运行帧率本身就是配置矛盾。
-- **`net_export` 补实现而不是删键**：`DeviceDescriptor::net_export` 由
-  `mvs_api_real.cpp` 从 `MV_GIGE_DEVICE_INFO::nNetExport` 填充，`open()` 在**按 serial
-  去重之前**按它过滤候选集，为空返回 `kDeviceNotFound`。
+- PTP：`enable_ptp=true` 时用 `SetEnumValueByString("On")`；`enable_ptp=false` 时**不写**
+  （该字段默认 false，硬写 `Off` 只会给每台相机多一次无收益的写；设备残留状态见实机验证清单）。
+- 去抖：统一走 `set_int(LineDebouncerTime, llround(µs))`；HAL 的 `debounce_us` 与节点同单位（µs），
+  **不做比例换算**；负值 / NaN / Inf 报 `kInvalidArgument`；`apply_tuning` 内层空值仍写 0。
+- 可选节点写失败**维持「只计 `optional_errors`、不阻断 open」契约**（USB3 相机确实没有 `Gev*` 节点，
+  且 `config_mapping_test.cpp` 的 `OptionalNodeFailuresAreCountedNotFatal` 已固化该行为），
+  但不再静默：失败时把「节点名 + 错误码 + vendor code」写 stderr，供现场日志定位。
+  **不改 `hal::SensorStats`**（属 HAL 公共结构，B4 契约范围）。
+- 不在线探测节点类型：MVS 无统一 `GetNodeType` 便捷口，每台相机多一次往返不划算。
 
-Reason:
-- 三份手写格式清单是漂移的根源；把枚举表变成唯一表以后，「新增一种格式」只剩一处
-  要改，且 core 与 hikvision 两侧各有一个遍历枚举表的测试同时报错；
-- 文档里 `bayer_rg8` 这类拼写与枚举 `to_string()` 不符，用户按文档写 conf 会得到
-  "unknown value"；统一到枚举拼写后文档、错误消息与代码三处同一字符串；
-- 设备能力是驱动的事实，core 提前拒绝等于复制一份驱动映射表，正是 B4-1 要消灭的
-  模式；放开后驱动的 `kUnsupportedFormat` 变成唯一的、可测的失败点；
-- 自动曝光接管期间写 `ExposureTime` 只会让「配置说 5000、设备在做 3000」多出一个
-  不可解释的状态；不写是唯一能自洽的口径。切回手动用配置值而不是设备当时的
-  随机值，也让运行期改参可重放；
-- 帧率互斥若不硬失败，现场会出现「配置写了 30 Hz、实际由触发决定」的静默分歧，
-  而驱动侧没有任何日志通道可以承诺「提示一次」；文档向实现对齐比新增日志设施
-  代价小且可测；
-- `net_export` 是多网卡主机上唯一能表达「取流走哪个网口」的键，删键会让这个场景
-  无解；而 SDK 已在枚举结构里给出 `nNetExport`，补实现的成本只是传递与一次过滤。
-
-Consequences:
-- 按旧文档写 `pixel_format: bayer_rg8` 的 conf 会在配置期报 "unknown value"（需改成
-  `bayer_rgg8`）；这是有意的破坏性变更，已在 `docs/camera_config.md` §3.2 给出对照表。
-- `mono10/mono12/bayer*10/bayer*12/rgb8/bgr8/yuv422` 从「配置期拒绝」变为「`open()` 时
-  返回 `kUnsupportedFormat`」，错误码不变、发现时机从绑定推迟到打开；
-- 触发模式 + `frame_rate_hz` 的 conf 的错误级别从「运行期忽略」变为「配置期
-  `kInvalidArgument`」；
-- `net_export` 显式配置时 USB3 相机不会命中（USB3 记录的 `nNetExport` 为 -1）；
-- `camera.*` 键总数文档由 40 更正为 42（`live` 16 / `static` 26）。
+Reason: 节点类型由 GenICam 与海康 SFNC 规定，本地无法用 SDK 验证，但「按错误接口写」在任何
+固件上都只会失败；改成按节点真实类型写，同时让失败可诊断，才能在无实机时也保证行为可预测。
+测试侧用 mock 强制节点类型，使这类「写错接口」在无 SDK 的 OFF 构建里也能被复现和拦截。
 
 Alternatives:
-- 以文档的 12 种拼写为准、改枚举 `to_string()`：要动公共 HAL 头与两个驱动的映射，
-  收益只是保留旧文档拼写；
-- 让 binder 直接调用 `is_supported_pixel_format()` 并同时映射驱动域：等于把驱动
-  能力写死在 core，仍在维护两份清单；
-- 自动曝光保留「照样下发 ExposureTime」：需要在文档里解释一个设备会立刻覆盖的值；
-- 帧率互斥改为「忽略 + 计数」：需要给驱动加日志设施，且现场更难排查；
-- 删除 `camera.net_export` 键：多网卡场景无解。
+- `enable_ptp=false` 时显式写 `Off`：能清掉设备残留的 PTP 状态，但给最常见配置增加一次 I/O；
+- PTP 写失败直接让 `open()` 失败（仅 USB3 例外）：诊断更强，但要引入 transport 分支判断，
+  且推翻既有「可选节点不致命」契约，超出驱动批次范围。
 
 Rejected:
-- 引入日志依赖来表达「提示一次」——本仓不新增依赖，驱动侧也没有日志入口；
-- 在 core 里维护 `mono10` 等格式的「可写/不可写」标志——设备差异应留在驱动；
-- 顺手把 `gain_db` 也改成「自动增益下不下发」——本轮无实机数据支撑，改动面扩散。
-## 2026-12-05 网络 helper：失败可逆、授权可溯、回包可信（B6 批次）
+- 在 `apply_*` 前逐个 `get_*` 探测节点类型再分派：I/O 成本换来的健壮性有限，且探测本身也会失败；
+- 扩展 `hal::SensorStats` 增补字段：属 HAL 公共 API 变更，需单独决策留痕。
 
-Context: 网络自举是相机/雷达上电后的第一步，失败时必须把系统还原到执行前，
-且不能让一条畸形的 netlink 回包或一个卡死的子进程把整条启动链拖住。审计
-（`.dsh-tmp/defect-checklist.md` B6）发现七处问题：回滚不完整且带顺序错误、
-helper 只看 `geteuid()` 可被 sudo 绕过、polkit 免密规则无条件安装且只判组、
-子进程管道死锁、netlink 不校验 pid/seq 且无超时、`prefix=0` 被接受、
-桥 MTU 用错 nmcli 属性、自举退出码被压平。
-
-Decision:
-- **规划顺序以内核约束为准**：`set_mtu(网桥) → set_mtu(物理口) → set_slave`。
-  `ip-link(8)` Bridge Caveats：enslave 时 slave 的 MTU 不得大于已有成员的
-  MTU，否则 `ERANGE`。旧顺序在「新建桥默认 1500 + 要求巨帧」时必然失败。
-- **回滚改为逆操作栈**，而不是「照计划反向跑一遍」：只有真正执行成功的动作
-  才压入逆操作，失败时逆序弹出。对未执行动作调用撤销会制造新故障（例如对
-  本来不存在于任何桥的端口执行 `clear_slave`）。
-- **`NetBackend` 新增 `set_down` / `delete_bridge` 两个纯虚接口**，`LinkAction`
-  新增 `previous_master`。这是破坏性接口变更：所有 `NetBackend` 实现方
-  （netlink / NetworkManager / 测试桩）必须同步实现。替代方案「在 setup 层用
-  `set_up`+`set_mtu` 拼出撤销」不可行——删桥与下链路没有等价组合。
-- **`prefix = 0` 一律拒绝**：`0` 会生成 `0.0.0.0/0` 式地址，且
-  `link_ready` 的 `prefix >= min_prefix` 对 0 恰好为真，等于「任何地址都算就绪」。
-- **helper 的授权判据从 uid 改为 polkit 会话凭证**：`geteuid()==0` 无法区分
-  pkexec 与 sudo，故要求 `POLKIT_ACTION_ID` + `POLKIT_ACTION_UID` 同时存在，
-  并拒绝 `SUDO_UID` 与之共存。`--dry-run --allow-unprivileged-dry-run` 是唯一
-  免授权路径（只读）。免密规则改为 CMake 选项 `DIESEL_INSTALL_POLKIT_RULE`
-  **默认关闭**，开启时规则要求 `subject.local && subject.active`，远程会话
-  仍需交互认证。
-- **`ErrorCode` 新增 `kUnauthorized`**：授权失败与「内核拒绝」是不同的处置
-  （前者换 pkexec，后者查配置），共用一个码会丢信息。
-- **netlink 收包按报文校验长度**：`valid_message_length()` 对批内每条报文
-  （不只 seq 匹配的）检查 `nlmsg_len`、`NLMSG_ERROR` 载荷、`rtattr` 链，
-  畸形报文明确报 `kInternal`，不再退化成 2 s 超时。
-  不接受的做法：只看 seq —— 畸形报文会让游标按伪造长度前进，后续报文全部错位。
-- **子进程收流与回收分离**：先 `poll` 并发读两路直到 EOF/超时，再 `waitpid` 循环，
-  超时 `SIGKILL`。旧实现「先读 stdout 读完再读 stderr」在任一管道超过 64 KiB
-  时互等死锁。
-- **helper 退出码按语义映射**（1→`kInvalidArgument`、2→`kPermissionDenied`、
-  3→`kInternal`、4→`kNotSupported`），权威清单写在
-  `docs/net_bootstrap.md` §4.1。退出码原样留在 message 里，判定只用 code。
-
-Alternatives:
-- 回滚时二次探测拓扑拿旧值（多一次特权 I/O，且探测失败会让回滚完全停摆）
-- 保留 `geteuid()` 并在文档里说明「请勿 sudo」（无法约束行为，属于文档级防线）
-- 免密规则继续无条件安装（任何 diesel 组成员在任何会话免密，风险不可接受）
-
-Reason: 这三条共同服务于同一个目标——失败必须**可逆、可溯、可诊断**。回滚
-不完整会把一次失败放大成「桥留着但口挂错了」；授权口径不清会把提权面留在
-sudo 路径上；回包不校验会把内核侧的错误变成一句无从排查的超时。
-
-验证: 见 `docs/net_bootstrap.md` §6 与各分支 commit 正文；本批新增
-`test/net/{netlink_wire,rollback,process,polkit}_test.cpp`，
-全量 `ctest -j8` 通过。无硬件、无真实网卡的破坏性实验：所有危险路径都用
-mock 后端、假 ProcessRunner、伪造 netlink 报文、bwrap 模拟 root 完成。
+待实机确认（本地无 MVS SDK / 无相机）：
+- `GevIEEE1588` 的实际 NodeType 与可写字符串是否恰为 `Off`/`On`；
+- `GevIEEE1588Status` 中从钟状态的枚举字符串是否恰为 `Slave`；
+- `LineDebouncerTime` 的 NodeType / 单位（µs）/ `Inc` / Min-Max，四舍五入后是否需要 clamp；
+- USB3 机型是否确实没有 `GevIEEE1588`；
+- `enable_ptp=false` 打开相机时设备的 PTP 残留状态。

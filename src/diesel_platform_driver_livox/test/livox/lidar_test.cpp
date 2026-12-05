@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -171,6 +173,55 @@ TEST_F(LidarTest, ReadTimeoutAndNoData) {
     EXPECT_EQ(imu_read.error().code, ErrorCode::kNoData);
 }
 
+/// @brief 同步码成功、雷达异步拒绝时，`start()` 必须失败而不是当成配置成功（B7-5）。
+TEST_F(LidarTest, StartFailsWhenRadarRejectsConfigCommand) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.150";
+    const std::uint32_t handle = ipv4_to_handle(ip);
+    auto lidar = make_device(make_config(ip, "lidar"), api);
+    ASSERT_NE(lidar, nullptr);
+
+    // 配置命令在 start() 里下发（open() 只做绑定与资源准备）。
+    ASSERT_TRUE(lidar->open().ok());
+    api->emit_info(handle, kMid360, "SN-REJECT", ip);
+
+    // 每条命令都失败：5 次重试都试过之后才放弃。
+    api->async_control_failures = 100;
+    const Result<void> started = lidar->start();
+    ASSERT_FALSE(started.ok());
+    EXPECT_EQ(started.error().code, ErrorCode::kSdkError);
+    EXPECT_NE(started.error().message.find("设备配置失败"), std::string::npos);
+    EXPECT_NE(started.error().message.find("被雷达拒绝"), std::string::npos);
+    EXPECT_EQ(lidar->state(), hal::DeviceState::kError);
+    EXPECT_EQ(lidar->stats().sdk_errors, 1U);
+    EXPECT_EQ(lidar->stats().last_error_vendor_code, 3);
+    // 逐条重试：5 轮 × 3 条命令各失败一次，总计 15 次下发。
+    EXPECT_EQ(api->control_calls, 15);
+    EXPECT_EQ(api->last_async_failure, "SetLivoxLidarScanPattern");
+}
+
+/// @brief 只失败一次的命令：重试后成功，且成功后不再重复下发。
+TEST_F(LidarTest, RetriesOnlyFailedConfigCommand) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.151";
+    const std::uint32_t handle = ipv4_to_handle(ip);
+    auto lidar = make_device(make_config(ip, "lidar"), api);
+    ASSERT_NE(lidar, nullptr);
+
+    ASSERT_TRUE(lidar->open().ok());
+    api->emit_info(handle, kMid360, "SN-RETRY", ip);
+
+    // 第 1 轮：mode 被拒，type/pattern 照发（1+1+1）；第 2 轮只重发 mode（+1）。
+    api->async_control_failures = 1;
+    ASSERT_TRUE(lidar->start().ok());
+    EXPECT_EQ(lidar->state(), hal::DeviceState::kStreaming);
+
+    EXPECT_EQ(api->control_calls, 4);
+    EXPECT_EQ(api->work_mode, 0x01);
+    EXPECT_EQ(api->point_data_type, 0x01);
+    EXPECT_EQ(api->scan_pattern, 0x00);
+}
+
 TEST_F(LidarTest, BindsInfoByIpWhenHandleDiffers) {
     auto api = std::make_shared<test::MockLivoxApi>();
     const std::string ip = "192.168.1.106";
@@ -224,6 +275,46 @@ TEST_F(LidarTest, RejectsConfigWithoutSelector) {
     EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
 }
 
+/// @brief B7-6：资源构造抛出的异常必须变成 `Result` 错误，而不是穿透公有 `open()`。
+///
+/// 让帧池载荷恰好比地址空间上限大 1 MiB（`new[]` 不会 resize，超限即抛
+/// `std::bad_alloc`），从而走 `open_locked` 的构造期异常路径。
+TEST_F(LidarTest, OpenReportsResourceConstructionFailureInsteadOfThrowing) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.130";
+    hal::LidarConfig config = make_config(ip, "lidar");
+
+    constexpr std::size_t kAddressLimit = 64 * 1024 * 1024;
+    constexpr std::size_t kOvershoot = 1024 * 1024;
+    config.point_buffer_capacity =
+        static_cast<std::uint32_t>((kAddressLimit + kOvershoot) / sizeof(hal::PointXYZITL));
+    auto lidar = make_device(config, api);
+    ASSERT_NE(lidar, nullptr);
+
+    rlimit original{};
+    ASSERT_EQ(::getrlimit(RLIMIT_AS, &original), 0);
+    rlimit limited = original;
+    limited.rlim_cur = std::min<rlim_t>(original.rlim_max, rlim_t{kAddressLimit});
+    ASSERT_EQ(::setrlimit(RLIMIT_AS, &limited), 0);
+
+    Result<void> opened = make_error(ErrorCode::kOk, "");
+    EXPECT_NO_THROW(opened = lidar->open());
+    const int restore = ::setrlimit(RLIMIT_AS, &original);
+    EXPECT_EQ(restore, 0);
+
+    EXPECT_FALSE(opened.ok()) << "帧池载荷超出地址空间上限，构造必须失败";
+    EXPECT_EQ(opened.error().code, ErrorCode::kInternal) << opened.error().message;
+    // 构造期异常必须让设备回到 kClosed（release_resources_locked + 状态复位），
+    // 否则下一次 open() 会被 kAlreadyOpen 挡死。
+    EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
+
+    // 失败后链路必须回到可重开状态。
+    config.point_buffer_capacity = 1024;
+    auto retry = make_device(config, api);
+    ASSERT_NE(retry, nullptr);
+    EXPECT_TRUE(retry->open().ok());
+}
+
 TEST_F(LidarTest, RoutesMultipleHandles) {
     auto api = std::make_shared<test::MockLivoxApi>();
     const std::string ip_a = "192.168.1.110";
@@ -267,6 +358,71 @@ TEST_F(LidarTest, RoutesMultipleHandles) {
 
     ASSERT_TRUE(lidar_b->close().ok());
     EXPECT_EQ(api->uninit_calls, 1);
+}
+
+/// @brief 只按 serial 选择设备时，InfoChange 回调会**补写** sink 里的 serial。
+///
+/// 这条用例锁住 B7-7：回调线程补写与 `info()` / 选设备的并发读必须看到一致的字符串
+/// （副本交换），而不是读到正在被改写的 `std::string`。
+TEST_F(LidarTest, FillsSerialFromInfoChangeWhenOnlySerialConfigured) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    hal::LidarConfig config = make_config("", "lidar");
+    config.selector.serial = "SN-LATE";
+    ASSERT_TRUE(config.selector.ip_address.empty());
+    auto lidar = make_device(config, api);
+    ASSERT_NE(lidar, nullptr);
+    ASSERT_TRUE(lidar->open().ok());
+    EXPECT_TRUE(lidar->info().ip_address.empty());
+
+    // 设备上线时 SDK 才给出 IP：回调把它补进 sink。
+    constexpr std::uint32_t kSdkHandle = 0x0BADF00D;
+    api->emit_info(kSdkHandle, kMid360, "SN-LATE", "192.168.1.140");
+    ASSERT_TRUE(lidar->start().ok());
+
+    EXPECT_EQ(lidar->info().serial, "SN-LATE");
+    EXPECT_EQ(lidar->info().ip_address, "192.168.1.140");
+
+    api->emit_point_packet(kSdkHandle, kMid360, cloud_packet(0, 0, 1'000'000));
+    api->emit_point_packet(kSdkHandle, kMid360, cloud_packet(1, 0, 2'000'000));
+    hal::FrameLease<hal::PointCloudFrame> lease;
+    ASSERT_TRUE(lidar->read(lease, kReadTimeout).ok());
+    EXPECT_EQ(lease->frame_id, "lidar");
+}
+
+/// @brief `info()` 与 InfoChange 回调并发：反复读到的 serial 必须是完整且固定的值。
+TEST_F(LidarTest, InfoReadIsRaceFreeUnderConcurrentInfoChange) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.141";
+    const std::uint32_t handle = ipv4_to_handle(ip);
+    auto lidar = make_device(make_config(ip, "lidar"), api);
+    ASSERT_NE(lidar, nullptr);
+    ASSERT_TRUE(lidar->open().ok());
+    api->emit_info(handle, kMid360, "SN-RACE-0000000000", ip);
+    ASSERT_TRUE(lidar->start().ok());
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> bad{0};
+    std::thread reader([&] {
+        while (!stop.load(std::memory_order_acquire)) {
+            const hal::SensorInfo info = lidar->info();
+            if (info.ip_address != ip) {
+                bad.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (!info.serial.empty() && info.serial != "SN-RACE-0000000000") {
+                bad.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    });
+
+    // 回调线程并发把 serial/IP 补齐（SN 长度 > SSO 上限 15 字节，拷写会跨缓冲区）。
+    for (int round = 0; round < 200; ++round) {
+        api->emit_info(handle, kMid360, "SN-RACE-0000000000", ip);
+    }
+    stop.store(true, std::memory_order_release);
+    reader.join();
+
+    EXPECT_EQ(bad.load(), 0);
+    EXPECT_EQ(lidar->info().serial, "SN-RACE-0000000000");
 }
 
 TEST_F(LidarTest, RecoversAfterFailure) {

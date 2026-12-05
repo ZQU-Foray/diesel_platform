@@ -13,10 +13,70 @@ namespace {
 
 namespace node = detail::node;
 
+/**
+ * @brief 把驱动会写的节点按**真实 MVS/GenICam 类型**登记到 mock。
+ *
+ * 现场踩过的两类缺陷都源于「驱动按错的接口类型写节点」：`GevIEEE1588` 是枚举却用
+ * `set_bool` 写，`LineDebouncerTime` 是整型却用 `set_float` 写。没有这层登记时，
+ * mock 对任何 `set_*` 都返回成功，OFF 构建永远发现不了。类型依据 GenICam SFNC /
+ * MVS SDK 手册；无法本地确认的项列在 driver_hikvision.md 的实机验证清单里。
+ */
+void register_real_node_kinds(test::MockMvsApi& api) {
+    const auto as_int = [&api](std::string_view name) {
+        api.node_kinds.emplace(std::string(name), "int");
+    };
+    const auto as_float = [&api](std::string_view name) {
+        api.node_kinds.emplace(std::string(name), "float");
+    };
+    const auto as_bool = [&api](std::string_view name) {
+        api.node_kinds.emplace(std::string(name), "bool");
+    };
+    const auto as_enum = [&api](std::string_view name) {
+        api.node_kinds.emplace(std::string(name), "enum");
+    };
+
+    as_int(node::kWidth);
+    as_int(node::kHeight);
+    as_int(node::kOffsetX);
+    as_int(node::kOffsetY);
+    as_int(node::kBinningHorizontal);
+    as_int(node::kBinningVertical);
+    as_int(node::kDecimationHorizontal);
+    as_int(node::kDecimationVertical);
+    as_enum(node::kPixelFormat);
+    // AcquisitionFrameRateEnable 是 Boolean 节点（开/关帧率上限），不是枚举。
+    as_bool(node::kFrameRateEnable);
+    as_float(node::kFrameRate);
+    as_enum(node::kExposureAuto);
+    as_float(node::kExposureTime);
+    as_float(node::kExposureLowerLimit);
+    as_float(node::kExposureUpperLimit);
+    as_enum(node::kGainAuto);
+    as_float(node::kGain);
+    as_float(node::kGainLowerLimit);
+    as_float(node::kGainUpperLimit);
+    as_enum(node::kTriggerMode);
+    as_enum(node::kTriggerSource);
+    as_enum(node::kTriggerActivation);
+    as_int(node::kLineDebouncerTime);
+    as_enum(node::kPtpEnable);
+    as_enum(node::kPtpStatus);
+    as_int(node::kPacketSize);
+    as_int(node::kPacketDelay);
+    as_int(node::kHeartbeatTimeout);
+    as_int(node::kDeviceTicksFrequency);
+    as_int(node::kGevTimestampTickFrequency);
+    as_int(node::kTimestampTickFrequency);
+}
+
 /// @brief 每个用例独立一份 mock，避免写入记录互相污染。
 struct MappingFixture {
     test::MockMvsApi api;
     std::uint32_t optional_errors = 0;
+
+    MappingFixture() {
+        register_real_node_kinds(api);
+    }
 
     Result<void> apply(const hal::CameraConfig& config) {
         return detail::apply_config(api, nullptr, config, optional_errors);
@@ -33,6 +93,11 @@ struct MappingFixture {
 
     bool touched(std::string_view node_name) {
         return api.last_write(node_name).has_value();
+    }
+
+    /// @brief 某节点最后一次写入是否走了给定接口类型。
+    bool wrote_as(std::string_view node_name, const std::string& kind) {
+        return api.last_write_kind(node_name) == std::optional<std::string>(kind);
     }
 };
 
@@ -330,9 +395,42 @@ TEST(HikvisionConfigMapping, LineTriggerWritesActivationAndDebounce) {
     EXPECT_TRUE(fixture.wrote(node::kTriggerMode, "On"));
     EXPECT_TRUE(fixture.wrote(node::kTriggerSource, "Line1"));
     EXPECT_TRUE(fixture.wrote(node::kTriggerActivation, "FallingEdge"));
-    const auto debounce = fixture.api.last_write(node::kLineDebouncerTime);
-    ASSERT_TRUE(debounce.has_value());
-    EXPECT_NE(debounce->find("50"), std::string::npos);
+    // LineDebouncerTime 是整型节点，单位 µs；必须按 set_int 写 "50"，不能按 float 写 "50.000000"。
+    EXPECT_TRUE(fixture.wrote(node::kLineDebouncerTime, "50"));
+    EXPECT_TRUE(fixture.wrote_as(node::kLineDebouncerTime, "int"));
+}
+
+/// @brief 去抖的非整数微秒按最近整数写入（整数节点没有小数位，不能截断成 0）。
+TEST(HikvisionConfigMapping, LineTriggerRoundsDebounceToNearestInteger) {
+    MappingFixture fixture;
+    hal::CameraConfig config;
+    config.width = 720;
+    config.height = 540;
+    config.trigger.mode = hal::TriggerMode::kLine0;
+    config.trigger.debounce_us = 50.6;
+
+    ASSERT_TRUE(fixture.apply(config).ok());
+    EXPECT_TRUE(fixture.wrote(node::kLineDebouncerTime, "51"));
+    EXPECT_TRUE(fixture.wrote_as(node::kLineDebouncerTime, "int"));
+}
+
+/// @brief 负的去抖（含 NaN/Inf）只能是参数错误，不能转成整数写下去。
+TEST(HikvisionConfigMapping, NegativeDebounceIsInvalidArgument) {
+    for (const double debounce_us : {-1.0, std::numeric_limits<double>::quiet_NaN(),
+                                     std::numeric_limits<double>::infinity()}) {
+        MappingFixture fixture;
+        hal::CameraConfig config;
+        config.width = 720;
+        config.height = 540;
+        config.trigger.mode = hal::TriggerMode::kLine0;
+        config.trigger.debounce_us = debounce_us;
+
+        const auto status = fixture.apply(config);
+
+        ASSERT_FALSE(status.ok()) << debounce_us;
+        EXPECT_EQ(status.error().code, ErrorCode::kInvalidArgument) << debounce_us;
+        EXPECT_FALSE(fixture.touched(node::kLineDebouncerTime)) << debounce_us;
+    }
 }
 
 /// @brief `trigger.source` 显式覆盖 `trigger.mode` 推导出的线路。
@@ -364,7 +462,22 @@ TEST(HikvisionConfigMapping, GigEOptionalNodesApplied) {
     EXPECT_TRUE(fixture.wrote(node::kPacketSize, "9000"));
     EXPECT_TRUE(fixture.wrote(node::kPacketDelay, "0"));
     EXPECT_TRUE(fixture.wrote(node::kHeartbeatTimeout, "3000"));
-    EXPECT_TRUE(fixture.wrote(node::kPtpEnable, "true"));
+    // GevIEEE1588 是枚举（Off/On），过去用 set_bool 写 "true" 会被 MVS 以节点类型不符拒绝，
+    // 随后 GevIEEE1588Status 永远不是 Slave，kPtp 时间戳整条路径不可达。
+    EXPECT_TRUE(fixture.wrote(node::kPtpEnable, "On"));
+    EXPECT_TRUE(fixture.wrote_as(node::kPtpEnable, "enum"));
+}
+
+/// @brief `enable_ptp=false` 不写 `GevIEEE1588`（默认值，避免每台相机多一次多余写）。
+TEST(HikvisionConfigMapping, PtpDisabledWritesNothing) {
+    MappingFixture fixture;
+    hal::CameraConfig config;
+    config.width = 720;
+    config.height = 540;
+    config.enable_ptp = false;
+
+    ASSERT_TRUE(fixture.apply(config).ok());
+    EXPECT_FALSE(fixture.touched(node::kPtpEnable));
 }
 
 /**
@@ -465,9 +578,22 @@ TEST(HikvisionConfigMapping, TuningDebounceZeroIsWritten) {
     tuning.trigger_debounce_us = std::optional<double>{};
 
     ASSERT_TRUE(fixture.tune(tuning).ok());
-    const auto debounce = fixture.api.last_write(node::kLineDebouncerTime);
-    ASSERT_TRUE(debounce.has_value());
-    EXPECT_NE(debounce->find("0"), std::string::npos);
+    // 内层空 = 明确写 0（整型节点，set_int "0"），不是跳过。
+    EXPECT_TRUE(fixture.wrote(node::kLineDebouncerTime, "0"));
+    EXPECT_TRUE(fixture.wrote_as(node::kLineDebouncerTime, "int"));
+}
+
+/// @brief 运行期负去抖同样返回 `kInvalidArgument`。
+TEST(HikvisionConfigMapping, TuningNegativeDebounceIsInvalidArgument) {
+    MappingFixture fixture;
+    hal::CameraTuning tuning;
+    tuning.trigger_debounce_us = std::optional<double>{-5.0};
+
+    const auto status = fixture.tune(tuning);
+
+    ASSERT_FALSE(status.ok());
+    EXPECT_EQ(status.error().code, ErrorCode::kInvalidArgument);
+    EXPECT_FALSE(fixture.touched(node::kLineDebouncerTime));
 }
 
 /// @brief 时间戳字段不写设备，只由驱动侧换算使用。

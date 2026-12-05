@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -705,6 +706,95 @@ TEST(HikvisionCamera, SupportedKeysCoverTuningSurface) {
     EXPECT_TRUE(contains("camera.gain_db"));
     EXPECT_TRUE(contains("camera.trigger_debounce_us"));
     EXPECT_TRUE(contains("camera.timestamp_source"));
+}
+
+/// @brief `FramePool` 是「最新帧」语义：读走一帧后，下一帧发布前会返回空。
+bool wait_for_pending_frames(test::MockMvsApi& api, std::size_t wanted,
+                             std::chrono::milliseconds budget = std::chrono::milliseconds(2000)) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (api.pending_frames() >= wanted) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return api.pending_frames() >= wanted;
+}
+
+/**
+ * @brief `stats().reconnects` = 相机被重新打开的累计次数（首次 open 不计）。
+ *
+ * 语义定为「重开次数」而不是「recover() 调用次数」：现场既会走 recover()，
+ * 也会在配置变更后显式 close()+open()，两者对下游意味着同一件事——设备被重连过，
+ * 之前基于 `last_sequence`/`last_frame_stamp` 算出的时延基线要作废。
+ */
+TEST(HikvisionCamera, ReconnectsCountsEveryReopen) {
+    Harness harness;
+    harness.open_ok();
+    EXPECT_EQ(harness.camera->stats().reconnects, 0U) << "首次 open 不算重连";
+
+    ASSERT_TRUE(harness.camera->close().ok());
+    ASSERT_TRUE(harness.camera->open().ok());
+    EXPECT_EQ(harness.camera->stats().reconnects, 1U) << "显式 close()+open() 计一次重开";
+
+    ASSERT_TRUE(harness.camera->start().ok());
+    harness.api->fire_exception(detail::mvs_error::kUdpRecvData);
+    ASSERT_TRUE(wait_for_state(*harness.camera, hal::DeviceState::kError));
+    const auto recovered = harness.camera->recover();
+    ASSERT_TRUE(recovered.ok()) << recovered.error().message;
+    EXPECT_EQ(harness.camera->stats().reconnects, 2U) << "recover() 内部重开也计一次";
+}
+
+/**
+ * @brief 序号跨 open()/recover() 单调递增，不因重连归零。
+ *
+ * 下游按 `ImageFrame::sequence` 去重、算端到端时延；若重连把序号重置为 1，
+ * 消费者会把这些帧当成「旧帧」丢掉或算出负时延。
+ */
+TEST(HikvisionCamera, SequenceIsMonotonicAcrossReopen) {
+    Harness harness;
+    harness.stream_ok();
+    harness.api->push_frame(make_frame(mono8_frame_info(1)));
+
+    hal::FrameLease<hal::ImageFrame> first;
+    ASSERT_TRUE(read_until_frame(*harness.camera, first).ok());
+    ASSERT_EQ(first->sequence, 1U);
+    first = hal::FrameLease<hal::ImageFrame>{};
+
+    ASSERT_TRUE(harness.camera->stop().ok());
+    ASSERT_TRUE(harness.camera->close().ok());
+    ASSERT_TRUE(harness.camera->open().ok());
+    ASSERT_TRUE(harness.camera->start().ok());
+    harness.api->push_frame(make_frame(mono8_frame_info(1)));
+    ASSERT_TRUE(wait_for_pending_frames(*harness.api, 1));
+
+    hal::FrameLease<hal::ImageFrame> after_reopen;
+    ASSERT_TRUE(read_until_frame(*harness.camera, after_reopen).ok());
+    EXPECT_EQ(after_reopen->sequence, 2U);
+    EXPECT_EQ(harness.camera->stats().last_sequence, 2U);
+}
+
+/// @brief `recover()` 内部重新 open，序号同样不能归零。
+TEST(HikvisionCamera, SequenceIsMonotonicAcrossRecover) {
+    Harness harness;
+    harness.stream_ok();
+    harness.api->push_frame(make_frame(mono8_frame_info(1)));
+
+    hal::FrameLease<hal::ImageFrame> first;
+    ASSERT_TRUE(read_until_frame(*harness.camera, first).ok());
+    ASSERT_EQ(first->sequence, 1U);
+    first = hal::FrameLease<hal::ImageFrame>{};
+
+    harness.api->fire_exception(detail::mvs_error::kUdpRecvData);
+    ASSERT_TRUE(wait_for_state(*harness.camera, hal::DeviceState::kError));
+    const auto recovered = harness.camera->recover();
+    ASSERT_TRUE(recovered.ok()) << recovered.error().message;
+    harness.api->push_frame(make_frame(mono8_frame_info(1)));
+    ASSERT_TRUE(wait_for_pending_frames(*harness.api, 1));
+
+    hal::FrameLease<hal::ImageFrame> after_recover;
+    ASSERT_TRUE(read_until_frame(*harness.camera, after_recover).ok());
+    EXPECT_EQ(after_recover->sequence, 2U);
 }
 
 /// @brief 构造阶段不做任何 I/O：make() 之后必须仍是 `kClosed` 且没枚举。

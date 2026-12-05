@@ -5,6 +5,8 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <thread>
 
 #include "diesel/platform/hal/frame.hpp"
@@ -44,6 +46,22 @@ TEST(FramePoolTest, PublishesAndAcquiresLatest) {
 
     // 同一帧不能被两个消费者同时租用。
     EXPECT_FALSE(pool->try_acquire_latest());
+}
+
+/// @brief 槽位数为 0 是配置错误：构造期拒绝，避免后续环形下标除以零。
+TEST(FramePoolTest, RejectsZeroSlotCount) {
+    EXPECT_THROW(ImagePool(0, 64), std::invalid_argument);
+}
+
+/// @brief 载荷为 0 会静默产出零长帧；构造期拒绝并指出是哪个参数。
+TEST(FramePoolTest, RejectsZeroPayloadSize) {
+    try {
+        ImagePool(2, 0);
+        ADD_FAILURE() << "FramePool(2, 0) 应当抛出 std::invalid_argument";
+    } catch (const std::invalid_argument& error) {
+        EXPECT_NE(std::string(error.what()).find("payload_size"), std::string::npos)
+            << error.what();
+    }
 }
 
 TEST(FramePoolTest, ReplacesOldestPublishedFrame) {

@@ -62,32 +62,48 @@ class MockLivoxApi final : public detail::LivoxApi {
         info_user.store(user, std::memory_order_release);
     }
 
+    // 四个配置类命令模拟真实 SDK 的「同步返回码 + 异步应答」两段式：
+    // `control_failures > 0` 时同步阶段直接报错（请求没发出）；
+    // `async_*` 注入的是**请求已发出、雷达在应答里拒绝**的场景——正是 B7-5 里
+    // 旧实现只查同步码就会漏掉的那一类。
     Result<void> set_work_mode(std::uint32_t handle, std::uint8_t mode) override {
         last_handle = handle;
         work_mode = mode;
         ++control_calls;
-        return Result<void>();
+        if (injected_failure()) {
+            return make_error(ErrorCode::kTimeout, "注入控制超时");
+        }
+        return async_failure("SetLivoxLidarWorkMode");
     }
 
     Result<void> set_point_data_type(std::uint32_t handle, std::uint8_t type) override {
         last_handle = handle;
         point_data_type = type;
         ++control_calls;
-        return Result<void>();
+        if (injected_failure()) {
+            return make_error(ErrorCode::kTimeout, "注入控制超时");
+        }
+        return async_failure("SetLivoxLidarPclDataType");
     }
 
     Result<void> set_scan_pattern(std::uint32_t handle, std::uint8_t pattern) override {
         last_handle = handle;
         scan_pattern = pattern;
         ++control_calls;
-        return Result<void>();
+        if (injected_failure()) {
+            return make_error(ErrorCode::kTimeout, "注入控制超时");
+        }
+        return async_failure("SetLivoxLidarScanPattern");
     }
 
     Result<void> set_dual_emit(std::uint32_t handle, bool enable) override {
         last_handle = handle;
         dual_emit = enable;
         ++control_calls;
-        return Result<void>();
+        if (injected_failure()) {
+            return make_error(ErrorCode::kTimeout, "注入控制超时");
+        }
+        return async_failure("SetLivoxLidarDualEmit");
     }
 
     Result<void> request_reset(std::uint32_t handle) override {
@@ -103,7 +119,8 @@ class MockLivoxApi final : public detail::LivoxApi {
         lidar_net_mask = net_mask;
         lidar_gateway = gateway;
         ++control_calls;
-        return injected_failure();
+        return injected_failure() ? make_error(ErrorCode::kTimeout, "注入控制超时")
+                                  : Result<void>();
     }
 
     Result<void> set_install_attitude(std::uint32_t handle, float roll_deg, float pitch_deg,
@@ -117,14 +134,16 @@ class MockLivoxApi final : public detail::LivoxApi {
                     static_cast<float>(y_mm),
                     static_cast<float>(z_mm)};
         ++control_calls;
-        return injected_failure();
+        return injected_failure() ? make_error(ErrorCode::kTimeout, "注入控制超时")
+                                  : Result<void>();
     }
 
     Result<void> set_pps_sync_mode(std::uint32_t handle, std::uint8_t mode) override {
         last_handle = handle;
         pps_mode = mode;
         ++control_calls;
-        return injected_failure();
+        return injected_failure() ? make_error(ErrorCode::kTimeout, "注入控制超时")
+                                  : Result<void>();
     }
 
     Result<void> set_host_port_cfg(std::uint32_t handle, const std::string& host_ip,
@@ -134,14 +153,16 @@ class MockLivoxApi final : public detail::LivoxApi {
         host_port_cfg = host_port;
         lidar_port_cfg = lidar_port;
         ++control_calls;
-        return injected_failure();
+        return injected_failure() ? make_error(ErrorCode::kTimeout, "注入控制超时")
+                                  : Result<void>();
     }
 
     Result<void> set_rmc_sync_time(std::uint32_t handle, const std::string& rmc) override {
         last_handle = handle;
         rmc_sync = rmc;
         ++control_calls;
-        return injected_failure();
+        return injected_failure() ? make_error(ErrorCode::kTimeout, "注入控制超时")
+                                  : Result<void>();
     }
 
     Result<detail::LidarInternalInfo> query_internal_info(std::uint32_t handle) override {
@@ -225,8 +246,10 @@ class MockLivoxApi final : public detail::LivoxApi {
     std::array<float, 6> attitude{}; // roll, pitch, yaw, x, y, z
     std::string reported_ip;         // 读回时假装雷达回报的 IP
     int query_calls = 0;
-    int query_failures = 0;   // 读回失败注入次数
-    int control_failures = 0; // 控制下发失败注入次数
+    int query_failures = 0;           // 读回失败注入次数
+    int control_failures = 0;         // 控制下发失败注入次数（同步阶段）
+    int async_control_failures = 0;   // 雷达异步拒绝注入次数（同步码仍成功）
+    std::string last_async_failure;   // 最后一次被异步拒绝的命令名
 
     std::atomic<detail::PacketCallback> point_callback{nullptr};
     std::atomic<void*> point_user{nullptr};
@@ -236,12 +259,24 @@ class MockLivoxApi final : public detail::LivoxApi {
     std::atomic<void*> info_user{nullptr};
 
   private:
-    Result<void> injected_failure() {
-        if (control_failures > 0) {
-            --control_failures;
-            return make_error(ErrorCode::kTimeout, "注入控制超时");
+    /// @brief 同步阶段被接受的命令：按 `async_control_failures` 注入雷达侧拒绝。
+    Result<void> async_failure(const char* operation) {
+        if (async_control_failures > 0) {
+            --async_control_failures;
+            last_async_failure = operation;
+            return make_error(ErrorCode::kSdkError,
+                              std::string("Livox ") + operation + " 被雷达拒绝", 3);
         }
         return Result<void>();
+    }
+
+    /// @brief 同步阶段失败；返回 true 表示本次请求未被发出。
+    bool injected_failure() {
+        if (control_failures > 0) {
+            --control_failures;
+            return true;
+        }
+        return false;
     }
 
     bool begin_callback() {

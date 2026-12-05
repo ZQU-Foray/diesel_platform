@@ -1,7 +1,10 @@
 #include "mvs_nodes.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <limits>
 #include <string>
+#include <string_view>
 
 #include "diesel/platform/hal/config.hpp"
 #include "diesel/platform/result/error.hpp"
@@ -26,6 +29,27 @@ Result<void> set_optional_float(MvsApi& api, void* handle, std::string_view node
         return Result<void>();
     }
     return api.set_float(handle, node_name, *value);
+}
+
+/**
+ * @brief 写 `LineDebouncerTime`；该节点在 MVS/GenICam 是 **Integer**，单位 µs。
+ *
+ * HAL 侧 `TriggerConfig::debounce_us` / `CameraTuning::trigger_debounce_us` 已经是微秒，
+ * 与节点单位一致，因此只做取整、不做比例换算。整数节点没有小数位，
+ * 用 `llround`（就近取整，远离零）而不是截断，避免 0.6 µs 被静默写成 0。
+ */
+Result<void> set_debounce_us(MvsApi& api, void* handle, double value_us) {
+    if (!std::isfinite(value_us) || value_us < 0.0) {
+        return Result<void>(
+            make_error(ErrorCode::kInvalidArgument,
+                       "camera.trigger.debounce_us 必须是非负有限值（µs），当前不可转换为整数"));
+    }
+    // LineDebouncerTime 的取值上限远小于 int64；这里只防御把无穷/超大值转成 UB。
+    if (value_us > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+        return Result<void>(make_error(ErrorCode::kInvalidArgument,
+                                       "camera.trigger.debounce_us 超出整数范围（µs）"));
+    }
+    return api.set_int(handle, node::kLineDebouncerTime, std::llround(value_us));
 }
 
 std::string_view to_mvs_auto_mode(hal::AutoMode mode) noexcept {
@@ -199,33 +223,61 @@ Result<void> apply_trigger(MvsApi& api, void* handle, const hal::CameraConfig& c
         !status.ok()) {
         return status;
     }
-    return set_optional_float(api, handle, node::kLineDebouncerTime, config.trigger.debounce_us);
+    if (!config.trigger.debounce_us.has_value()) {
+        return Result<void>();
+    }
+    if (auto status = set_debounce_us(api, handle, *config.trigger.debounce_us); !status.ok()) {
+        return status;
+    }
+    return Result<void>();
+}
+
+/**
+ * @brief `attempt` 把一次可选节点写入的结果计入诊断。
+ *
+ * 可选节点失败不阻断 open（USB3 相机确实没有 `GeV*` 节点），但**不能静默**：
+ * `sdk_errors` 只给出计数，没有节点名就无法定位是哪一个节点、被哪种错误拒绝。
+ * 因此这里额外把「节点名 + vendor code」写到 stderr，供现场/回归日志取证。
+ * 注意：不得改为返回值——`config_mapping_test.cpp` 的
+ * `OptionalNodeFailuresAreCountedNotFatal` 固化了「只计数不失败」的契约。
+ */
+void report_optional_failure(std::string_view node_name, const Error& error) {
+    std::fprintf(stderr,
+                 "[hikvision] 可选节点 %.*s 写入失败: code=%d vendor=%d message=%s\n",
+                 static_cast<int>(node_name.size()), node_name.data(),
+                 static_cast<int>(error.code), error.vendor_code, error.message.c_str());
 }
 
 /// @brief GigE 调优与 PTP：现场网卡差异大，写失败只计数，不阻断 open。
 void apply_optional_nodes(MvsApi& api, void* handle, const hal::CameraConfig& config,
                           std::uint32_t& optional_errors) {
-    const auto attempt = [&optional_errors](Result<void> status) {
+    const auto attempt = [&optional_errors](std::string_view node_name, Result<void> status) {
         if (!status.ok()) {
             ++optional_errors;
+            report_optional_failure(node_name, status.error());
         }
     };
 
     // packet_size = 0 表示不改；否则用配置值，配置值由上层用 MV_CC_GetOptimalPacketSize 得来。
     if (config.packet_size != 0) {
-        attempt(api.set_int(handle, node::kPacketSize, config.packet_size));
+        attempt(node::kPacketSize, api.set_int(handle, node::kPacketSize, config.packet_size));
     }
     if (config.inter_packet_delay_us.has_value()) {
-        attempt(api.set_int(handle, node::kPacketDelay,
+        attempt(node::kPacketDelay,
+                api.set_int(handle, node::kPacketDelay,
                             static_cast<std::int64_t>(*config.inter_packet_delay_us)));
     }
     if (config.heartbeat_timeout_ms.has_value()) {
-        attempt(api.set_int(handle, node::kHeartbeatTimeout,
+        attempt(node::kHeartbeatTimeout,
+                api.set_int(handle, node::kHeartbeatTimeout,
                             static_cast<std::int64_t>(*config.heartbeat_timeout_ms)));
     }
     if (config.enable_ptp) {
-        // USB3 相机没有 GevIEEE1588 节点，这里失败是预期行为。
-        attempt(api.set_bool(handle, node::kPtpEnable, true));
+        // GevIEEE1588 是 GenICam 枚举（Off/On），不是 Boolean；写错类型会被 MVS 以
+        // 节点类型不符拒绝，随后 GevIEEE1588Status 永远不会是 Slave，kPtp 时间戳失效。
+        // 见 decision.md「HIK PTP / 去抖节点类型口径」。`enable_ptp=false` 时不写：
+        // 该字段默认 false，硬写 "Off" 只会给每台相机多一次无收益的写。
+        attempt(node::kPtpEnable, api.set_enum_by_string(handle, node::kPtpEnable, "On"));
     }
 }
 
@@ -336,8 +388,8 @@ Result<void> apply_tuning(MvsApi& api, void* handle, const hal::CameraTuning& tu
 
     if (tuning.trigger_debounce_us.has_value()) {
         const auto& debounce = *tuning.trigger_debounce_us;
-        if (auto status = api.set_float(handle, node::kLineDebouncerTime, debounce.value_or(0.0));
-            !status.ok()) {
+        // 内层空 = 明确写 0（不是跳过）：运行期把去抖清回设备默认的零时延。
+        if (auto status = set_debounce_us(api, handle, debounce.value_or(0.0)); !status.ok()) {
             return status;
         }
     }

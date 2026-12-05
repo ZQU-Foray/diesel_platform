@@ -260,7 +260,9 @@ hal::SensorStats CameraImpl::stats() const noexcept {
     result.bytes_received = bytes_received_.load(std::memory_order_relaxed);
     result.timeouts = timeouts_.load(std::memory_order_relaxed);
     result.sdk_errors = sdk_errors_.load(std::memory_order_relaxed);
-    result.reconnects = reconnects_.load(std::memory_order_relaxed);
+    // `reconnects` = 「相机被重新打开的累计次数」：首次 open 不计，之后每次成功 open
+    // （无论经由 recover() 还是显式 close()+open()）计 1。
+    result.reconnects = open_count_ <= 1 ? 0 : open_count_ - 1;
     result.last_sequence = last_sequence_.load(std::memory_order_relaxed);
     result.last_error_vendor_code = last_vendor_code_.load(std::memory_order_relaxed);
     result.last_frame_stamp =
@@ -368,8 +370,11 @@ Result<void> CameraImpl::open_locked() {
     last_sequence_.store(0, std::memory_order_relaxed);
     last_frame_stamp_ns_.store(0, std::memory_order_relaxed);
     last_receive_stamp_ns_.store(0, std::memory_order_relaxed);
-    sequence_ = 0;
     last_device_frame_number_ = 0;
+
+    // `sequence_` 故意不在这里清零（见 camera_impl.hpp）：发布序号跨重连单调。
+    // 「第几次打开」由 open_count_ 记录并导出为 stats().reconnects。
+    ++open_count_;
 
     state_.store(hal::DeviceState::kOpen, std::memory_order_release);
     return Result<void>();
@@ -566,7 +571,6 @@ Result<void> CameraImpl::recover_locked() {
         }
         auto started = start_locked();
         if (started.ok()) {
-            reconnects_.fetch_add(1, std::memory_order_relaxed);
             return Result<void>();
         }
         last_error = started;

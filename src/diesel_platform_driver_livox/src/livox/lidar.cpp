@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <new>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -58,8 +60,18 @@ LidarImpl::~LidarImpl() {
 }
 
 Result<void> LidarImpl::open() {
-    std::lock_guard<std::mutex> lock(control_mutex_);
-    return open_locked();
+    // decision.md「公共 API 不抛异常」：open 内部要构造 SpscQueue / FramePool，
+    // 二者在参数越界时会抛标准异常。越界参数已在下文逐项校验并返回
+    // kInvalidArgument；这里再兜一层，保证任何漏网的异常都不会穿透公有 API。
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        return open_locked();
+    } catch (const std::exception& error) {
+        return make_error(ErrorCode::kInternal,
+                          std::string("Livox 打开失败（内部异常）: ") + error.what());
+    } catch (...) {
+        return make_error(ErrorCode::kInternal, "Livox 打开失败（未知内部异常）");
+    }
 }
 
 Result<void> LidarImpl::start() {
@@ -250,13 +262,28 @@ Result<void> LidarImpl::open_locked() {
 
         std::shared_ptr<CallbackSink> sink = std::make_shared<CallbackSink>();
         sink->queue = queue_;
-        sink->serial = config_.selector.serial;
-        sink->ip_address = config_.selector.ip_address;
+        // 只有配置了才发布副本；未配置的留空（nullptr），由 InfoChange 回调补齐。
+        if (!config_.selector.serial.empty()) {
+            std::atomic_store_explicit(
+                &sink->serial, std::make_shared<const std::string>(config_.selector.serial),
+                std::memory_order_release);
+        }
+        if (!config_.selector.ip_address.empty()) {
+            std::atomic_store_explicit(
+                &sink->ip_address,
+                std::make_shared<const std::string>(config_.selector.ip_address),
+                std::memory_order_release);
+        }
         sink->max_packet_bytes = static_cast<std::uint16_t>(config_.max_packet_bytes);
         sink->handle.store(expected_handle, std::memory_order_release);
         std::atomic_store_explicit(&sink_, std::move(sink), std::memory_order_release);
     } catch (const std::bad_alloc&) {
         return fail(make_error(ErrorCode::kInternal, "Livox 驱动内存分配失败"));
+    } catch (const std::exception& error) {
+        // SpscQueue / FramePool 的构造期参数校验（std::invalid_argument /
+        // std::length_error）虽已在上面逐项拦截，这里仍按「不穿透 noexcept 边界」兜底。
+        return fail(make_error(ErrorCode::kInternal,
+                               std::string("Livox 驱动资源构造失败: ") + error.what()));
     }
 
     const Result<void> attached = runtime_->attach(sink_);
@@ -397,20 +424,44 @@ Result<void> LidarImpl::recover_locked() {
 Result<void> LidarImpl::configure_locked() {
     const std::uint32_t handle = handle_.load(std::memory_order_relaxed);
     Result<void> last_error = make_error(ErrorCode::kSdkError, "Livox 设备配置未执行");
+    // 首轮之前没有失败可报，用 last_error 是否为空来区分「首轮」与「上一轮失败」。
+    bool first_round = true;
+    bool mode_ok = false;
+    bool type_ok = false;
+    bool pattern_ok = false;
 
+    // 每轮只重发**失败的那条**命令：成功后不再重复下发。
+    // 修 B7-5 之后每条命令都要等雷达异步应答（最长 kControlTimeout），
+    // 若仍像旧实现那样无条件重发三条，最坏要等 3 × 5 × 800 ms；
+    // 逐条重试后最坏只为真正失败的命令付出等待。
     for (int attempt = 0; attempt < kConfigAttempts; ++attempt) {
-        const Result<void> mode = api_->set_work_mode(handle, kWorkModeNormal);
-        const Result<void> type = api_->set_point_data_type(handle, data_type_value());
-        const Result<void> pattern = api_->set_scan_pattern(handle, scan_pattern_value());
-
-        if (mode.ok() && type.ok() && pattern.ok()) {
+        if (!first_round) {
+            last_vendor_code_.store(last_error.error().vendor_code, std::memory_order_relaxed);
+            sleep_milliseconds(kConfigRetryMs);
+        }
+        first_round = false;
+        if (!mode_ok) {
+            last_error = api_->set_work_mode(handle, kWorkModeNormal);
+            mode_ok = last_error.ok();
+        }
+        if (!type_ok) {
+            const Result<void> type = api_->set_point_data_type(handle, data_type_value());
+            if (!type.ok()) {
+                last_error = type;
+            }
+            type_ok = type.ok();
+        }
+        if (!pattern_ok) {
+            const Result<void> pattern = api_->set_scan_pattern(handle, scan_pattern_value());
+            if (!pattern.ok()) {
+                last_error = pattern;
+            }
+            pattern_ok = pattern.ok();
+        }
+        if (mode_ok && type_ok && pattern_ok) {
             last_error = Result<void>();
             break;
         }
-
-        last_error = !mode.ok() ? mode : (!type.ok() ? type : pattern);
-        last_vendor_code_.store(last_error.error().vendor_code, std::memory_order_relaxed);
-        sleep_milliseconds(kConfigRetryMs);
     }
 
     if (!last_error.ok()) {
@@ -447,11 +498,15 @@ void LidarImpl::update_sensor_info_locked() {
     std::lock_guard<std::mutex> lock(info_mutex_);
     info_.vendor = "Livox";
     info_.model = model_name(dev_type);
-    info_.serial = sink_->serial;
+    const std::shared_ptr<const std::string> serial =
+        std::atomic_load_explicit(&sink_->serial, std::memory_order_acquire);
+    info_.serial = serial != nullptr ? *serial : std::string();
     info_.user_defined_name = config_.selector.user_defined_name;
     info_.firmware_version.clear();
     info_.transport = hal::Transport::kGigE;
-    info_.ip_address = sink_->ip_address.empty() ? config_.selector.ip_address : sink_->ip_address;
+    const std::shared_ptr<const std::string> ip =
+        std::atomic_load_explicit(&sink_->ip_address, std::memory_order_acquire);
+    info_.ip_address = (ip == nullptr || ip->empty()) ? config_.selector.ip_address : *ip;
     info_.frame_id = config_.frame_id;
 }
 
