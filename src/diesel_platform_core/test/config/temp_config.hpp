@@ -1,21 +1,29 @@
 #pragma once
 
-#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <string>
+
+#include "support/unique_temp_path.hpp"
+
+namespace diesel::platform {
+namespace test {
+class UniqueTemp;
+} // namespace test
+} // namespace diesel::platform
 
 namespace diesel::platform::config::test {
 
 /**
  * @brief 在系统临时目录创建配置测试目录，析构时递归删除。
+ *
+ * 目录名由 test::UniqueTemp 生成，跨进程唯一（见
+ * support/unique_temp_path.hpp）；
+ * 并行 ctest 下各用例不会互相删除对方的目录。
  */
 class TempConfigDir {
   public:
-    TempConfigDir() {
-        static std::atomic<unsigned> counter{0};
-        path_ = std::filesystem::temp_directory_path() /
-                ("diesel_config_test_" + std::to_string(counter.fetch_add(1)));
+    TempConfigDir() : path_(test::UniqueTemp::path("diesel_config_test_")) {
         std::filesystem::create_directories(path_);
     }
 
