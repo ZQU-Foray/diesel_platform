@@ -77,9 +77,8 @@ TEST(BootstrapTest, InvokesHelperWithAllArguments) {
     ASSERT_TRUE(result.ok());
     ASSERT_EQ(runner.calls.size(), 1U);
     const std::vector<std::string> expected = {
-        "diesel-net-helper", "--iface",   "enp0s13f0u1",    "--bridge", "br-camera",
-        "--host-ip",        "169.254.209.1", "--prefix",  "16",       "--mtu",
-        "9014"};
+        "diesel-net-helper", "--iface",  "enp0s13f0u1", "--bridge", "br-camera", "--host-ip",
+        "169.254.209.1",     "--prefix", "16",          "--mtu",    "9014"};
     EXPECT_EQ(runner.calls[0], expected);
     EXPECT_FALSE(result.value().skipped);
 }

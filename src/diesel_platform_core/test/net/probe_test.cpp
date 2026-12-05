@@ -15,8 +15,8 @@ namespace fs = std::filesystem;
 class FakeSysfs {
   public:
     FakeSysfs() {
-        root_ = fs::temp_directory_path() / ("diesel-net-" + std::to_string(::getpid()) + "-" +
-                                             std::to_string(counter_++));
+        root_ = fs::temp_directory_path() /
+                ("diesel-net-" + std::to_string(::getpid()) + "-" + std::to_string(counter_++));
         fs::create_directories(root_);
     }
     ~FakeSysfs() {

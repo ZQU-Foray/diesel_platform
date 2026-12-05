@@ -154,11 +154,11 @@ TEST(NmBackendTest, ClearSlaveKeepsForeignProfile) {
 
 TEST(NmBackendTest, SetMtuUsesNmcli) {
     auto runner = running_manager();
-    runner.responses[kList] = ProcessOutput{
-        0,
-        "br-camera:uuid-1:bridge:br-camera\n"
-        "diesel-enp0s13f0u1-slave:uuid-2:bridge-slave:enp0s13f0u1\n",
-        {}};
+    runner.responses[kList] =
+        ProcessOutput{0,
+                      "br-camera:uuid-1:bridge:br-camera\n"
+                      "diesel-enp0s13f0u1-slave:uuid-2:bridge-slave:enp0s13f0u1\n",
+                      {}};
     auto backend = make_network_manager_backend(runner);
     ASSERT_TRUE(backend.ok());
 

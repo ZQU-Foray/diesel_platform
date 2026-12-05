@@ -33,7 +33,8 @@ class FakeBackend final : public NetBackend {
         return record("add_ipv4 " + name + " " + ip.to_string() + "/" +
                       std::to_string(static_cast<int>(prefix)));
     }
-    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
+    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                             std::uint8_t prefix) override {
         return record("remove_ipv4 " + name + " " + ip.to_string() + "/" +
                       std::to_string(static_cast<int>(prefix)));
     }
@@ -206,8 +207,7 @@ TEST(SetupTest, SkipsMtuWhenAlreadyMatched) {
 
 TEST(SetupTest, RejectsCrossBridgeReassign) {
     Topology topology;
-    topology.interfaces.push_back(
-        make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
+    topology.interfaces.push_back(make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
     NetIntent intent{"eth0", "br-camera", std::nullopt, 24, std::nullopt, false};
     const auto planned = plan_link(intent, topology);
     ASSERT_FALSE(planned.ok());
@@ -219,8 +219,7 @@ TEST(SetupTest, RejectsCrossBridgeReassign) {
 
 TEST(SetupTest, AllowsCrossBridgeReassignWhenRequested) {
     Topology topology;
-    topology.interfaces.push_back(
-        make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
+    topology.interfaces.push_back(make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
     NetIntent intent{"eth0", "br-camera", std::nullopt, 24, std::nullopt, false};
     intent.allow_reassign_master = true;
     const auto planned = plan_link(intent, topology);
@@ -293,21 +292,21 @@ TEST(SetupTest, LinkReadyChecksMtu) {
     topology.interfaces = {bridge, port};
 
     const auto ip = *diesel::platform::net::Ipv4::parse("169.254.209.1");
-    EXPECT_FALSE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                  9014));
+    EXPECT_FALSE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
 
     topology.interfaces[0].mtu = 9014;
-    EXPECT_FALSE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                  9014));
+    EXPECT_FALSE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
     topology.interfaces[1].mtu = 9014;
-    EXPECT_TRUE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                 9014));
+    EXPECT_TRUE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
 
     // 0 表示探测未读到，按未知处理而不是判定失败。
     topology.interfaces[0].mtu = 0;
     topology.interfaces[1].mtu = 0;
-    EXPECT_TRUE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                 9014));
+    EXPECT_TRUE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
 }
 
 TEST(SetupTest, LinkReadyWithoutHostIpOnlyChecksCarrier) {
@@ -324,11 +323,9 @@ TEST(SetupTest, LinkReadyWithoutHostIpOnlyChecksCarrier) {
     port.master = "br-camera";
     topology.interfaces = {bridge, port};
 
-    EXPECT_TRUE(
-        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
+    EXPECT_TRUE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
     topology.interfaces[0].carrier = false;
-    EXPECT_FALSE(
-        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
+    EXPECT_FALSE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
 }
 
 TEST(SetupTest, ReplacesStaleAddressInSameSubnet) {
