@@ -175,70 +175,188 @@ std::string ConfigExporter::schema_markdown(const param::ParamSchema& schema) {
     return output;
 }
 
-std::string ConfigExporter::schema_json(const param::ParamSchema& schema) {
-    std::vector<std::string> properties;
-    properties.reserve(schema.specs().size());
+namespace {
 
-    for (const auto& spec : schema.specs()) {
-        std::string property;
-        property += "    \"";
-        property += escape_json(spec.name);
-        property += "\": {\n";
-        property += "      \"type\": \"";
-        property += json_type(spec.type);
-        property += "\"";
-        property += ",\n      \"default\": ";
-        property += json_value(spec.default_value);
+/// @brief JSON Pointer（RFC 6901）转义：`~` -> `~0`、`/` -> `~1`。
+std::string escape_pointer(std::string_view text) {
+    std::string escaped;
+    for (const char value : text) {
+        if (value == '~') {
+            escaped += "~0";
+        } else if (value == '/') {
+            escaped += "~1";
+        } else {
+            escaped.push_back(value);
+        }
+    }
+    return escaped;
+}
 
-        if (spec.minimum.has_value()) {
-            property += ",\n      \"minimum\": ";
-            property += json_value(*spec.minimum);
+/// @brief 嵌套结构的节点：映射（可带叶子规格）或 `include` 子树。
+struct SchemaNode {
+    /// @brief 子节点，按名字排序，路径相对根。
+    std::vector<std::pair<std::string, SchemaNode>> children;
+    /// @brief 恰好落在本节点上的参数（点分名等于该路径）。
+    const param::ParamSpec* leaf = nullptr;
+};
+
+SchemaNode& child(SchemaNode& node, const std::string& name) {
+    for (auto& entry : node.children) {
+        if (entry.first == name) {
+            return entry.second;
         }
-        if (spec.maximum.has_value()) {
-            property += ",\n      \"maximum\": ";
-            property += json_value(*spec.maximum);
+    }
+    node.children.emplace_back(name, SchemaNode{});
+    return node.children.back().second;
+}
+
+void insert_leaf(SchemaNode& root, const param::ParamSpec& spec) {
+    SchemaNode* node = &root;
+    std::size_t begin = 0;
+    while (true) {
+        const std::size_t dot = spec.name.find('.', begin);
+        const std::string segment =
+            spec.name.substr(begin, dot == std::string::npos ? std::string::npos : dot - begin);
+        node = &child(*node, segment);
+        if (dot == std::string::npos) {
+            node->leaf = &spec;
+            return;
         }
-        if (!spec.allowed_values.empty()) {
-            property += ",\n      \"enum\": [";
-            for (std::size_t index = 0; index < spec.allowed_values.size(); ++index) {
-                if (index != 0) {
-                    property += ", ";
-                }
-                property += json_value(spec.allowed_values[index]);
+        begin = dot + 1;
+    }
+}
+
+/// @brief 叶子属性内容（不含花括号）；内容内部统一缩进 6 空格，闭合花括号在 4 空格。
+std::string leaf_body(const param::ParamSpec& spec) {
+    std::string body;
+    body += "\"type\": \"";
+    body += json_type(spec.type);
+    body += "\"";
+    body += ",\n      \"default\": ";
+    body += json_value(spec.default_value);
+
+    if (spec.minimum.has_value()) {
+        body += ",\n      \"minimum\": ";
+        body += json_value(*spec.minimum);
+    }
+    if (spec.maximum.has_value()) {
+        body += ",\n      \"maximum\": ";
+        body += json_value(*spec.maximum);
+    }
+    if (!spec.allowed_values.empty()) {
+        body += ",\n      \"enum\": [";
+        for (std::size_t index = 0; index < spec.allowed_values.size(); ++index) {
+            if (index != 0) {
+                body += ", ";
             }
-            property += "]";
+            body += json_value(spec.allowed_values[index]);
         }
+        body += "]";
+    }
 
-        const std::string description = describe(spec);
-        if (!description.empty()) {
-            property += ",\n      \"description\": \"";
-            property += escape_json(description);
-            property += "\"";
+    std::string description = describe(spec);
+    if (!description.empty()) {
+        body += ",\n      \"description\": \"";
+        body += escape_json(description);
+        body += "\"";
+    }
+    return body;
+}
+
+std::string render_node(const SchemaNode& node, const std::string& pointer, bool root) {
+    if (root) {
+        // 根节点：允许 `include:`，其余未知键（包括写成 `"a.b"` 的点分键）
+        // 由 `unevaluatedProperties` 判为不允许的额外属性；运行期解析器才是权威。
+        std::string output;
+        output += "{\n";
+        output += "  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n";
+        output += "  \"$id\": \"https://github.com/ZQU-Foray/diesel_platform/config.schema.json\",\n";
+        output += "  \"title\": \"diesel_platform configuration\",\n";
+        output += "  \"description\": \"仅用于 IDE 提示与结构校验；运行期校验以 "
+                  "ConfigResolver（含类型宽化、include、环境变量层）为准。\",\n";
+        output += "  \"type\": \"object\",\n";
+        output += "  \"required\": [\"include\"],\n";
+        output += "  \"unevaluatedProperties\": false,\n";
+        output += "  \"properties\": {\n";
+        output += "    \"include\": {\n";
+        output += "      \"description\": \"被包含的 YAML 路径，相对当前文件；"
+                  "被包含文件按同一 schema 校验\",\n";
+        output += "      \"oneOf\": [\n";
+        output += "        {\"$ref\": \"./config.schema.json\"},\n";
+        output += "        {\"type\": \"string\"},\n";
+        output += "        {\"type\": \"array\", \"items\": {\"type\": \"string\"}}\n";
+        output += "      ]\n";
+        output += "    }";
+        for (const auto& entry : node.children) {
+            output += ",\n    \"";
+            output += escape_json(entry.first);
+            output += "\": ";
+            output += render_node(entry.second, escape_pointer(entry.first), false);
         }
+        output += "\n  }\n";
+        output += "}\n";
+        return output;
+    }
 
-        property += "\n    }";
-        properties.push_back(std::move(property));
+    // 路径上有参数：`properties` 与参数约束互不排斥，两者并列。
+    if (node.leaf != nullptr) {
+        std::string output;
+        output += "{\n";
+        output += "      \"allOf\": [{\n        ";
+        output += leaf_body(*node.leaf);
+        output += "\n      }],\n";
+        output += "      \"properties\": {\n";
+        for (std::size_t index = 0; index < node.children.size(); ++index) {
+            if (index != 0) {
+                output += ",\n";
+            }
+            output += "        \"";
+            output += escape_json(node.children[index].first);
+            output += "\": ";
+            output += render_node(node.children[index].second,
+                                  pointer + "/" + escape_pointer(node.children[index].first),
+                                  false);
+        }
+        output += "\n      },\n";
+        output += "      \"unevaluatedProperties\": false\n";
+        output += "    }";
+        return output;
     }
 
     std::string output;
     output += "{\n";
-    output += "  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n";
-    output += "  \"title\": \"diesel_platform configuration\",\n";
-    output += "  \"type\": \"object\",\n";
-    output += "  \"additionalProperties\": false,\n";
-    output += "  \"properties\": {\n";
-
-    for (std::size_t index = 0; index < properties.size(); ++index) {
-        output += properties[index];
-        if (index + 1 != properties.size()) {
-            output += ",";
-        }
-        output.push_back('\n');
+    output += "      \"type\": \"object\",\n";
+    if (node.children.empty()) {
+        // 只有更深层的参数落在其后：此处是纯中间节点，不得出现未声明的键。
+        output += "      \"propertyNames\": false\n";
+        output += "    }";
+        return output;
     }
-
-    output += "  }\n";
-    output += "}\n";
+    output += "      \"properties\": {\n";
+    for (std::size_t index = 0; index < node.children.size(); ++index) {
+        if (index != 0) {
+            output += ",\n";
+        }
+        output += "        \"";
+        output += escape_json(node.children[index].first);
+        output += "\": ";
+        output += render_node(node.children[index].second,
+                              pointer + "/" + escape_pointer(node.children[index].first), false);
+    }
+    output += "\n      },\n";
+    output += "      \"unevaluatedProperties\": false\n";
+    output += "    }";
     return output;
+}
+
+} // namespace
+
+std::string ConfigExporter::schema_json(const param::ParamSchema& schema) {
+    SchemaNode root;
+    for (const auto& spec : schema.specs()) {
+        insert_leaf(root, spec);
+    }
+    return render_node(root, "", true);
 }
 
 } // namespace diesel::platform::config
