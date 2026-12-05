@@ -682,6 +682,30 @@ bool wait_for_pending_frames(test::MockMvsApi& api, std::size_t wanted,
 }
 
 /**
+ * @brief `stats().reconnects` = 相机被重新打开的累计次数（首次 open 不计）。
+ *
+ * 语义定为「重开次数」而不是「recover() 调用次数」：现场既会走 recover()，
+ * 也会在配置变更后显式 close()+open()，两者对下游意味着同一件事——设备被重连过，
+ * 之前基于 `last_sequence`/`last_frame_stamp` 算出的时延基线要作废。
+ */
+TEST(HikvisionCamera, ReconnectsCountsEveryReopen) {
+    Harness harness;
+    harness.open_ok();
+    EXPECT_EQ(harness.camera->stats().reconnects, 0U) << "首次 open 不算重连";
+
+    ASSERT_TRUE(harness.camera->close().ok());
+    ASSERT_TRUE(harness.camera->open().ok());
+    EXPECT_EQ(harness.camera->stats().reconnects, 1U) << "显式 close()+open() 计一次重开";
+
+    ASSERT_TRUE(harness.camera->start().ok());
+    harness.api->fire_exception(detail::mvs_error::kUdpRecvData);
+    ASSERT_TRUE(wait_for_state(*harness.camera, hal::DeviceState::kError));
+    const auto recovered = harness.camera->recover();
+    ASSERT_TRUE(recovered.ok()) << recovered.error().message;
+    EXPECT_EQ(harness.camera->stats().reconnects, 2U) << "recover() 内部重开也计一次";
+}
+
+/**
  * @brief 序号跨 open()/recover() 单调递增，不因重连归零。
  *
  * 下游按 `ImageFrame::sequence` 去重、算端到端时延；若重连把序号重置为 1，

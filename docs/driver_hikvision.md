@@ -440,7 +440,13 @@ MVS 侧可用信息：
 ## 9. 恢复
 
 - 异常回调（`MV_CC_RegisterExceptionCallBack`）只做两件事：`state = kError`
-  与 `reconnects_/sdk_errors_` 计数；**回调线程不调任何控制接口**（MVS 未承诺可重入）。
+  与 `sdk_errors_` 计数；**回调线程不调任何控制接口**（MVS 未承诺可重入）。
+- `stats().reconnects` 的定义是「相机被重新打开的累计次数」，**不是** `recover()`
+  调用次数：首次 `open()` 不计，此后每次成功 `open()`（无论来自 `recover()` 还是
+  `close()` + `open()`）计 1。同时 `ImageFrame::sequence` 跨重连**单调递增、不归零**
+  （`sequence_` 只在构造时从 0 开始），下游按序号去重/算时延不会因重连回退；
+  需要「本会话第几帧」看 `device_frame_number`，需要「帧间隔基线是否作废」看
+  `reconnects`。
 - 取流线程连续 `kMaxConsecutiveErrors` 次非超时错误 → `kError` 并退出（不自动重连）。
 - `recover()` 走 §4.3 的重开路径；**不做 `libusb_reset_device`**：
   `sp_vision_25` 的守护线程按 VID/PID 直接 reset，会命中同型号的另一台相机。

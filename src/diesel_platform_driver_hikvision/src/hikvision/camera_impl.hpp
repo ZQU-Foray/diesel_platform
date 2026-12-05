@@ -139,7 +139,6 @@ class CameraImpl final : public hal::Camera {
 
     std::atomic<std::uint64_t> sdk_errors_{0};
 
-    std::atomic<std::uint64_t> reconnects_{0};
 
     std::atomic<std::uint64_t> last_sequence_{0};
 
@@ -150,7 +149,16 @@ class CameraImpl final : public hal::Camera {
     std::atomic<std::int64_t> last_receive_stamp_ns_{0};
 
     /// @brief 发布序号与设备帧号；只在取流线程内递增。
+    ///
+    /// `sequence_` 跨 open()/close()/recover() 单调递增，重连不归零：下游按它去重、
+    /// 算端到端时延，序号回退会让新帧被当成旧帧或算出负时延。
+    /// 需要「本会话第几帧」请用 `device_frame_number`，需要「第几次 open」请用
+    /// `stats().reconnects`。`reconnects` 的定义是「相机被重新打开的累计次数」，
+    /// 与是否经由 `recover()` 无关（先 close() 再 open() 也计入）。
     std::uint64_t sequence_ = 0;
+
+    /// @brief 成功 open 的累计次数（含首次）；`stats().reconnects` 由它派生。
+    std::uint64_t open_count_ = 0;
 
     std::uint32_t last_device_frame_number_ = 0;
 };
