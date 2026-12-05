@@ -169,7 +169,7 @@ struct LidarConfig {
 
     /// @brief 原始包环槽数。
     std::uint32_t packet_ring_slots = 4096;
-    /// @brief 单个原始包最大字节数。
+    /// @brief 单个原始包最大字节数；1500 = 标准以太网 MTU（IEEE 802.3）。
     std::uint32_t max_packet_bytes = 1500;
     /// @brief 单帧最大点数。
     std::uint32_t point_buffer_capacity = 200000;

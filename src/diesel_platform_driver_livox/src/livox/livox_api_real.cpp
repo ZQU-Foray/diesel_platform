@@ -58,6 +58,7 @@ void info_trampoline(const std::uint32_t handle, const LivoxLidarInfo* info,
     }
 
     // SDK 的 sn/lidar_ip 是定长数组，不保证以 NUL 结尾；复制到本地缓冲。
+    // SDK 定长字段为 16 字符，17 = 16 + 结尾 NUL。
     std::array<char, 17> serial{};
     std::array<char, 17> ip_address{};
     std::memcpy(serial.data(), info->sn, sizeof(info->sn));
