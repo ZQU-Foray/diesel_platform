@@ -270,7 +270,8 @@ std::string render_node(const SchemaNode& node, const std::string& pointer, bool
         std::string output;
         output += "{\n";
         output += "  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n";
-        output += "  \"$id\": \"https://github.com/ZQU-Foray/diesel_platform/config.schema.json\",\n";
+        output +=
+            "  \"$id\": \"https://github.com/ZQU-Foray/diesel_platform/config.schema.json\",\n";
         output += "  \"title\": \"diesel_platform configuration\",\n";
         output += "  \"description\": \"仅用于 IDE 提示与结构校验；运行期校验以 "
                   "ConfigResolver（含类型宽化、include、环境变量层）为准。\",\n";
@@ -313,9 +314,9 @@ std::string render_node(const SchemaNode& node, const std::string& pointer, bool
             output += "        \"";
             output += escape_json(node.children[index].first);
             output += "\": ";
-            output += render_node(node.children[index].second,
-                                  pointer + "/" + escape_pointer(node.children[index].first),
-                                  false);
+            output +=
+                render_node(node.children[index].second,
+                            pointer + "/" + escape_pointer(node.children[index].first), false);
         }
         output += "\n      },\n";
         output += "      \"unevaluatedProperties\": false\n";

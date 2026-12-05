@@ -284,9 +284,9 @@ TEST(ConfigBinderTest, CameraSchemaDefaultsToNoHotReloadAndGatesLiveKeys) {
     }
 
     // 真正能经 Camera::apply 下发的字段显式放行。
-    for (const char* name : {"camera.frame_rate_hz", "camera.exposure_us", "camera.gain_db",
-                             "camera.exposure_auto", "camera.timestamp_source",
-                             "camera.trigger_debounce_us", "camera.frame_id"}) {
+    for (const char* name :
+         {"camera.frame_rate_hz", "camera.exposure_us", "camera.gain_db", "camera.exposure_auto",
+          "camera.timestamp_source", "camera.trigger_debounce_us", "camera.frame_id"}) {
         const auto hot = tuning_key_spec(schema, name);
         ASSERT_TRUE(hot.has_value()) << name;
         EXPECT_TRUE(*hot) << name;
@@ -302,8 +302,7 @@ TEST(ConfigBinderTest, HotReloadOfNonTuningKeyIsRejectedByStore) {
     ASSERT_TRUE(store.apply(values, param::ParamUpdateOrigin::kInitialLoad).ok());
 
     param::ParamValueMap change{{"camera.serial", param::ParamValue("DA456")}};
-    const param::ParamResult result =
-        store.apply(change, param::ParamUpdateOrigin::kHotReload);
+    const param::ParamResult result = store.apply(change, param::ParamUpdateOrigin::kHotReload);
     ASSERT_FALSE(result.ok());
     EXPECT_EQ(result.errors().front().code, param::ParamErrorCode::kNotHotReloadable);
 }

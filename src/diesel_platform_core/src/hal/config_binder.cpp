@@ -326,67 +326,67 @@ param::ParamSchema make_camera_param_schema() {
     decimation_v.hot_reloadable = false;
     add(schema, std::move(decimation_v));
 
-    param::ParamSpec frame_rate_enable = make_spec(
-        "camera.frame_rate_enable", param::ParamType::kBool, param::ParamValue(true));
+    param::ParamSpec frame_rate_enable =
+        make_spec("camera.frame_rate_enable", param::ParamType::kBool, param::ParamValue(true));
     frame_rate_enable.description = "AcquisitionFrameRateEnable";
     frame_rate_enable.hot_reloadable = true;
     add(schema, std::move(frame_rate_enable));
 
-    param::ParamSpec exposure_auto = make_spec("camera.exposure_auto", param::ParamType::kString,
-                                               param::ParamValue("off"));
+    param::ParamSpec exposure_auto =
+        make_spec("camera.exposure_auto", param::ParamType::kString, param::ParamValue("off"));
     allow(exposure_auto, {"off", "once", "continuous"});
     exposure_auto.description = "曝光自动模式；非 off 时 camera.exposure_us 被忽略";
     exposure_auto.hot_reloadable = true;
     add(schema, std::move(exposure_auto));
 
-    param::ParamSpec exposure_lower = make_spec(
-        "camera.exposure_auto_lower_us", param::ParamType::kDouble, param::ParamValue(-1.0));
+    param::ParamSpec exposure_lower = make_spec("camera.exposure_auto_lower_us",
+                                                param::ParamType::kDouble, param::ParamValue(-1.0));
     exposure_lower.minimum = param::ParamValue(-1.0);
     exposure_lower.maximum = param::ParamValue(10000000.0);
     exposure_lower.description = "自动曝光下限（微秒）；-1 表示未设置";
     exposure_lower.hot_reloadable = true;
     add(schema, std::move(exposure_lower));
 
-    param::ParamSpec exposure_upper = make_spec(
-        "camera.exposure_auto_upper_us", param::ParamType::kDouble, param::ParamValue(-1.0));
+    param::ParamSpec exposure_upper = make_spec("camera.exposure_auto_upper_us",
+                                                param::ParamType::kDouble, param::ParamValue(-1.0));
     exposure_upper.minimum = param::ParamValue(-1.0);
     exposure_upper.maximum = param::ParamValue(10000000.0);
     exposure_upper.description = "自动曝光上限（微秒）；-1 表示未设置";
     exposure_upper.hot_reloadable = true;
     add(schema, std::move(exposure_upper));
 
-    param::ParamSpec gain_auto = make_spec("camera.gain_auto", param::ParamType::kString,
-                                           param::ParamValue("off"));
+    param::ParamSpec gain_auto =
+        make_spec("camera.gain_auto", param::ParamType::kString, param::ParamValue("off"));
     allow(gain_auto, {"off", "once", "continuous"});
     gain_auto.description = "增益自动模式；非 off 时 camera.gain_db 被忽略";
     gain_auto.hot_reloadable = true;
     add(schema, std::move(gain_auto));
 
-    param::ParamSpec gain_lower = make_spec("camera.gain_auto_lower_db", param::ParamType::kDouble,
-                                            param::ParamValue(-1.0));
+    param::ParamSpec gain_lower =
+        make_spec("camera.gain_auto_lower_db", param::ParamType::kDouble, param::ParamValue(-1.0));
     gain_lower.minimum = param::ParamValue(-1.0);
     gain_lower.maximum = param::ParamValue(48.0);
     gain_lower.description = "自动增益下限（dB）；-1 表示未设置";
     gain_lower.hot_reloadable = true;
     add(schema, std::move(gain_lower));
 
-    param::ParamSpec gain_upper = make_spec("camera.gain_auto_upper_db", param::ParamType::kDouble,
-                                            param::ParamValue(-1.0));
+    param::ParamSpec gain_upper =
+        make_spec("camera.gain_auto_upper_db", param::ParamType::kDouble, param::ParamValue(-1.0));
     gain_upper.minimum = param::ParamValue(-1.0);
     gain_upper.maximum = param::ParamValue(48.0);
     gain_upper.description = "自动增益上限（dB）；-1 表示未设置";
     gain_upper.hot_reloadable = true;
     add(schema, std::move(gain_upper));
 
-    param::ParamSpec trigger_source = make_spec("camera.trigger_source", param::ParamType::kString,
-                                                param::ParamValue(""));
+    param::ParamSpec trigger_source =
+        make_spec("camera.trigger_source", param::ParamType::kString, param::ParamValue(""));
     trigger_source.hot_reloadable = false;
     allow(trigger_source, {"", "software", "line0", "line1", "line2", "line3"});
     trigger_source.description = "显式触发源；空表示由 camera.trigger_mode 推导";
     add(schema, std::move(trigger_source));
 
-    param::ParamSpec trigger_debounce = make_spec(
-        "camera.trigger_debounce_us", param::ParamType::kDouble, param::ParamValue(-1.0));
+    param::ParamSpec trigger_debounce =
+        make_spec("camera.trigger_debounce_us", param::ParamType::kDouble, param::ParamValue(-1.0));
     trigger_debounce.minimum = param::ParamValue(-1.0);
     trigger_debounce.maximum = param::ParamValue(1000000.0);
     trigger_debounce.description = "触发线路去抖时间（微秒）；-1 表示未设置";
@@ -401,16 +401,16 @@ param::ParamSchema make_camera_param_schema() {
     packet_size.description = "GevSCPSPacketSize；0 表示不改设备值（巨帧常见 9000）";
     add(schema, std::move(packet_size));
 
-    param::ParamSpec inter_packet = make_spec(
-        "camera.inter_packet_delay_us", param::ParamType::kInt, param::ParamValue(-1));
+    param::ParamSpec inter_packet =
+        make_spec("camera.inter_packet_delay_us", param::ParamType::kInt, param::ParamValue(-1));
     inter_packet.minimum = param::ParamValue(-1);
     inter_packet.maximum = param::ParamValue(1000000);
     inter_packet.hot_reloadable = false;
     inter_packet.description = "GevSCPD 包间延迟（微秒）；-1 表示未设置";
     add(schema, std::move(inter_packet));
 
-    param::ParamSpec heartbeat = make_spec("camera.heartbeat_timeout_ms", param::ParamType::kInt,
-                                           param::ParamValue(-1));
+    param::ParamSpec heartbeat =
+        make_spec("camera.heartbeat_timeout_ms", param::ParamType::kInt, param::ParamValue(-1));
     heartbeat.minimum = param::ParamValue(-1);
     heartbeat.maximum = param::ParamValue(600000);
     heartbeat.hot_reloadable = false;
@@ -425,22 +425,22 @@ param::ParamSchema make_camera_param_schema() {
     net_export.description = "枚举结果中的 nNetExport（网卡索引）；-1 表示自动";
     add(schema, std::move(net_export));
 
-    param::ParamSpec pool_limit = make_spec("camera.pool_memory_limit_bytes",
-                                            param::ParamType::kInt, param::ParamValue(0));
+    param::ParamSpec pool_limit =
+        make_spec("camera.pool_memory_limit_bytes", param::ParamType::kInt, param::ParamValue(0));
     pool_limit.minimum = param::ParamValue(0);
     pool_limit.hot_reloadable = false;
     pool_limit.description = "帧池总内存上限（字节）；0 表示不限制";
     add(schema, std::move(pool_limit));
 
-    param::ParamSpec timestamp_source = make_spec(
-        "camera.timestamp_source", param::ParamType::kString, param::ParamValue("auto"));
+    param::ParamSpec timestamp_source =
+        make_spec("camera.timestamp_source", param::ParamType::kString, param::ParamValue("auto"));
     allow(timestamp_source, {"auto", "device", "host_receive"});
     timestamp_source.description = "时间戳来源策略；auto 走 driver_hikvision.md §7 的优先级";
     timestamp_source.hot_reloadable = true;
     add(schema, std::move(timestamp_source));
 
-    param::ParamSpec device_offset = make_spec(
-        "camera.device_to_host_offset_ns", param::ParamType::kInt, param::ParamValue(0));
+    param::ParamSpec device_offset =
+        make_spec("camera.device_to_host_offset_ns", param::ParamType::kInt, param::ParamValue(0));
     device_offset.description = "设备计数→主机时间的标定偏移（纳秒）；0 表示未标定";
     device_offset.hot_reloadable = true;
     add(schema, std::move(device_offset));
@@ -738,7 +738,8 @@ Result<CameraConfig> bind_camera_config(const param::ParamSnapshot& snapshot) {
 
     config.enable_ptp = snapshot.get_bool("camera.enable_ptp", false);
 
-    const std::string timestamp_source_text = snapshot.get_string("camera.timestamp_source", "auto");
+    const std::string timestamp_source_text =
+        snapshot.get_string("camera.timestamp_source", "auto");
     const std::optional<TimestampSource> timestamp_source =
         parse_timestamp_source(timestamp_source_text);
     if (!timestamp_source.has_value()) {
@@ -827,9 +828,9 @@ void assign_optional_int(std::optional<std::optional<std::int64_t>>& target, std
 
 } // namespace
 
-Result<CameraTuning> bind_camera_tuning(
-    const param::ParamSchema& schema,
-    const std::vector<param::ParamManager::ParamChange>& changes) {
+Result<CameraTuning>
+bind_camera_tuning(const param::ParamSchema& schema,
+                   const std::vector<param::ParamManager::ParamChange>& changes) {
     CameraTuning tuning;
 
     for (const auto& change : changes) {

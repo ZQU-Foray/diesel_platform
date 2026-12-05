@@ -1,10 +1,11 @@
 #pragma once
 
-#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <utility>
+
+#include "support/unique_temp_path.hpp"
 
 namespace diesel::platform::param::test {
 
@@ -14,9 +15,8 @@ namespace diesel::platform::param::test {
 class TempYaml {
   public:
     explicit TempYaml(std::string content) {
-        static std::atomic<unsigned> counter{0};
-        path_ = std::filesystem::temp_directory_path() /
-                ("diesel_platform_test_" + std::to_string(counter.fetch_add(1)) + ".yaml");
+        path_ = ::diesel::platform::test::UniqueTemp::path("diesel_platform_test_")
+                    .replace_extension(".yaml");
         write(std::move(content));
     }
 

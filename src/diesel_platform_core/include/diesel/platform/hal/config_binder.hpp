@@ -64,8 +64,8 @@ std::optional<bool> tuning_key_spec(const param::ParamSchema& schema, std::strin
  * 不做跨字段约束（触发模式下帧率必须为 0、自动曝光上下限关系等），
  * 交由驱动在应用时校验。
  */
-Result<CameraTuning> bind_camera_tuning(
-    const param::ParamSchema& schema,
-    const std::vector<param::ParamManager::ParamChange>& changes);
+Result<CameraTuning>
+bind_camera_tuning(const param::ParamSchema& schema,
+                   const std::vector<param::ParamManager::ParamChange>& changes);
 
 } // namespace diesel::platform::hal

@@ -377,7 +377,8 @@ TEST(ConfigResolverTest, AcceptsPrefixOnlyVariablesWithoutSuffix) {
 
 TEST(ConfigResolverTest, RecordsSupersededSourcesAcrossFiles) {
     test::TempConfigDir directory;
-    const auto top = directory.write("shared.yaml", "include: sub_edge.yaml\ncamera:\n  width: 640\n");
+    const auto top =
+        directory.write("shared.yaml", "include: sub_edge.yaml\ncamera:\n  width: 640\n");
     directory.write("sub_edge.yaml", "camera:\n  width: 1280\n");
 
     ConfigDocument document;
@@ -398,7 +399,8 @@ TEST(ConfigResolverTest, RecordsSupersededSourcesAcrossFiles) {
 
 TEST(ConfigResolverTest, DiagnosePolicyRejectsCrossFileRedefinition) {
     test::TempConfigDir directory;
-    const auto top = directory.write("shared.yaml", "include: sub_edge.yaml\ncamera:\n  width: 640\n");
+    const auto top =
+        directory.write("shared.yaml", "include: sub_edge.yaml\ncamera:\n  width: 640\n");
     directory.write("sub_edge.yaml", "camera:\n  width: 1280\n");
 
     ConfigDocument document;
@@ -440,8 +442,7 @@ TEST(ConfigResolverTest, DiagnosePolicyAllowsCrossLayerOverride) {
 
 TEST(ConfigResolverTest, DiagnosePolicyDoesNotFlagDiamondInclude) {
     test::TempConfigDir directory;
-    const auto top =
-        directory.write("shared.yaml", "include:\n  - a.yaml\n  - b.yaml\n");
+    const auto top = directory.write("shared.yaml", "include:\n  - a.yaml\n  - b.yaml\n");
     directory.write("a.yaml", "include: common.yaml\n");
     directory.write("b.yaml", "include: common.yaml\n");
     directory.write("common.yaml", "lidar:\n  host_ip: \"10.0.0.2\"\n");
@@ -460,8 +461,7 @@ TEST(ConfigResolverTest, DiagnosePolicyDoesNotFlagDiamondInclude) {
 
 TEST(ConfigResolverTest, DiagnosePolicyIgnoresNonConflictingSameFileKeys) {
     test::TempConfigDir directory;
-    const auto top =
-        directory.write("shared.yaml", "include: extra.yaml\ncamera:\n  width: 640\n");
+    const auto top = directory.write("shared.yaml", "include: extra.yaml\ncamera:\n  width: 640\n");
     directory.write("extra.yaml", "lidar:\n  port: 57000\n");
 
     ConfigDocument document;
@@ -479,12 +479,8 @@ TEST(ConfigResolverTest, DiagnosePolicyIgnoresNonConflictingSameFileKeys) {
 
 TEST(ConfigResolverTest, ReportsAmbiguousEnvironmentVariable) {
     param::ParamSchema schema;
-    EXPECT_TRUE(schema
-                    .add(make_spec("a.b_c", param::ParamType::kInt, param::ParamValue(1)))
-                    .ok());
-    EXPECT_TRUE(schema
-                    .add(make_spec("a_b.c", param::ParamType::kInt, param::ParamValue(2)))
-                    .ok());
+    EXPECT_TRUE(schema.add(make_spec("a.b_c", param::ParamType::kInt, param::ParamValue(1))).ok());
+    EXPECT_TRUE(schema.add(make_spec("a_b.c", param::ParamType::kInt, param::ParamValue(2))).ok());
 
     test::TempConfigDir directory;
     const auto file = directory.write("shared.yaml", "a:\n  b_c: 5\n");
@@ -510,12 +506,8 @@ TEST(ConfigResolverTest, ReportsAmbiguousEnvironmentVariable) {
 
 TEST(ConfigResolverTest, AmbiguousPairAcceptedWhenVariableAbsent) {
     param::ParamSchema schema;
-    EXPECT_TRUE(schema
-                    .add(make_spec("a.b_c", param::ParamType::kInt, param::ParamValue(1)))
-                    .ok());
-    EXPECT_TRUE(schema
-                    .add(make_spec("a_b.c", param::ParamType::kInt, param::ParamValue(2)))
-                    .ok());
+    EXPECT_TRUE(schema.add(make_spec("a.b_c", param::ParamType::kInt, param::ParamValue(1))).ok());
+    EXPECT_TRUE(schema.add(make_spec("a_b.c", param::ParamType::kInt, param::ParamValue(2))).ok());
 
     test::TempConfigDir directory;
     const auto file = directory.write("shared.yaml", "a:\n  b_c: 5\na_b:\n  c: 6\n");

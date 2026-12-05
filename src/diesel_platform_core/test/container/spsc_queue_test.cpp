@@ -115,16 +115,20 @@ TEST(SpscQueueTest, ConcurrentProducerConsumer) {
 }
 
 struct TrackedValue {
-    explicit TrackedValue(int value) : value(value) {}
+    explicit TrackedValue(int value) : value(value) {
+    }
     TrackedValue() = default;
-    TrackedValue(TrackedValue&& other) noexcept : value(other.value) {}
+    TrackedValue(TrackedValue&& other) noexcept : value(other.value) {
+    }
     TrackedValue(const TrackedValue&) = delete;
     TrackedValue& operator=(const TrackedValue&) = delete;
     TrackedValue& operator=(TrackedValue&& other) noexcept {
         value = other.value;
         return *this;
     }
-    ~TrackedValue() { buffer.resize(16, 0xFF); }
+    ~TrackedValue() {
+        buffer.resize(16, 0xFF);
+    }
     int value = 0;
     // 释放后立即覆写的缓冲区：任何对已出队/已析构槽位的再次读取都会看到脏值。
     std::vector<std::uint8_t> buffer;

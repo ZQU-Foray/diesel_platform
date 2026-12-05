@@ -136,8 +136,7 @@ struct LoadBudget {
 };
 
 void record_superseded(std::string_view name, std::string_view previous_source,
-                       std::string_view previous_layer,
-                       std::vector<SupersededValue>& superseded) {
+                       std::string_view previous_layer, std::vector<SupersededValue>& superseded) {
     superseded.push_back(SupersededValue{std::string(name), std::string(previous_source),
                                          std::string(previous_layer)});
 }
@@ -232,9 +231,8 @@ void load_file(const fs::path& file_path, const param::ParamSchema& schema, cons
                     param::ParamErrorCode::kSourceFailure, source, "include path is empty"));
                 continue;
             }
-            load_file(resolve_include_path(canonical, include_path), schema, env, depth + 1,
-                      budget, layer_name, previous_layer, values, provenance, stack, superseded,
-                      errors);
+            load_file(resolve_include_path(canonical, include_path), schema, env, depth + 1, budget,
+                      layer_name, previous_layer, values, provenance, stack, superseded, errors);
         }
     }
 
@@ -406,7 +404,8 @@ std::vector<std::string> ProcessEnvProvider::names(std::string_view prefix) cons
             continue;
         }
         const std::size_t length = static_cast<std::size_t>(separator - value);
-        if (length >= prefix.size() && std::string_view(value, length).substr(0, prefix.size()) == prefix) {
+        if (length >= prefix.size() &&
+            std::string_view(value, length).substr(0, prefix.size()) == prefix) {
             result.emplace_back(value, length);
         }
     }
@@ -433,7 +432,9 @@ std::optional<std::string> MapEnvProvider::get(std::string_view name) const {
 std::vector<std::string> MapEnvProvider::names(std::string_view prefix) const {
     std::vector<std::string> result;
     auto it = values_.lower_bound(prefix);
-    for (; it != values_.end() && it->first.size() >= prefix.size() && std::string_view(it->first).substr(0, prefix.size()) == prefix; ++it) {
+    for (; it != values_.end() && it->first.size() >= prefix.size() &&
+           std::string_view(it->first).substr(0, prefix.size()) == prefix;
+         ++it) {
         result.push_back(it->first);
     }
     return result;
@@ -489,7 +490,8 @@ param::ParamResult ConfigResolver::load(const ConfigDocument& document, const En
                 errors.push_back(param::detail::make_yaml_error(
                     param::ParamErrorCode::kDuplicateParam, entry.name,
                     "parameter is defined in more than one file of layer '" + layer.name +
-                        "': " + entry.source + " is overridden by another file; "
+                        "': " + entry.source +
+                        " is overridden by another file; "
                         "set conflicts to kApplyInOrder to keep the last value"));
             }
         }
@@ -520,8 +522,7 @@ param::ParamResult ConfigResolver::load(const ConfigDocument& document, const En
             }
             errors.push_back(param::detail::make_yaml_error(
                 param::ParamErrorCode::kUnknownParam, variable,
-                "unrecognized environment variable '" + variable +
-                    "': not declared in schema"));
+                "unrecognized environment variable '" + variable + "': not declared in schema"));
         }
         if (!errors.empty()) {
             return param::ParamResult::failure(std::move(errors));
