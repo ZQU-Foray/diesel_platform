@@ -153,6 +153,8 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         PRIVATE diesel_platform_link diesel_platform_net diesel_platform_hal
                 diesel_platform_core GTest::gtest_main
     )
+    # 测试公共工具按 `#include "support/xxx.hpp"` 引用，根为测试源码目录。
+    target_include_directories(diesel_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(diesel_platform_tests PRIVATE -Wall -Wextra -Wpedantic)
