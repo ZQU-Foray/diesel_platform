@@ -45,6 +45,8 @@ enum class ErrorCode {
     kFrameTooLarge,
     /// @brief 像素格式或点数据类型不受支持。
     kUnsupportedFormat,
+    /// @brief 缺少授权：需要特权操作但未获得 polkit 授权。
+    kUnauthorized,
     /// @brief 内部错误。
     kInternal,
 };

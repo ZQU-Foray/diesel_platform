@@ -7,6 +7,19 @@
  * - 参数只有网口、网桥、主机地址/前缀、MTU 与跨桥放行开关，不执行任意命令；
  * - 先探测拓扑，再用 `ensure_link` 做幂等配置，失败自动回滚；
  * - 退出码：0 成功 / 1 用法错误 / 2 权限不足 / 3 配置失败 / 4 环境不支持。
+ *
+ * 授权模型（B6-2）：
+ * - 只判 `geteuid() == 0` 是不够的——操作手一条 `sudo diesel-net-helper …` 就能绕过
+ *   polkit（sudo 只做认证，不触发 org.diesel.netconfig.bootstrap 的动作日志与规则）；
+ *   因此 helper 额外要求 POLKIT_ACTION_UID：polkit 在派发 polkit-1/exec（pkexec）时，
+ *   会把已授权动作的 id 与授权主体注入 --user uid 子进程的 "POLKIT_ACTION_ID"/
+ *   "POLKIT_ACTION_UID" 环境变量（pkexec.c 的 hash_environment），子进程被允许继承。
+ *   普通用户不能凭自己伪造：以 root 身份看这条变量时，只可能来自一次真实授权的派发。
+ * - 规则：必须是 root（2）；未带 POLKIT_ACTION_ID=org.diesel.netconfig.bootstrap
+ *   或缺少 UID 变量（即 sudo / 直接 root）→ 2 并提示改用 pkexec；UID 与 SUDO_UID
+ *   相同（pkexec 之上还套了 sudo，授权主体其实 root）→ 2。
+ * - 显式放行 `--allow-unprivileged-dry-run`：只有 `--dry-run` 时生效，用于无特权的
+ *   预演；真实修改系统仍然强制上述三项。
  */
 
 #include <unistd.h>
@@ -24,12 +37,25 @@
 #include "diesel/platform/net/nm_backend.hpp"
 #include "diesel/platform/net/process.hpp"
 #include "diesel/platform/net/setup.hpp"
+#include "net/polkit.hpp"
 
 namespace {
 
 namespace net = diesel::platform::net;
 
 constexpr std::uint8_t kDefaultPrefix = 24;
+
+/// @brief helper 注册的 polkit 动作 id（与 data/polkit/org.diesel.netconfig.policy.in 一致）。
+constexpr const char* kPolkitActionId = "org.diesel.netconfig.bootstrap";
+
+/// @brief 退出码（与头注释、bootstrap.cpp 的映射保持一致）。
+enum ExitCode : int {
+    kExitOk = 0,
+    kExitUsage = 1,
+    kExitPermission = 2,
+    kExitFailed = 3,
+    kExitUnsupported = 4,
+};
 
 struct Options {
     std::string iface;
@@ -38,6 +64,7 @@ struct Options {
     std::optional<std::uint32_t> mtu;
     bool allow_reassign_master = false;
     bool dry_run = false;
+    bool allow_unprivileged_dry_run = false;
     std::vector<std::string> warnings;
 };
 
@@ -45,10 +72,13 @@ void print_usage() {
     std::fputs(
         "用法: diesel-net-helper --iface <网口> --bridge <网桥> [--host-ip <IPv4>] [--prefix <1-32>]\n"
         "                       [--mtu <576-65535>] [--allow-reassign-master] [--dry-run]\n"
+        "                       [--allow-unprivileged-dry-run]\n"
         "      diesel-net-helper --help\n"
-        "  --mtu                    设置物理口与网桥的 MTU（失败只警告，不阻断）\n"
-        "  --allow-reassign-master  允许把已属于另一个网桥的物理口抢过来\n"
-        "  --dry-run                只打印计划，不修改系统（仍需要 root 以读取 NM 状态）\n",
+        "  --mtu                          设置物理口与网桥的 MTU（失败只警告，不阻断）\n"
+        "  --allow-reassign-master        允许把已属于另一个网桥的物理口抢过来\n"
+        "  --dry-run                      只打印计划，不修改系统（仍需要 root 以读取 NM 状态）\n"
+        "  --allow-unprivileged-dry-run   免 root 预演；只在带 --dry-run 时生效\n"
+        "  真实修改系统必须经 `pkexec` 触发 polkit 授权：sudo 或直接 root 调用一律拒绝。\n",
         stderr);
 }
 
@@ -95,7 +125,7 @@ bool parse_options(int argc, char** argv, Options& options, std::optional<net::I
         };
         if (arg == "--help" || arg == "-h") {
             print_usage();
-            std::exit(0);
+            std::exit(kExitOk);
         } else if (arg == "--iface") {
             if (!next_value(options.iface)) {
                 return false;
@@ -121,6 +151,8 @@ bool parse_options(int argc, char** argv, Options& options, std::optional<net::I
             options.allow_reassign_master = true;
         } else if (arg == "--dry-run") {
             options.dry_run = true;
+        } else if (arg == "--allow-unprivileged-dry-run") {
+            options.allow_unprivileged_dry_run = true;
         } else if (arg == "--prefix") {
             std::string text;
             if (!next_value(text)) {
@@ -151,10 +183,32 @@ bool parse_options(int argc, char** argv, Options& options, std::optional<net::I
     return true;
 }
 
+/// @brief 读取环境变量，未设置返回空字符串。
+std::string env_value(const char* name) {
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string{} : std::string{value};
+}
+
+/// @brief 检查是否获得 polkit 授权；**不**以「是不是 root」作为授权证据。
+///
+/// 判定细则见 `net/polkit.hpp`（同一函数的单测版本）。
+///
+/// @return 空表示允许执行；否则返回给用户看的拒绝原因。
+std::optional<std::string> authorization_problem(const Options& options) {
+    auto problem = net::detail::authorization_problem(
+        ::geteuid() == 0, options.dry_run, options.allow_unprivileged_dry_run,
+        env_value("POLKIT_ACTION_ID"), kPolkitActionId, env_value("POLKIT_ACTION_UID"),
+        env_value("SUDO_UID"));
+    if (problem.empty()) {
+        return std::nullopt;
+    }
+    return problem;
+}
+
 int run(const Options& options, const std::optional<net::Ipv4>& host_ip, std::uint8_t prefix) {
-    if (::geteuid() != 0) {
-        std::fputs("需要 root 权限：请通过 pkexec 运行（不允许普通用户直接调用）\n", stderr);
-        return 2;
+    if (const auto problem = authorization_problem(options); problem.has_value()) {
+        std::fprintf(stderr, "%s\n", problem->c_str());
+        return kExitPermission;
     }
 
     net::ExecProcessRunner runner;
@@ -164,14 +218,14 @@ int run(const Options& options, const std::optional<net::Ipv4>& host_ip, std::ui
     const auto topology = net::probe_topology();
     if (!topology.ok()) {
         std::fprintf(stderr, "拓扑探测失败: %s\n", topology.error().message.c_str());
-        return 4;
+        return kExitUnsupported;
     }
 
     net::Topology probed = topology.value();
     const auto selection = net::select_backend(runner, probed, intent);
     if (!selection.ok()) {
         std::fprintf(stderr, "网络后端不可用: %s\n", selection.error().message.c_str());
-        return 4;
+        return kExitUnsupported;
     }
     for (const auto& warning : selection.value().warnings) {
         std::fprintf(stderr, "warning: %s\n", warning.c_str());
@@ -181,7 +235,7 @@ int run(const Options& options, const std::optional<net::Ipv4>& host_ip, std::ui
         net::ensure_link(intent, probed, *selection.value().backend, options.dry_run);
     if (!report.ok()) {
         std::fprintf(stderr, "应用网络配置失败: %s\n", report.error().message.c_str());
-        return 3;
+        return kExitFailed;
     }
 
     std::printf("backend: %s\n", net::to_string(report.value().backend));
@@ -203,10 +257,10 @@ int run(const Options& options, const std::optional<net::Ipv4>& host_ip, std::ui
         std::printf("error: %s\n", error.message.c_str());
     }
     if (!report.value().ok) {
-        return 3;
+        return kExitFailed;
     }
     std::printf("ok: %s -> %s\n", options.iface.c_str(), options.bridge.c_str());
-    return 0;
+    return kExitOk;
 }
 
 } // namespace
@@ -217,7 +271,7 @@ int main(int argc, char** argv) {
     std::uint8_t prefix = kDefaultPrefix;
     if (!parse_options(argc, argv, options, host_ip, prefix)) {
         print_usage();
-        return 1;
+        return kExitUsage;
     }
     return run(options, host_ip, prefix);
 }

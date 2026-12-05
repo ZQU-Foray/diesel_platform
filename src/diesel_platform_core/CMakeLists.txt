@@ -10,6 +10,10 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(DIESEL_PLATFORM_BUILD_TESTS "Build diesel_platform unit tests" ON)
+# 免密 polkit 规则默认不安装：安装后 `diesel` 组在本地活跃会话里可直接提权配置
+# 网桥，属于放宽权限的部署选择，必须由部署方显式打开（B6-3）。
+option(DIESEL_INSTALL_POLKIT_RULE
+    "Install the passwordless polkit rule for the diesel group (widens privileges)" OFF)
 
 find_package(yaml-cpp REQUIRED)
 
@@ -57,6 +61,7 @@ add_library(diesel_platform_net
     src/net/probe.cpp
     src/net/process.cpp
     src/net/nm_backend.cpp
+    src/net/polkit.cpp
     src/net/netlink_backend.cpp
     src/net/netlink_wire.cpp
     src/net/setup.cpp
@@ -140,6 +145,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/net/net_types_test.cpp
         test/net/probe_test.cpp
         test/net/netlink_wire_test.cpp
+        test/net/polkit_test.cpp
         test/net/process_test.cpp
         test/net/rollback_test.cpp
         test/net/setup_test.cpp
@@ -175,6 +181,8 @@ install(FILES package.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME})
 # 普通用户直接调用；实际参数白名单在工具内校验。
 add_executable(diesel-net-helper apps/diesel_net_helper.cpp)
 target_link_libraries(diesel-net-helper PRIVATE diesel_platform_net)
+# 授权判定函数是 net 库的内部实现（src/net/polkit.hpp），helper 直接复用同一份。
+target_include_directories(diesel-net-helper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(diesel-net-helper PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -188,9 +196,15 @@ configure_file(data/polkit/org.diesel.netconfig.policy.in
     @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.diesel.netconfig.policy
     DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
-# 可选免密规则：装到 rules.d 后 diesel 组成员不再弹授权。
-install(FILES data/polkit/60-diesel-netconfig.rules
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/rules.d)
+# 可选免密规则：装到 rules.d 后 diesel 组在本机活跃会话里不再弹授权。
+# 默认不装；不装时 pkexec 按 policy 的 auth_admin_keep 弹一次授权（权限更紧）。
+if(DIESEL_INSTALL_POLKIT_RULE)
+    install(FILES data/polkit/60-diesel-netconfig.rules
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/rules.d)
+else()
+    message(STATUS
+        "diesel_platform: 未安装 polkit 免密规则（-DDIESEL_INSTALL_POLKIT_RULE=ON 可启用）")
+endif()
 
 install(TARGETS diesel_platform_core diesel_platform_hal diesel_platform_net diesel_platform_link
     EXPORT diesel_platform_coreTargets
