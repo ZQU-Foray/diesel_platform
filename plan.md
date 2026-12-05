@@ -246,9 +246,20 @@
   `include/` + `test/`、包内禁用 `tools/`（脚本类包豁免）；
 - 决策留痕：[decision.md](decision.md)「2026-10-25 目录布局与包命名规范化」。
 
+- [x] 2026-12-05：配置栈与容器批次（B3）：include 深度/文件数上限（32/1000，超限
+      `kSourceFailure`，ASan 复跑不再栈溢出）、多余 `DIESEL_*` 与跨 include 重复键报错或
+      留痕（`superseded` + `ConflictPolicy`）、环境变量归一化冲突报错、`schema_json` 改嵌套、
+      `hot_reloadable` 默认改 `false` 并新增 `bind_camera_tuning`、SPSC 队列改为每槽原子
+      序号配对、`FramePool::dropped()` 修正读者持有期漏计
+- [ ] 配置栈后续：参数序列/数组类型、`supported_keys()` 配置期比对（`camera-config --check`，
+      当前只提供 `bind_camera_tuning`，比对工具另立条目）
+
 ## 当前 Agent State
 
-M14_LAYOUT_REFACTOR_DONE + HOST_LINK_V02_OFFLINE_TESTED（目录规范化完成；M13 设备网络自举的实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机）
+M14_LAYOUT_REFACTOR_DONE + HOST_LINK_V02_OFFLINE_TESTED + B3_CONFIG_HARDENED
+（目录规范化完成；配置栈与容器批次 B3 已合入 `fix/b3-config`，平台测试 242 个用例在
+常规 / ASan+UBSan / TSan 三套构建下全绿；M13 设备网络自举的实机 HIL 仍待现场授权；
+RoboLink 仅离线验收，未接真机）
 
 ## Before Snapshot
 
