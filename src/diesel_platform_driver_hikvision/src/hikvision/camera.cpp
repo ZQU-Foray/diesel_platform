@@ -100,18 +100,49 @@ bool same_ip(const DeviceDescriptor& device, const std::string& wanted) {
 }
 
 /**
+ * @brief `camera.net_export` 匹配：`-1` 表示不按网卡过滤。
+ *
+ * `nNetExport` 由 SDK 在枚举时给出，只对 GigE 记录有意义；USB3 记录的
+ * `net_export` 恒为 `-1`（见 `mvs_api.hpp` 的 `DeviceDescriptor`），因此显式配置
+ * 网卡索引时 USB3 相机不会命中——这是有意的：USB3 不需要选网口。
+ */
+bool matches_net_export(const DeviceDescriptor& device, std::int64_t wanted) {
+    return wanted < 0 || device.net_export == wanted;
+}
+
+/**
  * @brief HAL 设备选择规则的实现。
  *
  * 优先级：`serial` > `user_defined_name` > `(model + index)` > `ip_address`。
  * 任何一步出现多候选都返回 `kDeviceAmbiguous`，绝不默认取第 0 个。
+ *
+ * `net_export >= 0` 时先按 `camera.net_export`（GigE 的 `nNetExport`）收窄候选集，
+ * 再走上面的优先级；过滤后为空返回 `kDeviceNotFound`。过滤放在最前面是为了让
+ * 「一台相机在多块网卡上各枚举一次」的场景能用网卡索引选路（B4-5）。
  */
 Result<DeviceDescriptor> select_device(const std::vector<DeviceDescriptor>& devices,
-                                       const hal::DeviceSelector& selector) {
+                                       const hal::DeviceSelector& selector,
+                                       std::int64_t net_export) {
     if (selector.serial.empty() && selector.user_defined_name.empty() && selector.model.empty() &&
         selector.ip_address.empty()) {
         return Result<DeviceDescriptor>(make_error(
             ErrorCode::kInvalidArgument,
             "camera.selector 为空：至少给出 serial / user_defined_name / model / ip_address 之一"));
+    }
+
+    if (net_export >= 0) {
+        std::vector<DeviceDescriptor> on_export;
+        for (const auto& device : devices) {
+            if (matches_net_export(device, net_export)) {
+                on_export.push_back(device);
+            }
+        }
+        if (on_export.empty()) {
+            return Result<DeviceDescriptor>(make_error(
+                ErrorCode::kDeviceNotFound,
+                "camera.net_export=" + std::to_string(net_export) + " 没有匹配到枚举到的相机"));
+        }
+        return select_device(on_export, selector, -1);
     }
 
     if (!selector.serial.empty()) {
@@ -282,7 +313,24 @@ Result<void> CameraImpl::open_locked() {
     if (!devices.ok()) {
         return fail(devices.error());
     }
-    auto selected = select_device(deduplicate_by_serial(devices.value()), config_.selector);
+    // 先按 `camera.net_export` 过滤**再**按 serial 去重：同一台相机在多块网卡上
+    // 各出一条枚举记录时（serial/ip 相同、`nNetExport` 不同），去重会先把网卡信息
+    // 抹掉，过滤就永远命中不到用户指定的那一条。顺序由
+    // `HikvisionCamera.OpenFiltersCandidatesByNetExport` 钉住。
+    const std::int64_t net_export = config_.net_export.value_or(-1);
+    std::vector<DeviceDescriptor> candidates;
+    for (const auto& device : devices.value()) {
+        if (matches_net_export(device, net_export)) {
+            candidates.push_back(device);
+        }
+    }
+    if (candidates.empty()) {
+        return fail(make_error(ErrorCode::kDeviceNotFound,
+                               net_export < 0 ? "枚举结果为空：没有发现相机"
+                                              : "camera.net_export=" + std::to_string(net_export) +
+                                                    " 没有匹配到枚举到的相机"));
+    }
+    auto selected = select_device(deduplicate_by_serial(candidates), config_.selector, -1);
     if (!selected.ok()) {
         return fail(selected.error());
     }
@@ -806,7 +854,11 @@ Result<void> CameraImpl::trigger() {
 }
 
 std::vector<std::string> CameraImpl::supported_keys() const {
-    // 与 `docs/camera_config.md` §3 的键空间一致；返回空会让配置期跳过逐键校验。
+    // 与 core 的 `make_camera_param_schema()` 键空间逐项相等（42 项），
+    // 见 `docs/camera_config.md` §3.8/§5.2；返回空会让配置期跳过逐键校验。
+    // 每一项在 open()/apply() 里都有消费点：CameraConfig 静态字段、CameraTuning
+    // 运行期字段、HAL 帧池（buffer_count / pool_memory_limit_bytes）、
+    // MV_CC_SetImageNodeNum（sdk_node_count）、枚举阶段的 nNetExport 过滤（net_export）。
     return {
         "camera.serial",
         "camera.user_defined_name",

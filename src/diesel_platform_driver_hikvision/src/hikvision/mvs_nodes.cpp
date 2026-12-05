@@ -28,24 +28,6 @@ Result<void> set_optional_float(MvsApi& api, void* handle, std::string_view node
     return api.set_float(handle, node_name, *value);
 }
 
-/// @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示不支持。
-std::string_view to_mvs_pixel_format(hal::PixelFormat format) noexcept {
-    switch (format) {
-    case hal::PixelFormat::kMono8:
-        return "Mono8";
-    case hal::PixelFormat::kBayerRG8:
-        return "BayerRG8";
-    case hal::PixelFormat::kBayerGR8:
-        return "BayerGR8";
-    case hal::PixelFormat::kBayerGB8:
-        return "BayerGB8";
-    case hal::PixelFormat::kBayerBG8:
-        return "BayerBG8";
-    default:
-        return {};
-    }
-}
-
 std::string_view to_mvs_auto_mode(hal::AutoMode mode) noexcept {
     switch (mode) {
     case hal::AutoMode::kOff:
@@ -127,6 +109,9 @@ Result<void> apply_geometry(MvsApi& api, void* handle, const hal::CameraConfig& 
 
     const std::string_view pixel_format = to_mvs_pixel_format(config.pixel_format);
     if (pixel_format.empty()) {
+        // 可达：core 的 binder 只保证取值落在 `PixelFormat` 枚举内，设备能力由驱动
+        // 判定。`is_supported_pixel_format()` 为 true ⇔ `to_mvs_pixel_format()` 非空，
+        // 由 config_mapping_test 的 `PixelFormatMapMatchesSupportedSet` 钉住。
         return Result<void>(
             make_error(ErrorCode::kUnsupportedFormat,
                        std::string("Hikvision 驱动只支持 8 位 Mono/Bayer，当前配置为 ") +
@@ -153,11 +138,10 @@ Result<void> apply_exposure(MvsApi& api, void* handle, const hal::CameraConfig& 
         return status;
     }
     if (config.exposure_auto != hal::AutoMode::kOff) {
-        // 自动曝光接管后手动值不生效，但仍下发一次，便于切回手动时沿用。
-        if (auto status = set_optional_float(api, handle, node::kExposureTime, config.exposure_us);
-            !status.ok()) {
-            return status;
-        }
+        // 自动曝光模式下 `camera.exposure_us` 由设备接管：不下发 `ExposureTime`
+        // （写了也会被自动算法立刻覆盖，只会让「配置的含义」变得不可解释）。
+        // 切回手动时以 `config.exposure_us` 为准，见 `apply_tuning()`。
+        // 口径见 `decision.md`「2026-12-05 相机配置契约统一（B4）」。
         if (auto status = set_optional_float(api, handle, node::kExposureLowerLimit,
                                              config.exposure_auto_lower_us);
             !status.ok()) {
@@ -404,6 +388,24 @@ TimestampConfig make_timestamp_config(const hal::CameraConfig& config, bool ptp_
     result.ptp_slave = config.enable_ptp && ptp_slave;
     result.tick_frequency_hz = tick_frequency_hz;
     return result;
+}
+
+/// @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
+std::string_view to_mvs_pixel_format(hal::PixelFormat format) noexcept {
+    switch (format) {
+    case hal::PixelFormat::kMono8:
+        return "Mono8";
+    case hal::PixelFormat::kBayerRG8:
+        return "BayerRG8";
+    case hal::PixelFormat::kBayerGR8:
+        return "BayerGR8";
+    case hal::PixelFormat::kBayerGB8:
+        return "BayerGB8";
+    case hal::PixelFormat::kBayerBG8:
+        return "BayerBG8";
+    default:
+        return {};
+    }
 }
 
 } // namespace diesel::platform::driver::hikvision::detail

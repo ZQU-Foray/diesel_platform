@@ -237,6 +237,46 @@ TEST(HikvisionCamera, OpenDeduplicatesSameSerial) {
     EXPECT_EQ(harness.camera->info().ip_address, "192.168.1.51");
 }
 
+/**
+ * @brief `camera.net_export` 按导出网卡索引收窄候选集（B4-5）。
+ *
+ * 同一台相机在多块网卡上各枚举一次、型号与 serial 都相同时，只有 `nNetExport`
+ * 能区分取流走哪个网口。Mock 的 `DeviceDescriptor::net_export` 对应
+ * `MV_GIGE_DEVICE_INFO::nNetExport`。
+ */
+TEST(HikvisionCamera, OpenFiltersCandidatesByNetExport) {
+    Harness harness;
+    detail::DeviceDescriptor second = harness.api->devices.front();
+    second.ip_address = "192.168.1.52";
+    second.net_export = 2;
+    harness.api->devices.front().net_export = 1;
+    harness.api->devices.push_back(second);
+
+    harness.config.selector.serial.clear();
+    harness.config.selector.model = "MV-CS004-10GC";
+    harness.config.net_export = 2;
+    harness.make();
+
+    const auto status = harness.camera->open();
+
+    ASSERT_TRUE(status.ok()) << status.error().message;
+    EXPECT_EQ(harness.camera->info().ip_address, "192.168.1.52");
+}
+
+/// @brief `camera.net_export` 过滤后为空必须报 kDeviceNotFound，不能退回不过滤。
+TEST(HikvisionCamera, OpenReportsNotFoundWhenNetExportMatchesNothing) {
+    Harness harness;
+    harness.api->devices.front().net_export = 1;
+    harness.config.net_export = 7;
+    harness.make();
+
+    const auto status = harness.camera->open();
+
+    ASSERT_FALSE(status.ok());
+    EXPECT_EQ(status.error().code, ErrorCode::kDeviceNotFound);
+    EXPECT_EQ(harness.camera->state(), hal::DeviceState::kClosed);
+}
+
 // ---------------------------------------------------------------------------
 // 生命周期
 // ---------------------------------------------------------------------------
