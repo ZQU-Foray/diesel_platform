@@ -830,6 +830,9 @@ Rejected:
 
 ## 已确认遗留
 - `package.xml` 的 `<license>` 仍为 `TODO`，等组织确认许可证（与本决策无关）。
+- 黄金向量已进仓，但仍是「对账前」的候选稿；MCU 固件若改字段，须同步更新
+  `src/diesel_platform_core/test/link/data/README.md` 的 sha256 与来源提交号。
+- 实机联调前不得打开控制闸：`set_control_enabled(true)` 仅存在于调试构建（B5-4）。
 
 ## 2026-11-14 相机tick频率兼容与错误诊断（PR #6修订）
 
@@ -845,3 +848,77 @@ Decision:
 Reason: 频率不可用可以降级，但现场必须区分型号不支持与实际读取错误。
 不改变公共HAL接口、默认时间源或跨设备时钟语义。日期作为独立新条目记录，
 不把本次修订插入2026-10旧条目造成时间歧义。
+
+## 2026-12-05 RoboLink v0.2 协议对齐（B5 批次）
+
+Context: PC 侧编解码与主机链路状态机只做过「编码后再解码」的往返测试，与
+`diesel_interfaces` 的 v0.2 候选稿、`foray_mcu` 的固件实现之间有多处口径漂移：
+载荷长度被要求精确相等（§7.1 要求「≥ 最小长度、超长截断读取」）、解码不校验消息体、
+判活不分帧类型、没有控制安全闸、HELLO 能力声明与 ACK/ERROR 分支不一致、
+`SYSTEM_STATUS` 校验严于协议、帧头时间戳时钟域未声明、黄金向量没有进仓。
+
+Decision:
+1. **载荷长度（B5-1）**：`payload_size_matches` 改为「≥ 每类最小长度」，逐类型：
+   HELLO ≥ 26、HELLO_ACK ≥ 8、HEARTBEAT == 0、ACK ≥ 7、ERROR ∈ [2, 66]、
+   SYSTEM_STATUS ≥ 28（≥ 52 时读诊断尾部）、CONTROL_SNAPSHOT ≥ 48、
+   GIMBAL_ATTITUDE ≥ 36，其余类型拒收。PC **不解释** CONTROL 48 B 之外的扩展字段，
+   按字节透传（固件 `pc_control_extended` 56 B 由此从「拒收」变为「接受」）。
+   新增公开函数 `decode_control_snapshot_payload` 返回 `DecodedControlSnapshot{snapshot, raw}`，
+   `raw` 保留完整载荷，供需要扩展字段的上层使用。
+2. **消息体校验（B5-2）**：新增 `message_body_valid`，在 `decode_frame` 的槽位循环里执行；
+   `encode_frame` 使用同一口径，**发送侧不得构造对端必拒的帧**。校验内容：
+   保留位（CONTROL offset 46、SYSTEM_STATUS offset 7、HELLO_ACK offset 6..7、ACK offset 6）、
+   枚举白名单（HELLO.device_type ∈ {0,1}、ACK.ack_state ≤ 3、ERROR/ACK.error_code ≤ 5、
+   HELLO_ACK.status ≤ 2、HELLO.max_frame_bytes ∈ [96, 512]）、
+   非有限浮点（只对 `flags` 位为 1 的子系统判定，位为 0 的字段按缺失处理，Q1=A）。
+   HELLO 的 major/minor **不**在消息层校验——版本不一致是协商内容，由 HELLO_ACK status=1 告知。
+3. **判活口径（B5-3）**：只有 0x10 `SYSTEM_STATUS` 与 0x30 `GIMBAL_ATTITUDE` 刷新判活计时；
+   ACK/ERROR/HEARTBEAT 只表示「链路有字节」，不维持 Active。进入 Active 必须收到
+   0x10 且 `safety_state == 1`；已在 Active 时 0x10 或 0x30 都能维持，但 0x10 明确给出
+   `safety_state != 1` 时立即退回 Ready。Ready/Active 超过 500 ms 无状态帧即断链。
+   握手阶段没有状态帧可依，改用「自上次合法接收 1000 ms」判失联。
+4. **控制安全闸（B5-4）**：`queue_control` 在闸门关闭时一律返回 false（`last_control_error()`
+   == "control gate disabled"），闸门默认关闭，只能由 `set_control_enabled(true)` 打开；
+   该函数只在调试构建（`#ifndef NDEBUG`）中生效，发布构建恒为 false——**生产二进制没有打开闸门的
+   代码路径**。不做运行时参数开关（Q3=A），避免联调期误开。
+5. **能力分支（B5-5）**：PC 的 HELLO 不再声明 CONTROL_SNAPSHOT 能力位（位 32），只声明
+   HELLO/HELLO_ACK/HEARTBEAT/ACK/ERROR（位 1、2、3、4、5）与 GIMBAL_ATTITUDE（位 48）。
+   收到 MCU HELLO 后：解析失败 → ERROR(LENGTH_MISMATCH)；`device_type != 0` → ERROR(DIRECTION)；
+   major ≠ 2 → HELLO_ACK(status=1 INCOMPATIBLE)；能力无交集 → HELLO_ACK(status=2 NO_CAPABILITY)；
+   否则 HELLO_ACK(status=0)。HELLO_ACK 非 0 时停留 HelloPending 并按退避重发。
+6. **SYSTEM_STATUS 放宽（B5-6）**：只对 §4.6 明确写出的 offset 7 保留字节拒收；诊断尾部
+   offset 23 / 47 / 48..51 与未知枚举值按协议忽略或映射（未知 mode→SAFETY、未知 source→NONE、
+   未知 safety_state→控制失联），不再整帧拒收。
+7. **帧头时间戳时钟域（B5-7）**：`TIMESTAMP_US` 一律来自 `step(now_ms)` 传入的单调毫秒时钟，
+   以 `now_ms * 1000` 写入；收到 0x30 时原样保留对端时间戳，同时记录本地接收时刻
+   `received_at_ms`，两者分开存放。`now_ms` 回退视为时钟违约，直接断链重建。
+8. **黄金向量入测（B5-8）**：`foray_mcu/test/data/robolink/golden_v0_2.txt`（sha256
+   `4a320bf1…c3755f`）原样拷贝到 `src/diesel_platform_core/test/link/data/`，
+   新增 `RoboLinkGoldenVector.*` 5 个用例逐条断言「应受/应拒」与关键字段。
+9. **`queue_control` 契约（B5-8）**：内部仍可能抛 `std::invalid_argument`，但公开契约是
+   bool：全部异常收敛为 false，原因写入 `last_control_error()`（Q5=A）。
+10. **握手退避（Q2）**：初始 500 ms、×2、上限 5 s，收到任意合法帧重置。
+    常量 `kHelloPendingInitialDelayMs` / `kHelloPendingMaxDelayMs`，构造里不得出现裸数字。
+    数值来源：§5.1 判活周期 500 ms 的整数倍，保证退避不会与判活周期错拍；
+    可在实机联调中调整，改动只动这两个常量。
+
+Reason:
+- PC 侧拒收固件合法帧比收下未知扩展字段更危险：`pc_control_extended` 56 B 一旦被拒，
+  整帧（含同一帧内的状态反馈）都会被丢弃；§7.1 的「超长截断读取」正是为此。
+- 消息体校验放在 `decode_frame` 而同时作用于 `encode_frame`，两侧口径唯一，避免
+  「本机能发、对端必拒」。
+- 判活只认状态类帧，是因为 ACK/HEARTBEAT 只证明 USB 还在，不证明 MCU 的状态机还活着；
+  只凭 ACK 维持 Active 会让 PC 在 MCU 已停发状态时继续下发控制。
+- 安全闸默认关闭 + 编译期放行，是「默认安全、联调需显式构建」的最小代价方案。
+
+Alternatives:
+- 长度精确相等 + 白名单扩展长度：每次固件加字段都要双端同步改表，实机联调必然踩坑；
+- 消息体校验只放接收侧：发送侧仍能构造非法帧，问题会推迟到对端才暴露；
+- 安全闸做运行时参数（ROS 参数/环境变量）：联调期误开的风险高于便利性（Q3）；
+- `queue_control` 改为 `throw` 或返回错误码枚举：调用方已有 bool 契约，改动面大而收益小（Q5）。
+
+Rejected:
+- 把 NaN 校验推广到所有浮点字段：未启用子系统的字段可能是未初始化垃圾值，会误拒合法帧（Q1）；
+- 用 ACK 或 HEARTBEAT 维持 Active 并另加宽限：与 §5.1「状态帧 500 ms 周期」口径冲突；
+- 在消息层校验 HELLO 的 major/minor：版本不一致要走到 ACK 协商，而不是静默丢帧。
+
