@@ -13,6 +13,8 @@
 /// - 回复按 `recv` 分批收齐直到 `NLMSG_DONE` 或 `NLMSG_ERROR`
 /// ACK，不假定一次收完
 ///   （旧实现单次 8 KiB `recv` 后忽略剩余）；
+/// - 报文长度必须先过 `valid_message_length`：`nlmsg_len` 小于头长、或大于本次
+///   读到的字节数，都视为畸形报文直接失败，绝不按该长度去解引用属性；
 /// - 等待最多 `timeout`，超时返回 `kTimeout`（常发生在回环口探测阻塞时）。
 
 #include <chrono>
@@ -47,6 +49,23 @@ Result<void> map_errno(int error, const std::string &what);
 /// 构造一条带 `NLM_F_ACK` 的请求头。
 void fill_request_header(nlmsghdr &header, std::uint16_t type,
                          std::uint16_t flags, std::uint32_t seq);
+
+/**
+ * @brief 校验一条 netlink 报文的长度字段，防止按畸形长度越界解读。
+ *
+ * 三类畸形报文在这一步就被拦下（`await_netlink_ack` 对批内每条报文都调用，
+ * 与 seq 是否匹配无关——畸形报文会让游标按伪造长度前进，后续报文全部错位）：
+ * - 长度越界：`nlmsg_len` < `sizeof(nlmsghdr)`，或 > 本批剩余字节数；
+ * - 类型与长度不匹配：`NLMSG_ERROR` 的 `nlmsg_len` 装不下 `nlmsgerr`；
+ * - 嵌套属性越界（`RTM_NEWLINK`/`RTM_NEWADDR` 等带 `rtattr` 列表的报文）：
+ *   属性链任意一步 `rta_len` < `sizeof(rtattr)` 或超出报文尾部，或剩余字节
+ *   不足以容纳完整属性头（属性头踩到边界）。
+ *
+ * @param message   指向报文的游标
+ * @param remaining 本批数据中从 `message` 起还剩多少字节
+ * @return 报文自洽时返回 true；畸形返回 false，调用方应直接失败
+ */
+bool valid_message_length(const nlmsghdr *message, std::size_t remaining);
 
 /**
  * @brief 等待一条请求的最终应答。

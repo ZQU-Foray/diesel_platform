@@ -158,6 +158,30 @@ TEST(RollbackStackTest, FailedAddIpv4UndoesWholeChain) {
     EXPECT_EQ(undo, expected);
 }
 
+TEST(RollbackStackTest, RollbackIsIdempotentWhenReplayed) {
+    // 上层重试时会把同一份 intent 再跑一遍：失败与回滚已经撤干净，
+    // 第二次执行的动作序列必须与第一次完全一致（不残留半套配置，
+    // 也不会因为「已经改过」而少做或多做）。
+    // 选加地址失败：它既让执行段保持最长，又不会触发 MTU 的降级分支
+    //（set_mtu 失败是 warning + continue，整轮仍是「成功」）。
+    ScriptedBackend first;
+    first.fail_prefix = "add_ipv4";
+    const auto failed = ensure_link(full_intent(), bare_topology(), first);
+    ASSERT_TRUE(failed.ok());
+    ASSERT_FALSE(failed.value().ok);
+
+    ScriptedBackend second;
+    second.fail_prefix = "add_ipv4";
+    const auto again = ensure_link(full_intent(), bare_topology(), second);
+    ASSERT_TRUE(again.ok());
+    EXPECT_FALSE(again.value().ok);
+    EXPECT_EQ(first.calls, second.calls);
+    // 两次都停在同一个失败点，且都以 delete_bridge 收尾：说明回滚是可重放的。
+    ASSERT_FALSE(first.calls.empty());
+    EXPECT_EQ(first.calls.back(), "delete_bridge br-camera");
+    EXPECT_EQ(second.calls.back(), "delete_bridge br-camera");
+}
+
 TEST(RollbackStackTest, FailedSlaveRestoresPreviousBridge) {
     // 抢桥场景：把端口从 br-old 抢到 br-camera 时失败，桥侧已经改过 MTU，
     // 回滚必须逐项撤销，且绝不能把端口 clear_slave 成裸网卡。
