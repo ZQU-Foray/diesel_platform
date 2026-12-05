@@ -28,6 +28,7 @@ constexpr std::uint16_t kHostPointPort = 56301;
 constexpr std::uint16_t kHostImuPort = 56401;
 constexpr std::uint16_t kHostLogPort = 56501;
 
+// 0o600：仅属主可读写；生成物含雷达/主机 IP 与配置，不对外开放。
 constexpr mode_t kPrivateFileMode = 0600;
 
 std::string sanitize(const std::string& ip) {
