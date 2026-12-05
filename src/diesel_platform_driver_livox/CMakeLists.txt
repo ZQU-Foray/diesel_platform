@@ -33,6 +33,7 @@ set(DIESEL_LIVOX_CORE_SOURCES
     src/livox/frame_assembler.cpp
     src/livox/config_json.cpp
     src/livox/livox_control.cpp
+    src/livox/livox_async_control.cpp
 )
 
 set(DIESEL_LIVOX_BACKEND_SOURCES
@@ -151,6 +152,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/livox/frame_assembler_test.cpp
         test/livox/lidar_test.cpp
         test/livox/livox_control_test.cpp
+        test/livox/async_control_test.cpp
     )
     target_include_directories(diesel_platform_driver_livox_tests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

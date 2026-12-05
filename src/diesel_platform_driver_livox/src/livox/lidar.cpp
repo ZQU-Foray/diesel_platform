@@ -424,20 +424,44 @@ Result<void> LidarImpl::recover_locked() {
 Result<void> LidarImpl::configure_locked() {
     const std::uint32_t handle = handle_.load(std::memory_order_relaxed);
     Result<void> last_error = make_error(ErrorCode::kSdkError, "Livox 设备配置未执行");
+    // 首轮之前没有失败可报，用 last_error 是否为空来区分「首轮」与「上一轮失败」。
+    bool first_round = true;
+    bool mode_ok = false;
+    bool type_ok = false;
+    bool pattern_ok = false;
 
+    // 每轮只重发**失败的那条**命令：成功后不再重复下发。
+    // 修 B7-5 之后每条命令都要等雷达异步应答（最长 kControlTimeout），
+    // 若仍像旧实现那样无条件重发三条，最坏要等 3 × 5 × 800 ms；
+    // 逐条重试后最坏只为真正失败的命令付出等待。
     for (int attempt = 0; attempt < kConfigAttempts; ++attempt) {
-        const Result<void> mode = api_->set_work_mode(handle, kWorkModeNormal);
-        const Result<void> type = api_->set_point_data_type(handle, data_type_value());
-        const Result<void> pattern = api_->set_scan_pattern(handle, scan_pattern_value());
-
-        if (mode.ok() && type.ok() && pattern.ok()) {
+        if (!first_round) {
+            last_vendor_code_.store(last_error.error().vendor_code, std::memory_order_relaxed);
+            sleep_milliseconds(kConfigRetryMs);
+        }
+        first_round = false;
+        if (!mode_ok) {
+            last_error = api_->set_work_mode(handle, kWorkModeNormal);
+            mode_ok = last_error.ok();
+        }
+        if (!type_ok) {
+            const Result<void> type = api_->set_point_data_type(handle, data_type_value());
+            if (!type.ok()) {
+                last_error = type;
+            }
+            type_ok = type.ok();
+        }
+        if (!pattern_ok) {
+            const Result<void> pattern = api_->set_scan_pattern(handle, scan_pattern_value());
+            if (!pattern.ok()) {
+                last_error = pattern;
+            }
+            pattern_ok = pattern.ok();
+        }
+        if (mode_ok && type_ok && pattern_ok) {
             last_error = Result<void>();
             break;
         }
-
-        last_error = !mode.ok() ? mode : (!type.ok() ? type : pattern);
-        last_vendor_code_.store(last_error.error().vendor_code, std::memory_order_relaxed);
-        sleep_milliseconds(kConfigRetryMs);
     }
 
     if (!last_error.ok()) {

@@ -173,6 +173,55 @@ TEST_F(LidarTest, ReadTimeoutAndNoData) {
     EXPECT_EQ(imu_read.error().code, ErrorCode::kNoData);
 }
 
+/// @brief 同步码成功、雷达异步拒绝时，`start()` 必须失败而不是当成配置成功（B7-5）。
+TEST_F(LidarTest, StartFailsWhenRadarRejectsConfigCommand) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.150";
+    const std::uint32_t handle = ipv4_to_handle(ip);
+    auto lidar = make_device(make_config(ip, "lidar"), api);
+    ASSERT_NE(lidar, nullptr);
+
+    // 配置命令在 start() 里下发（open() 只做绑定与资源准备）。
+    ASSERT_TRUE(lidar->open().ok());
+    api->emit_info(handle, kMid360, "SN-REJECT", ip);
+
+    // 每条命令都失败：5 次重试都试过之后才放弃。
+    api->async_control_failures = 100;
+    const Result<void> started = lidar->start();
+    ASSERT_FALSE(started.ok());
+    EXPECT_EQ(started.error().code, ErrorCode::kSdkError);
+    EXPECT_NE(started.error().message.find("设备配置失败"), std::string::npos);
+    EXPECT_NE(started.error().message.find("被雷达拒绝"), std::string::npos);
+    EXPECT_EQ(lidar->state(), hal::DeviceState::kError);
+    EXPECT_EQ(lidar->stats().sdk_errors, 1U);
+    EXPECT_EQ(lidar->stats().last_error_vendor_code, 3);
+    // 逐条重试：5 轮 × 3 条命令各失败一次，总计 15 次下发。
+    EXPECT_EQ(api->control_calls, 15);
+    EXPECT_EQ(api->last_async_failure, "SetLivoxLidarScanPattern");
+}
+
+/// @brief 只失败一次的命令：重试后成功，且成功后不再重复下发。
+TEST_F(LidarTest, RetriesOnlyFailedConfigCommand) {
+    auto api = std::make_shared<test::MockLivoxApi>();
+    const std::string ip = "192.168.1.151";
+    const std::uint32_t handle = ipv4_to_handle(ip);
+    auto lidar = make_device(make_config(ip, "lidar"), api);
+    ASSERT_NE(lidar, nullptr);
+
+    ASSERT_TRUE(lidar->open().ok());
+    api->emit_info(handle, kMid360, "SN-RETRY", ip);
+
+    // 第 1 轮：mode 被拒，type/pattern 照发（1+1+1）；第 2 轮只重发 mode（+1）。
+    api->async_control_failures = 1;
+    ASSERT_TRUE(lidar->start().ok());
+    EXPECT_EQ(lidar->state(), hal::DeviceState::kStreaming);
+
+    EXPECT_EQ(api->control_calls, 4);
+    EXPECT_EQ(api->work_mode, 0x01);
+    EXPECT_EQ(api->point_data_type, 0x01);
+    EXPECT_EQ(api->scan_pattern, 0x00);
+}
+
 TEST_F(LidarTest, BindsInfoByIpWhenHandleDiffers) {
     auto api = std::make_shared<test::MockLivoxApi>();
     const std::string ip = "192.168.1.106";
