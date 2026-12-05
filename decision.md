@@ -845,3 +845,43 @@ Decision:
 Reason: 频率不可用可以降级，但现场必须区分型号不支持与实际读取错误。
 不改变公共HAL接口、默认时间源或跨设备时钟语义。日期作为独立新条目记录，
 不把本次修订插入2026-10旧条目造成时间歧义。
+
+## 2026-12-05 HIK PTP / 去抖节点类型口径（B7-1 / B7-2）
+
+Context: 海康驱动在配置期按**错误的写接口类型**访问两个 MVS 节点，失败被当成「相机不支持」静默掉：
+- `GevIEEE1588` 是 GenICam **枚举**（`Off`/`On`），原实现用 `SetBoolValue` 写 → MVS 以节点类型不符拒绝；
+  失败又被 `apply_optional_nodes` 的「只计 `optional_errors`」吞掉，于是
+  `GevIEEE1588Status` 永远不是 `Slave`，`TimestampSync::kPtp` 分支不可达，PTP 时间戳实际从未生效。
+- `LineDebouncerTime` 是 **Integer**（µs），原实现用 `SetFloatValue` 写 → 配置期该写入位于
+  `apply_trigger` 的必需路径，SDK 拒绝后整个 `open()` 失败，线路触发配置不可用。
+
+Decision:
+- PTP：`enable_ptp=true` 时用 `SetEnumValueByString("On")`；`enable_ptp=false` 时**不写**
+  （该字段默认 false，硬写 `Off` 只会给每台相机多一次无收益的写；设备残留状态见实机验证清单）。
+- 去抖：统一走 `set_int(LineDebouncerTime, llround(µs))`；HAL 的 `debounce_us` 与节点同单位（µs），
+  **不做比例换算**；负值 / NaN / Inf 报 `kInvalidArgument`；`apply_tuning` 内层空值仍写 0。
+- 可选节点写失败**维持「只计 `optional_errors`、不阻断 open」契约**（USB3 相机确实没有 `Gev*` 节点，
+  且 `config_mapping_test.cpp` 的 `OptionalNodeFailuresAreCountedNotFatal` 已固化该行为），
+  但不再静默：失败时把「节点名 + 错误码 + vendor code」写 stderr，供现场日志定位。
+  **不改 `hal::SensorStats`**（属 HAL 公共结构，B4 契约范围）。
+- 不在线探测节点类型：MVS 无统一 `GetNodeType` 便捷口，每台相机多一次往返不划算。
+
+Reason: 节点类型由 GenICam 与海康 SFNC 规定，本地无法用 SDK 验证，但「按错误接口写」在任何
+固件上都只会失败；改成按节点真实类型写，同时让失败可诊断，才能在无实机时也保证行为可预测。
+测试侧用 mock 强制节点类型，使这类「写错接口」在无 SDK 的 OFF 构建里也能被复现和拦截。
+
+Alternatives:
+- `enable_ptp=false` 时显式写 `Off`：能清掉设备残留的 PTP 状态，但给最常见配置增加一次 I/O；
+- PTP 写失败直接让 `open()` 失败（仅 USB3 例外）：诊断更强，但要引入 transport 分支判断，
+  且推翻既有「可选节点不致命」契约，超出驱动批次范围。
+
+Rejected:
+- 在 `apply_*` 前逐个 `get_*` 探测节点类型再分派：I/O 成本换来的健壮性有限，且探测本身也会失败；
+- 扩展 `hal::SensorStats` 增补字段：属 HAL 公共 API 变更，需单独决策留痕。
+
+待实机确认（本地无 MVS SDK / 无相机）：
+- `GevIEEE1588` 的实际 NodeType 与可写字符串是否恰为 `Off`/`On`；
+- `GevIEEE1588Status` 中从钟状态的枚举字符串是否恰为 `Slave`；
+- `LineDebouncerTime` 的 NodeType / 单位（µs）/ `Inc` / Min-Max，四舍五入后是否需要 clamp；
+- USB3 机型是否确实没有 `GevIEEE1588`；
+- `enable_ptp=false` 打开相机时设备的 PTP 残留状态。

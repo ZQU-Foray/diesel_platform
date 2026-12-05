@@ -354,7 +354,7 @@ Result<void> CameraImpl::read(FrameLease<ImageFrame>& out, time::Duration timeou
 | `trigger.activation` | `TriggerActivation` | `SetEnumValueByString` | 用字符串（`RisingEdge`/`FallingEdge`/`LevelHigh`/`LevelLow`）避开型号枚举差异 |
 | `trigger.debounce_us` | `LineDebouncerTime` | `SetIntValueEx` | 已由 binder 映射；该节点是**整型**（µs），HAL 的 `debounce_us` 同为 µs，写入时 `llround` 就近取整、不做比例换算；负值/NaN/Inf 报 `kInvalidArgument` |
 | `sdk_node_count` | —（函数） | `MV_CC_SetImageNodeNum` | 必须在 `StartGrabbing` 之前 |
-| `enable_ptp` | `GevIEEE1588` | `SetBoolValue` | 仅 GigE；USB3 配 PTP → `kNotSupported` |
+| `enable_ptp` | `GevIEEE1588` | `SetEnumValueByString("On")` | 仅 GigE；`GevIEEE1588` 是**枚举**（`Off`/`On`）不是布尔；`enable_ptp=false` 不写（设备默认关）；USB3 无该节点 → 只计 `optional_errors` 并打 stderr 诊断，不阻断 open |
 | `buffer_count` | —（HAL 帧池） | — | 槽数 `max(2, buffer_count)` |
 | `pool_memory_limit_bytes` | —（HAL 帧池） | — | 0 表示不限制；超限时 `kQueueFull` |
 | `packet_size` | `GevSCPSPacketSize` | `SetIntValueEx` | 0 表示不改；非 0 时先用 `MV_CC_GetOptimalPacketSize` 做上限提示 |
