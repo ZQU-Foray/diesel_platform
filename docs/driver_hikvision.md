@@ -635,4 +635,39 @@ HIL 验收（2026-10-24，MV-CS004-10GC / `DB0985207` / `169.254.114.9`）：
 - **已实机核对**：`MV_CC_EnumDevicesEx2` 不需要 `strManufacturerName` 过滤，
   传 `nullptr` 即可；PTP 状态节点 `GevIEEE1588Status` 在非 PTP 场景返回 `"Off"`；
 - 待确认：拔插恢复的实机行为（`recover()` 退避逻辑有单测覆盖，但未做物理拔插）；
+- 待确认：`GevIEEE1588` / `GevIEEE1588Status` / `LineDebouncerTime` 的节点类型与取值、
+  kPtp 时钟域；清单见 §15（B7-1 / B7-2 / B7-8）；
 - 待确认：30 分钟长跑的 `packets_dropped` / 重连计数是否需要额外告警阈值。
+
+## 15. B7 驱动批次的实机验证清单（本地无 MVS SDK / 无相机，全部待核对）
+
+以下每一项都在单测（mock 强制节点类型）覆盖了「按正确类型写」，但**节点真实类型与单位
+只能上实机确认**；确认前不要把本批的行为当作实机保证。
+
+### 15.1 PTP（B7-1）
+
+| # | 待核对项 | 方法 | 期望 / 失败时的处置 |
+|---|---|---|---|
+| P1 | `GevIEEE1588` 的 NodeType 与可写字面量 | MVS 客户端节点树，或 `camera_dump --list-nodes`（若已实现）；同时 `SetEnumValueByString` 试写 `Off` / `On` | 期望 Enumeration，字面量恰为 `Off`/`On`；若不是，改 `mvs_nodes.cpp` 里的字面量并同步本节 |
+| P2 | `GevIEEE1588Status` 从钟状态的字符串 | 开启 PTP（`enable_ptp=true` + 交换机能透传 Sync），读 `GevIEEE1588Status` | 期望恰好 `Slave`；若为 `Passive`/`Master` 需确认 `query_ptp_slave()` 的判据 |
+| P3 | USB3 机型是否确实没有 `GevIEEE1588` | 用 USB3 相机 `enable_ptp=true` 打开 | 期望 open 成功、`stats().optional_errors >= 1`，stderr 有 `[hikvision] 可选节点 GevIEEE1588 写入失败` |
+| P4 | `enable_ptp=false` 打开相机时设备的 PTP 残留状态 | 先 `enable_ptp=true` 让设备成为 Slave，再以 `enable_ptp=false` 重启进程打开，读 `GevIEEE1588Status` | 期望 `Off`（设备掉电复位）；若仍为 `Slave`，需评估是否改回「显式写 Off」（decision.md 的 Alternatives） |
+| P5 | 失败诊断是否可见 | 用 USB3 相机或断开的 GigE 链路打开，检查 stderr 与 `stats().optional_errors` | 期望有节点名 + `code` + `vendor=` 一行；计数与失败次数一致 |
+
+### 15.2 去抖（B7-2）
+
+| # | 待核对项 | 方法 | 期望 / 失败时的处置 |
+|---|---|---|---|
+| D1 | `LineDebouncerTime` 的 NodeType / 单位 / Inc / 范围 | MVS 客户端节点树；`camera_dump` 打印节点属性 | 期望 Integer、单位 µs、`Inc = 1`、范围与 `camera.trigger_debounce_us` schema 一致 |
+| D2 | 四舍五入后是否需要 clamp | 配 `camera.trigger_debounce_us = 999999999` 打开 | 期望得到明确的 `kInvalidArgument`（本批不做 clamp）或 SDK 的 range 错误，不能静默截断 |
+| D3 | 实际生效值 | 配 `camera.trigger_debounce_us = 50.6`，读回节点 | 期望读回 `51`（µs） |
+
+### 15.3 PTP 时间戳时钟域（B7-8，B7-1 修好后才可达）
+
+| # | 待核对项 | 方法 | 期望 / 失败时的处置 |
+|---|---|---|---|
+| T1 | 设备时间戳是否真在 PTP 时基 | `enable_ptp=true` 成为 Slave 后，`camera_dump --frames 100` 打印 `stamp` / `device_time_ns`，与主机 `CLOCK_REALTIME` 同时刻对比 | 期望 `kPtp` 路径与主机墙钟差 < 1 ms 且**单调跟随**；若差值是固定偏移，说明设备 PTP 从钟未同步主机 grandmaster |
+| T2 | 相对时基（无 GNSS） | 只在一台交换机内做 PTP，长时间（10 min）采样 | 期望差值稳定（无漂移）；漂移说明主机/设备 tick 频率补偿未生效 |
+| T3 | `nDevTimeStampHigh/Low` 的单位与回绕 | 高频取帧 10 min，观察 `device_time_ns` | 期望 64 位不回绕、相邻帧间隔与帧率一致（±1 tick）；若回绕需改 `timestamp.cpp` 的高低位拼接 |
+| T4 | `TimestampTickFrequency` 与 `GevTimestampTickFrequency` 的取值 | 读回两个节点 | 两值不同时以 `GevTimestampTickFrequency` 为准（GigE 设备用 GV timestamp）；确认 `timestamp.cpp` 的选择顺序 |
+| T5 | 时钟域切换瞬间 | 运行中把 `GevIEEE1588` 从 Off 切到 On（需重启取流） | 期望 `sync` 从 `kHostReceive`/`kDeviceCalibrated` 变到 `kPtp`，且帧时间内无跳变；跳变需要下游按 `sync` 分行统计 |
