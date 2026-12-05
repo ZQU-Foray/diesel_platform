@@ -233,8 +233,7 @@ class MockMvsApi final : public detail::MvsApi {
         return Result<void>();
     }
 
-    void register_exception(void* handle, detail::ExceptionCallback callback,
-                            void* user) override {
+    void register_exception(void* handle, detail::ExceptionCallback callback, void* user) override {
         static_cast<void>(handle);
         register_exception_calls.fetch_add(1);
         record("register_exception");
@@ -243,8 +242,7 @@ class MockMvsApi final : public detail::MvsApi {
         exception_user = user;
     }
 
-    Result<void> set_int(void* handle, std::string_view node_name,
-                        std::int64_t value) override {
+    Result<void> set_int(void* handle, std::string_view node_name, std::int64_t value) override {
         static_cast<void>(handle);
         return record_write(node_name, "int", std::to_string(value));
     }
@@ -276,8 +274,8 @@ class MockMvsApi final : public detail::MvsApi {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = float_values.find(node_name);
         if (it == float_values.end()) {
-            return Result<double>(make_error(
-                ErrorCode::kSdkError, "mock: 未配置 float 节点 " + std::string(node_name)));
+            return Result<double>(make_error(ErrorCode::kSdkError,
+                                             "mock: 未配置 float 节点 " + std::string(node_name)));
         }
         return Result<double>(it->second);
     }
@@ -295,8 +293,8 @@ class MockMvsApi final : public detail::MvsApi {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = bool_values.find(node_name);
         if (it == bool_values.end()) {
-            return Result<bool>(make_error(
-                ErrorCode::kSdkError, "mock: 未配置 bool 节点 " + std::string(node_name)));
+            return Result<bool>(make_error(ErrorCode::kSdkError,
+                                           "mock: 未配置 bool 节点 " + std::string(node_name)));
         }
         return Result<bool>(it->second);
     }
@@ -411,8 +409,7 @@ class MockMvsApi final : public detail::MvsApi {
         }
         std::lock_guard<std::mutex> lock(mutex_);
         events.emplace_back("set:" + std::string(node_name));
-        writes.push_back(
-            NodeWrite{std::string(node_name), std::string(kind), std::move(value)});
+        writes.push_back(NodeWrite{std::string(node_name), std::string(kind), std::move(value)});
         return Result<void>();
     }
 
