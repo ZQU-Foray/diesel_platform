@@ -271,5 +271,83 @@ TEST(ConfigBinderTest, CameraRejectsInvertedAutoRanges) {
     EXPECT_FALSE(bind_camera_config(gain).ok());
 }
 
+TEST(ConfigBinderTest, CameraSchemaDefaultsToNoHotReloadAndGatesLiveKeys) {
+    const param::ParamSchema schema = make_camera_param_schema();
+
+    // 安全默认：未显式放行的键一律不可热改，热改会被 ParamStore 拒绝而不是
+    // 静默接受后永不生效。
+    for (const auto& spec : schema.specs()) {
+        if (spec.name == "camera.serial" || spec.name == "camera.transport" ||
+            spec.name == "camera.buffer_count" || spec.name == "camera.trigger_mode") {
+            EXPECT_FALSE(spec.hot_reloadable) << spec.name;
+        }
+    }
+
+    // 真正能经 Camera::apply 下发的字段显式放行。
+    for (const char* name : {"camera.frame_rate_hz", "camera.exposure_us", "camera.gain_db",
+                             "camera.exposure_auto", "camera.timestamp_source",
+                             "camera.trigger_debounce_us", "camera.frame_id"}) {
+        const auto hot = tuning_key_spec(schema, name);
+        ASSERT_TRUE(hot.has_value()) << name;
+        EXPECT_TRUE(*hot) << name;
+    }
+
+    EXPECT_FALSE(tuning_key_spec(schema, "camera.not_a_key").has_value());
+}
+
+TEST(ConfigBinderTest, HotReloadOfNonTuningKeyIsRejectedByStore) {
+    const param::ParamSchema schema = make_camera_param_schema();
+    param::ParamStore store(schema);
+    param::ParamValueMap values{{"camera.serial", param::ParamValue("DA123")}};
+    ASSERT_TRUE(store.apply(values, param::ParamUpdateOrigin::kInitialLoad).ok());
+
+    param::ParamValueMap change{{"camera.serial", param::ParamValue("DA456")}};
+    const param::ParamResult result =
+        store.apply(change, param::ParamUpdateOrigin::kHotReload);
+    ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.errors().front().code, param::ParamErrorCode::kNotHotReloadable);
+}
+
+TEST(ConfigBinderTest, BindCameraTuningMapsLiveKeys) {
+    const param::ParamSchema schema = make_camera_param_schema();
+    std::vector<param::ParamManager::ParamChange> changes;
+    auto add = [&changes](const char* name, param::ParamValue value) {
+        changes.push_back(param::ParamManager::ParamChange{name, param::ParamValue{}, value});
+    };
+    add("camera.exposure_us", param::ParamValue(2500.0));
+    add("camera.gain_db", param::ParamValue(-1.0)); // 哨兵：清除增益上限
+    add("camera.timestamp_source", param::ParamValue("host_receive"));
+    add("camera.allow_unsynced_stamp", param::ParamValue(true));
+    add("lidar.port", param::ParamValue(57000)); // 非相机键：忽略
+
+    const Result<CameraTuning> result = bind_camera_tuning(schema, changes);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+
+    const CameraTuning& tuning = result.value();
+    ASSERT_TRUE(tuning.exposure_us.has_value());
+    ASSERT_TRUE(tuning.exposure_us->has_value());
+    EXPECT_DOUBLE_EQ(**tuning.exposure_us, 2500.0);
+    ASSERT_TRUE(tuning.gain_db.has_value());
+    EXPECT_FALSE(tuning.gain_db->has_value());
+    ASSERT_TRUE(tuning.timestamp_source.has_value());
+    EXPECT_EQ(*tuning.timestamp_source, TimestampSource::kHostReceive);
+    ASSERT_TRUE(tuning.allow_unsynced_stamp.has_value());
+    EXPECT_TRUE(*tuning.allow_unsynced_stamp);
+    EXPECT_FALSE(tuning.frame_rate_hz.has_value());
+}
+
+TEST(ConfigBinderTest, BindCameraTuningRejectsWholeBatchOnNonLiveKey) {
+    const param::ParamSchema schema = make_camera_param_schema();
+    const std::vector<param::ParamManager::ParamChange> changes{
+        {"camera.exposure_us", param::ParamValue{}, param::ParamValue(2500.0)},
+        {"camera.serial", param::ParamValue{}, param::ParamValue("DA456")},
+    };
+
+    const Result<CameraTuning> result = bind_camera_tuning(schema, changes);
+    ASSERT_FALSE(result.ok());
+    EXPECT_NE(result.error().message.find("camera.serial"), std::string::npos);
+    EXPECT_NE(result.error().message.find("not hot reloadable"), std::string::npos);
+}
+
 } // namespace
 } // namespace diesel::platform::hal
