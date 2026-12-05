@@ -100,7 +100,7 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 | `camera.trigger_mode` | enum `off\|software\|line0..line3` | `off` | streaming | `TriggerMode` |
 | `camera.trigger_activation` | enum `rising\|falling\|level_high\|level_low` | `rising` | streaming | `TriggerActivation` |
 | `camera.trigger_source` | enum `software\|line0..line3` | 空 | streaming | `TriggerSource` |
-| `camera.trigger_debounce_us` | double | 空 | live | `LineDebouncerTime` |
+| `camera.trigger_debounce_us` | double | 空 | live | `LineDebouncerTime`（整型 µs，就近取整） |
 
 `trigger_software`（命令，不是配置）由 HAL 的
 `Camera::trigger()` 暴露，见 §5。它在 conf 里**没有**对应键。

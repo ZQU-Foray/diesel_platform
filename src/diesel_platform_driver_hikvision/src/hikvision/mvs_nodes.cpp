@@ -1,5 +1,6 @@
 #include "mvs_nodes.hpp"
 
+#include <cmath>
 #include <limits>
 #include <string>
 
@@ -26,6 +27,27 @@ Result<void> set_optional_float(MvsApi& api, void* handle, std::string_view node
         return Result<void>();
     }
     return api.set_float(handle, node_name, *value);
+}
+
+/**
+ * @brief 写 `LineDebouncerTime`；该节点在 MVS/GenICam 是 **Integer**，单位 µs。
+ *
+ * HAL 侧 `TriggerConfig::debounce_us` / `CameraTuning::trigger_debounce_us` 已经是微秒，
+ * 与节点单位一致，因此只做取整、不做比例换算。整数节点没有小数位，
+ * 用 `llround`（就近取整，远离零）而不是截断，避免 0.6 µs 被静默写成 0。
+ */
+Result<void> set_debounce_us(MvsApi& api, void* handle, double value_us) {
+    if (!std::isfinite(value_us) || value_us < 0.0) {
+        return Result<void>(
+            make_error(ErrorCode::kInvalidArgument,
+                       "camera.trigger.debounce_us 必须是非负有限值（µs），当前不可转换为整数"));
+    }
+    // LineDebouncerTime 的取值上限远小于 int64；这里只防御把无穷/超大值转成 UB。
+    if (value_us > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+        return Result<void>(make_error(ErrorCode::kInvalidArgument,
+                                       "camera.trigger.debounce_us 超出整数范围（µs）"));
+    }
+    return api.set_int(handle, node::kLineDebouncerTime, std::llround(value_us));
 }
 
 /// @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示不支持。
@@ -215,7 +237,13 @@ Result<void> apply_trigger(MvsApi& api, void* handle, const hal::CameraConfig& c
         !status.ok()) {
         return status;
     }
-    return set_optional_float(api, handle, node::kLineDebouncerTime, config.trigger.debounce_us);
+    if (!config.trigger.debounce_us.has_value()) {
+        return Result<void>();
+    }
+    if (auto status = set_debounce_us(api, handle, *config.trigger.debounce_us); !status.ok()) {
+        return status;
+    }
+    return Result<void>();
 }
 
 /// @brief GigE 调优与 PTP：现场网卡差异大，写失败只计数，不阻断 open。
@@ -352,8 +380,8 @@ Result<void> apply_tuning(MvsApi& api, void* handle, const hal::CameraTuning& tu
 
     if (tuning.trigger_debounce_us.has_value()) {
         const auto& debounce = *tuning.trigger_debounce_us;
-        if (auto status = api.set_float(handle, node::kLineDebouncerTime, debounce.value_or(0.0));
-            !status.ok()) {
+        // 内层空 = 明确写 0（不是跳过）：运行期把去抖清回设备默认的零时延。
+        if (auto status = set_debounce_us(api, handle, debounce.value_or(0.0)); !status.ok()) {
             return status;
         }
     }

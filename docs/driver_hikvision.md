@@ -352,7 +352,7 @@ Result<void> CameraImpl::read(FrameLease<ImageFrame>& out, time::Duration timeou
 | `trigger.mode = kSoftware` | `TriggerMode=On` + `TriggerSource=Software` | 两次 `SetEnumValue` | 触发命令走 `Camera::trigger()` → `MV_CC_TriggerSoftwareExecute` |
 | `trigger.source` | `TriggerSource` | `SetEnumValue` | 显式覆盖由 `mode` 推导的值；binder 已校验一致性 |
 | `trigger.activation` | `TriggerActivation` | `SetEnumValueByString` | 用字符串（`RisingEdge`/`FallingEdge`/`LevelHigh`/`LevelLow`）避开型号枚举差异 |
-| `trigger.debounce_us` | `LineDebouncerTime` | `SetFloatValue` | 已由 binder 映射 |
+| `trigger.debounce_us` | `LineDebouncerTime` | `SetIntValueEx` | 已由 binder 映射；该节点是**整型**（µs），HAL 的 `debounce_us` 同为 µs，写入时 `llround` 就近取整、不做比例换算；负值/NaN/Inf 报 `kInvalidArgument` |
 | `sdk_node_count` | —（函数） | `MV_CC_SetImageNodeNum` | 必须在 `StartGrabbing` 之前 |
 | `enable_ptp` | `GevIEEE1588` | `SetBoolValue` | 仅 GigE；USB3 配 PTP → `kNotSupported` |
 | `buffer_count` | —（HAL 帧池） | — | 槽数 `max(2, buffer_count)` |
@@ -587,7 +587,8 @@ HIL 验收（2026-10-24，MV-CS004-10GC / `DB0985207` / `169.254.114.9`）：
 
 - `device_to_host_offset_ns` / `exposure_to_host_latency_ns` → `timestamp.cpp` 的
   `TimestampConfig`，`apply()` 可在运行期热改；
-- `trigger.debounce_us` → `LineDebouncerTime`，内层空值写 0；
+- `trigger.debounce_us` → `LineDebouncerTime`（整型 µs，`SetIntValueEx`，`llround` 取整），
+  内层空值写 0（明确清零，不是跳过）；
 - `Camera::trigger()` → `MV_CC_TriggerSoftwareExecute`，`diesel_hikvision_dump
   --trigger-software` 已实机验证。
 
