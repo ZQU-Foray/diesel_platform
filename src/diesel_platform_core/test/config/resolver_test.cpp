@@ -335,6 +335,103 @@ TEST(ConfigResolverTest, WidensIntToDouble) {
     EXPECT_DOUBLE_EQ(snapshot.values.at("camera.exposure_us").as_double(), 2000.0);
 }
 
+TEST(ConfigResolverTest, RejectsIncludeChainsDeeperThanLimit) {
+    test::TempConfigDir directory;
+    // include 路径相对"当前文件所在目录"解析，因此链文件放在根目录。
+    directory.write("f0.yaml", "include: f1.yaml\n");
+    directory.write("f1.yaml", "include: f2.yaml\n");
+    directory.write("f2.yaml", "include: f3.yaml\n");
+    directory.write("f3.yaml", "camera:\n  width: 1280\n");
+
+    ConfigDocument document;
+    document.add_layer("deep", directory.path() / "f0.yaml");
+    // 深度：f0=1、f1=2、f2=3、f3=4；上限 3 时在 f3 报错。
+    document.max_include_depth = 3;
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    const param::ParamResult result = resolver.load(document, env, snapshot);
+
+    ASSERT_FALSE(result.ok());
+    bool found_source_failure = false;
+    for (const auto& error : result.errors()) {
+        if (error.code == param::ParamErrorCode::kSourceFailure) {
+            found_source_failure = true;
+            EXPECT_NE(error.message.find("include depth exceeds limit"), std::string::npos);
+        }
+    }
+    EXPECT_TRUE(found_source_failure);
+}
+
+TEST(ConfigResolverTest, AcceptsIncludeChainWithinLimit) {
+    test::TempConfigDir directory;
+    directory.write("f0.yaml", "include: f1.yaml\n");
+    directory.write("f1.yaml", "include: f2.yaml\n");
+    directory.write("f2.yaml", "camera:\n  width: 1280\n");
+
+    ConfigDocument document;
+    document.add_layer("deep", directory.path() / "f0.yaml");
+    document.max_include_depth = 3;
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    ASSERT_TRUE(resolver.load(document, env, snapshot).ok());
+    EXPECT_EQ(snapshot.values.at("camera.width").as_int(), 1280);
+}
+
+TEST(ConfigResolverTest, DefaultDepthLimitRejectsSelfGrownChainWithoutCrashing) {
+    test::TempConfigDir directory;
+    // 1000 层链：远超默认上限 32，必须报错而不是递归到栈溢出。
+    constexpr int kChainLength = 1000;
+    for (int index = 0; index < kChainLength; ++index) {
+        const std::string next = "f" + std::to_string(index + 1) + ".yaml";
+        directory.write("f" + std::to_string(index) + ".yaml", "include: " + next + "\n");
+    }
+    directory.write("f" + std::to_string(kChainLength) + ".yaml", "camera:\n  width: 1\n");
+
+    ConfigDocument document;
+    document.add_layer("chain", directory.path() / "f0.yaml");
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    const param::ParamResult result = resolver.load(document, env, snapshot);
+
+    ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.errors().front().code, param::ParamErrorCode::kSourceFailure);
+    EXPECT_NE(result.errors().front().message.find("include depth exceeds limit 32"),
+              std::string::npos);
+}
+
+TEST(ConfigResolverTest, RejectsIncludeFilesBeyondLimit) {
+    test::TempConfigDir directory;
+    directory.write("f0.yaml", "include:\n  - f1.yaml\n  - f2.yaml\n");
+    directory.write("f1.yaml", "camera:\n  width: 640\n");
+    directory.write("f2.yaml", "camera:\n  width: 1280\n");
+
+    ConfigDocument document;
+    document.add_layer("wide", directory.path() / "f0.yaml");
+    // f0 占 1 个名额；上限 2 时 f2 超限。
+    document.max_include_files = 2;
+
+    const MapEnvProvider env;
+    const ConfigResolver resolver(make_schema());
+    ConfigSnapshot snapshot;
+    const param::ParamResult result = resolver.load(document, env, snapshot);
+
+    ASSERT_FALSE(result.ok());
+    bool found_source_failure = false;
+    for (const auto& error : result.errors()) {
+        if (error.code == param::ParamErrorCode::kSourceFailure) {
+            found_source_failure = true;
+            EXPECT_NE(error.message.find("include file count exceeds limit"), std::string::npos);
+        }
+    }
+    EXPECT_TRUE(found_source_failure);
+}
+
 TEST(ConfigToolTest, ValidateReturnsSnapshot) {
     test::TempConfigDir directory;
     const auto file = directory.write("shared.yaml", "camera:\n  width: 1280\n");
