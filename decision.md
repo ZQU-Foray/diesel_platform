@@ -922,3 +922,16 @@ Rejected:
 - 用 ACK 或 HEARTBEAT 维持 Active 并另加宽限：与 §5.1「状态帧 500 ms 周期」口径冲突；
 - 在消息层校验 HELLO 的 major/minor：版本不一致要走到 ACK 协商，而不是静默丢帧。
 
+测试计数口径（B5-4 的必然结果，不是回归）：
+- 依赖「闸门可放行」的 2 条用例——`RoboLinkHostLink.HandshakeStatusControlAndTimeout`、
+  `RoboLinkHostLink.InvalidSnapshotReturnsFalseInsteadOfThrowing`——在 Release（`NDEBUG`
+  定义）下调用 `GTEST_SKIP()` 自检跳过，Debug 下照常执行。
+- 因此 `ctest` 计数为：**Debug（!NDEBUG）= 全绿 N/N；Release（NDEBUG）= 全绿 N/N，
+  其中上述 2 条显示为 Skipped**（CTest 计数把它们算作 passed，另在
+  「The following tests did not run」列出）。CI 的 Release 矩阵出现这 2 条 skip 属于预期，
+  把「Release 少 2 条」当回归会误报。
+- 任何成员报「全绿」须给出构建类型与 `passed / failed / skipped` 三个数；Release 下的
+  skip 必须在交付里明确列出。
+- 安全语义不变：Release 下 `set_control_enabled` 仍是空操作、`control_enabled_` 恒 false，
+  生产二进制没有任何放行控制帧的路径。
+

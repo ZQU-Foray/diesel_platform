@@ -170,6 +170,16 @@ link::ControlSnapshot gimbal_only_control()
     return control;
 }
 
+// B5-4：生产构建（NDEBUG）下控制安全闸恒关，set_control_enabled 无副作用。
+// 依赖放行路径的用例在 Release 下自检跳过，避免 CI 的 Release 矩阵出现假红。
+constexpr bool kControlGateBypassAvailable =
+#ifndef NDEBUG
+    true;
+#else
+    false;
+#endif
+
+
 TEST(RoboLinkHostLink, HandshakeStatusControlAndTimeout)
 {
     TerminalPair terminal;
@@ -187,6 +197,9 @@ TEST(RoboLinkHostLink, HandshakeStatusControlAndTimeout)
     const auto hello = link::decode_hello_payload(
         hello_slot->payload.data(), hello_slot->payload.size());
     ASSERT_TRUE(hello.has_value());
+    if (!kControlGateBypassAvailable) {
+        GTEST_SKIP() << "控制安全闸在生产构建恒关（B5-4），本用例只在 !NDEBUG 下验证放行后的行为";
+    }
     EXPECT_EQ(hello->device_type, 1u);
     // §4.1 bit n ⇔ Type n：PC 只声明本仓实际处理的消息。
     EXPECT_EQ(hello->capabilities & (std::uint64_t{1} << 0x20), 0u);  // 不声明 CONTROL：PC 不下发控制前的默认能力集
@@ -436,6 +449,9 @@ TEST(RoboLinkHostLink, ControlGateIsClosedByDefault)
 TEST(RoboLinkHostLink, InvalidSnapshotReturnsFalseInsteadOfThrowing)
 {
     TerminalPair terminal;
+    if (!kControlGateBypassAvailable) {
+        GTEST_SKIP() << "控制安全闸在生产构建恒关（B5-4），本用例只在 !NDEBUG 下验证放行后的行为";
+    }
     ASSERT_TRUE(terminal.open());
     ::usleep(5000);  // 等内核把 termios 应用到 pty 两端的输出队列（实测有延迟）。
     link::UsbCdcPort port(terminal.path);

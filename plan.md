@@ -295,6 +295,8 @@ Commit: （首次提交）
 - [ ] 本仓能独立 `colcon build`（需在 ROS 2 环境/CI 验证）
 - [x] link 模块用例并入平台测试目标（本地 Debug 构建 234/234 通过，其中 RoboLink 48 个）
 - [x] RoboLink v0.2 协议对齐（B5）：载荷长度 ≥ 最小长度、消息体校验、判活只认状态帧、
-      控制安全闸默认关闭、HELLO 能力分支、SYSTEM_STATUS 放宽、黄金向量入仓（234/234 本地全绿）
+      控制安全闸默认关闭、HELLO 能力分支、SYSTEM_STATUS 放宽、黄金向量入仓
+      （Debug 234/234；Release 234/234，其中 2 条控制闸放行用例按 B5-4 自检 skip，
+      口径见 decision.md「测试计数口径」）
 - [ ] RoboLink v0.2 与 MCU 固件逐字节对账 + 实机联调（对账前不向硬件发控制指令）
 - [ ] CI 绿灯
