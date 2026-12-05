@@ -130,20 +130,39 @@ jobs:
 
   # ---- 独立 CMake 包构建与测试（不依赖 ROS） ----
   # L1 核心库必须能在没有 ROS 的环境中构建与测试，故单独设一个作业。
-  # 包不存在时跳过，保持空仓绿灯。
+  # 包不存在（下面 src/ 探测命中不到）时跳过，保持空仓绿灯。
   build-cmake:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: 检测是否存在独立 CMake 包
+      - name: 检测仓库布局
         id: detect
         shell: bash
         run: |
-          if [ -f diesel_platform/CMakeLists.txt ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
+          # 包树布局由 tree.md 固定为 src/<包名>。历史模板探测的是
+          # 平铺布局 `diesel_platform/CMakeLists.txt`，改目录结构之后该文件
+          # 永远不存在 —— 作业会以「成功」姿态整段跳过，等于没有 CI。
+          # 这里按 src/ 探测，并把「找不到任何包」判为失败：只有仓里确实
+          # 一个包都没有（模板意义上的空仓）才跳过。
+          found=false
+          pkg_count=0
+          for pkg in diesel_platform_core diesel_platform_driver_livox diesel_platform_driver_hikvision; do
+            if [ -f "src/$pkg/CMakeLists.txt" ]; then
+              found=true
+              pkg_count=$((pkg_count + 1))
+            fi
+          done
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "pkg_count=$pkg_count" >> "$GITHUB_OUTPUT"
+
+          if [ "$found" = "true" ]; then
+            echo "探测到 $pkg_count 个 CMake 包"
+          elif find . -name CMakeLists.txt -not -path './.git/*' -not -path './.dsh-tmp/*' | grep -q .; then
+            echo "::error::仓库内有 CMakeLists.txt，但 src/<包名>/CMakeLists.txt 一个也没探测到；" \
+                 "布局已漂移或探测路径与实际不符 —— 拒绝以「跳过」姿态通过"
+            exit 1
           else
-            echo "found=false" >> "$GITHUB_OUTPUT"
             echo "未发现独立 CMake 包，跳过。"
           fi
 
@@ -160,22 +179,26 @@ jobs:
           set -euo pipefail
           PREFIX="$PWD/build/cmake-prefix"
 
-          # 合并包：core + hal 一次构建/测试/安装
-          cmake -S diesel_platform -B build/platform \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-            -DDIESEL_PLATFORM_BUILD_TESTS=ON
-          cmake --build build/platform -j"$(nproc)"
-          ctest --test-dir build/platform --output-on-failure
-          cmake --install build/platform
+          # 核心包：core + hal + net + link 一次构建/测试/安装。
+          # 驱动包 find_package(diesel_platform_core)，故必须先 install 到 PREFIX。
+          if [ -f src/diesel_platform_core/CMakeLists.txt ]; then
+            cmake -S src/diesel_platform_core -B build/platform \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+              -DDIESEL_PLATFORM_BUILD_TESTS=ON
+            cmake --build build/platform -j"$(nproc)"
+            # -j8：测试临时文件已按 pid 唯一命名（B0-1），并行安全。
+            ctest --test-dir build/platform -j8 --output-on-failure
+            cmake --install build/platform
+          fi
 
           # 驱动包：SDK 默认 OFF，逐个探测；不存在则跳过
           for pkg in diesel_platform_driver_livox diesel_platform_driver_hikvision; do
-            if [ ! -f "$pkg/CMakeLists.txt" ]; then
+            if [ ! -f "src/$pkg/CMakeLists.txt" ]; then
               echo "跳过 $pkg（尚未落地）"
               continue
             fi
-            cmake -S "$pkg" -B "build/$pkg" \
+            cmake -S "src/$pkg" -B "build/$pkg" \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_INSTALL_PREFIX="$PREFIX" \
               -DCMAKE_PREFIX_PATH="$PREFIX" \
@@ -183,9 +206,100 @@ jobs:
               -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
               -DDIESEL_BUILD_DRIVER_LIVOX=OFF
             cmake --build "build/$pkg" -j"$(nproc)"
-            ctest --test-dir "build/$pkg" --output-on-failure
+            ctest --test-dir "build/$pkg" -j8 --output-on-failure
             cmake --install "build/$pkg"
           done
+
+  # ---- 真实 Hikvision MVS 编译与链接（不连接硬件） ----
+  # 只验证官方 MVS SDK 头部/库能被找到并链接进后端测试、安装导出无绝对 SDK 路径。
+  # 不安装厂商二进制包：由 workflow 级变量 DIESEL_MVS_ROOT 指向预装 SDK 目录；
+  # 变量为空则本作业跳过（与该步骤依赖的 MVS 一样，属于外部前置条件）。
+  build-cmake-hikvision-sdk:
+    runs-on: ubuntu-22.04
+    env:
+      DIESEL_MVS_ROOT: ${{ vars.DIESEL_MVS_ROOT }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检测 Hikvision 驱动包与 MVS SDK
+        id: detect
+        shell: bash
+        run: |
+          if [ ! -f src/diesel_platform_driver_hikvision/CMakeLists.txt ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "未发现 Hikvision 驱动包，跳过。"
+            exit 0
+          fi
+          if [ -z "${DIESEL_MVS_ROOT:-}" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 DIESEL_MVS_ROOT（仓库变量），无 MVS SDK，跳过。"
+            exit 0
+          fi
+          if [ ! -d "$DIESEL_MVS_ROOT" ]; then
+            echo "::error::DIESEL_MVS_ROOT=$DIESEL_MVS_ROOT 不存在"
+            exit 1
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "MVS SDK 根目录：$DIESEL_MVS_ROOT"
+
+      - name: Install dependencies
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+
+      - name: Build and install diesel_platform_core
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/diesel-prefix"
+          cmake -S src/diesel_platform_core -B build/platform \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=ON
+          cmake --build build/platform -j"$(nproc)"
+          ctest --test-dir build/platform -j8 --output-on-failure
+          cmake --install build/platform
+
+      - name: Build driver against Hikvision MVS
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/diesel-prefix"
+          cmake -S src/diesel_platform_driver_hikvision -B build/hikvision-on \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PREFIX" \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DDIESEL_BUILD_DRIVER_HIKVISION=ON \
+            -DDIESEL_HIKVISION_BUILD_TOOLS=OFF \
+            -DDIESEL_MVS_PROVIDER=SYSTEM \
+            -DDIESEL_MVS_ROOT="$DIESEL_MVS_ROOT" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=ON
+          cmake --build build/hikvision-on -j"$(nproc)"
+          ctest --test-dir build/hikvision-on -j8 --output-on-failure
+          cmake --install build/hikvision-on
+
+      - name: Verify link and export boundaries
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CORE_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_tests
+          BACKEND_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_backend_tests
+
+          # 契约：只有 backend 测试链接 MVS，core 测试保持零 SDK 依赖。
+          if ldd "$CORE_TESTS" | grep -qi 'MvCameraControl'; then
+            echo "core 测试不应链接 MVS SDK" >&2
+            exit 1
+          fi
+          ldd "$BACKEND_TESTS" | grep -qi 'MvCameraControl'
+
+          if grep -R "$DIESEL_MVS_ROOT" "$RUNNER_TEMP/diesel-prefix/lib/cmake"; then
+            echo "安装导出包含构建机绝对 SDK 路径" >&2
+            exit 1
+          fi
 
   # ---- 真实 Livox SDK2 编译与链接（不连接硬件） ----
   # 只验证真实后端能编译/链接、导出无绝对路径；HIL 不在 CI 中运行。
@@ -201,7 +315,8 @@ jobs:
         id: detect
         shell: bash
         run: |
-          if [ -f diesel_platform_driver_livox/CMakeLists.txt ]; then
+          # 包树布局为 src/<包名>（tree.md）。探测旧平铺路径会让本作业永远跳过。
+          if [ -f src/diesel_platform_driver_livox/CMakeLists.txt ]; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
@@ -241,12 +356,12 @@ jobs:
         run: |
           set -euo pipefail
           PREFIX="$RUNNER_TEMP/diesel-prefix"
-          cmake -S diesel_platform -B build/platform \
+          cmake -S src/diesel_platform_core -B build/platform \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$PREFIX" \
             -DDIESEL_PLATFORM_BUILD_TESTS=ON
           cmake --build build/platform -j"$(nproc)"
-          ctest --test-dir build/platform --output-on-failure
+          ctest --test-dir build/platform -j8 --output-on-failure
           cmake --install build/platform
 
       - name: Build driver against Livox SDK2
@@ -255,7 +370,7 @@ jobs:
         run: |
           set -euo pipefail
           PREFIX="$RUNNER_TEMP/diesel-prefix"
-          cmake -S diesel_platform_driver_livox -B build/livox-on \
+          cmake -S src/diesel_platform_driver_livox -B build/livox-on \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$PREFIX" \
             -DCMAKE_INSTALL_PREFIX="$PREFIX" \
