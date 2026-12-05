@@ -24,12 +24,16 @@ ParamSpec make_spec(std::string name, ParamType type, ParamValue default_value) 
 
 ParamSchema make_schema() {
     ParamSchema schema;
-    EXPECT_TRUE(
-        schema.add(make_spec("chassis.max_speed", ParamType::kDouble, ParamValue(1.0))).ok());
+    // ParamSpec::hot_reloadable 默认 false（B3-2）；ManagerReload* 系列用例走
+    // 热加载路径，必须显式放行。
+    ParamSpec speed = make_spec("chassis.max_speed", ParamType::kDouble, ParamValue(1.0));
+    speed.hot_reloadable = true;
+    EXPECT_TRUE(schema.add(std::move(speed)).ok());
 
     ParamSpec burst = make_spec("shooter.burst", ParamType::kInt, ParamValue(3));
     burst.minimum = ParamValue(1);
     burst.maximum = ParamValue(10);
+    burst.hot_reloadable = true;
     EXPECT_TRUE(schema.add(std::move(burst)).ok());
 
     ParamSpec port = make_spec("serial.port", ParamType::kString, ParamValue("/dev/ttyUSB0"));

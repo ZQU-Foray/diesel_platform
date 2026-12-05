@@ -241,6 +241,7 @@ param::ParamSchema make_camera_param_schema() {
     frame_rate.minimum = param::ParamValue(0.0);
     frame_rate.maximum = param::ParamValue(1000.0);
     frame_rate.description = "自由运行帧率；0 表示未设置，触发模式下必须为 0";
+    frame_rate.hot_reloadable = true;
     add(schema, std::move(frame_rate));
 
     param::ParamSpec exposure =
@@ -248,6 +249,7 @@ param::ParamSchema make_camera_param_schema() {
     exposure.minimum = param::ParamValue(-1.0);
     exposure.maximum = param::ParamValue(10000000.0);
     exposure.description = "曝光时间（微秒）；-1 表示未设置";
+    exposure.hot_reloadable = true;
     add(schema, std::move(exposure));
 
     param::ParamSpec gain =
@@ -255,6 +257,7 @@ param::ParamSchema make_camera_param_schema() {
     gain.minimum = param::ParamValue(-1.0);
     gain.maximum = param::ParamValue(48.0);
     gain.description = "增益（dB）；-1 表示未设置";
+    gain.hot_reloadable = true;
     add(schema, std::move(gain));
 
     param::ParamSpec trigger_mode =
@@ -290,6 +293,7 @@ param::ParamSchema make_camera_param_schema() {
 
     param::ParamSpec unsynced =
         make_spec("camera.allow_unsynced_stamp", param::ParamType::kBool, param::ParamValue(true));
+    unsynced.hot_reloadable = true;
     add(schema, std::move(unsynced));
 
     param::ParamSpec binning_h =
@@ -325,12 +329,14 @@ param::ParamSchema make_camera_param_schema() {
     param::ParamSpec frame_rate_enable = make_spec(
         "camera.frame_rate_enable", param::ParamType::kBool, param::ParamValue(true));
     frame_rate_enable.description = "AcquisitionFrameRateEnable";
+    frame_rate_enable.hot_reloadable = true;
     add(schema, std::move(frame_rate_enable));
 
     param::ParamSpec exposure_auto = make_spec("camera.exposure_auto", param::ParamType::kString,
                                                param::ParamValue("off"));
     allow(exposure_auto, {"off", "once", "continuous"});
     exposure_auto.description = "曝光自动模式；非 off 时 camera.exposure_us 被忽略";
+    exposure_auto.hot_reloadable = true;
     add(schema, std::move(exposure_auto));
 
     param::ParamSpec exposure_lower = make_spec(
@@ -338,6 +344,7 @@ param::ParamSchema make_camera_param_schema() {
     exposure_lower.minimum = param::ParamValue(-1.0);
     exposure_lower.maximum = param::ParamValue(10000000.0);
     exposure_lower.description = "自动曝光下限（微秒）；-1 表示未设置";
+    exposure_lower.hot_reloadable = true;
     add(schema, std::move(exposure_lower));
 
     param::ParamSpec exposure_upper = make_spec(
@@ -345,12 +352,14 @@ param::ParamSchema make_camera_param_schema() {
     exposure_upper.minimum = param::ParamValue(-1.0);
     exposure_upper.maximum = param::ParamValue(10000000.0);
     exposure_upper.description = "自动曝光上限（微秒）；-1 表示未设置";
+    exposure_upper.hot_reloadable = true;
     add(schema, std::move(exposure_upper));
 
     param::ParamSpec gain_auto = make_spec("camera.gain_auto", param::ParamType::kString,
                                            param::ParamValue("off"));
     allow(gain_auto, {"off", "once", "continuous"});
     gain_auto.description = "增益自动模式；非 off 时 camera.gain_db 被忽略";
+    gain_auto.hot_reloadable = true;
     add(schema, std::move(gain_auto));
 
     param::ParamSpec gain_lower = make_spec("camera.gain_auto_lower_db", param::ParamType::kDouble,
@@ -358,6 +367,7 @@ param::ParamSchema make_camera_param_schema() {
     gain_lower.minimum = param::ParamValue(-1.0);
     gain_lower.maximum = param::ParamValue(48.0);
     gain_lower.description = "自动增益下限（dB）；-1 表示未设置";
+    gain_lower.hot_reloadable = true;
     add(schema, std::move(gain_lower));
 
     param::ParamSpec gain_upper = make_spec("camera.gain_auto_upper_db", param::ParamType::kDouble,
@@ -365,6 +375,7 @@ param::ParamSchema make_camera_param_schema() {
     gain_upper.minimum = param::ParamValue(-1.0);
     gain_upper.maximum = param::ParamValue(48.0);
     gain_upper.description = "自动增益上限（dB）；-1 表示未设置";
+    gain_upper.hot_reloadable = true;
     add(schema, std::move(gain_upper));
 
     param::ParamSpec trigger_source = make_spec("camera.trigger_source", param::ParamType::kString,
@@ -379,6 +390,7 @@ param::ParamSchema make_camera_param_schema() {
     trigger_debounce.minimum = param::ParamValue(-1.0);
     trigger_debounce.maximum = param::ParamValue(1000000.0);
     trigger_debounce.description = "触发线路去抖时间（微秒）；-1 表示未设置";
+    trigger_debounce.hot_reloadable = true;
     add(schema, std::move(trigger_debounce));
 
     param::ParamSpec packet_size =
@@ -424,11 +436,13 @@ param::ParamSchema make_camera_param_schema() {
         "camera.timestamp_source", param::ParamType::kString, param::ParamValue("auto"));
     allow(timestamp_source, {"auto", "device", "host_receive"});
     timestamp_source.description = "时间戳来源策略；auto 走 driver_hikvision.md §7 的优先级";
+    timestamp_source.hot_reloadable = true;
     add(schema, std::move(timestamp_source));
 
     param::ParamSpec device_offset = make_spec(
         "camera.device_to_host_offset_ns", param::ParamType::kInt, param::ParamValue(0));
     device_offset.description = "设备计数→主机时间的标定偏移（纳秒）；0 表示未标定";
+    device_offset.hot_reloadable = true;
     add(schema, std::move(device_offset));
 
     param::ParamSpec exposure_latency = make_spec(
@@ -436,10 +450,12 @@ param::ParamSchema make_camera_param_schema() {
     exposure_latency.minimum = param::ParamValue(-1.0);
     exposure_latency.maximum = param::ParamValue(1000000000.0);
     exposure_latency.description = "曝光→主机接收的标定延迟（纳秒）；-1 表示未标定";
+    exposure_latency.hot_reloadable = true;
     add(schema, std::move(exposure_latency));
 
     param::ParamSpec frame_id =
         make_spec("camera.frame_id", param::ParamType::kString, param::ParamValue("camera"));
+    frame_id.hot_reloadable = true;
     add(schema, std::move(frame_id));
 
     return schema;
@@ -787,6 +803,128 @@ Result<CameraConfig> bind_camera_config(const param::ParamSnapshot& snapshot) {
     }
 
     return Result<CameraConfig>::success(std::move(config));
+}
+
+std::optional<bool> tuning_key_spec(const param::ParamSchema& schema, std::string_view name) {
+    const param::ParamSpec* spec = schema.find(name);
+    if (spec == nullptr) {
+        return std::nullopt;
+    }
+    return spec->hot_reloadable;
+}
+
+namespace {
+
+/// @brief 把时长/标量写进双层 optional；负值表示「清除」（外层有值、内层空）。
+void assign_optional_double(std::optional<std::optional<double>>& target, double value) {
+    target = value < 0.0 ? std::optional<double>{} : std::optional<double>(value);
+}
+
+/// @brief 把绝对量写进双层 optional；负值表示「清除」。
+void assign_optional_int(std::optional<std::optional<std::int64_t>>& target, std::int64_t value) {
+    target = value < 0 ? std::optional<std::int64_t>{} : std::optional<std::int64_t>(value);
+}
+
+} // namespace
+
+Result<CameraTuning> bind_camera_tuning(
+    const param::ParamSchema& schema,
+    const std::vector<param::ParamManager::ParamChange>& changes) {
+    CameraTuning tuning;
+
+    for (const auto& change : changes) {
+        const std::string_view key(change.name);
+        if (key.substr(0, 7) != "camera.") {
+            continue;
+        }
+        const param::ParamSpec* spec = schema.find(key);
+        if (spec == nullptr) {
+            continue;
+        }
+        if (!spec->hot_reloadable) {
+            return invalid<CameraTuning>("parameter '" + change.name +
+                                         "' is not hot reloadable; reject the whole batch");
+        }
+
+        const std::string_view field = key.substr(7);
+
+        if (!change.new_value.is_valid()) {
+            // 显式「未设置」：清空对应字段，交由驱动恢复自动/不限制。
+            if (field == "frame_rate_hz") {
+                tuning.frame_rate_hz = std::optional<double>{};
+            } else if (field == "exposure_us") {
+                tuning.exposure_us = std::optional<double>{};
+            } else if (field == "exposure_auto_lower_us") {
+                tuning.exposure_auto_lower_us = std::optional<double>{};
+            } else if (field == "exposure_auto_upper_us") {
+                tuning.exposure_auto_upper_us = std::optional<double>{};
+            } else if (field == "gain_db") {
+                tuning.gain_db = std::optional<double>{};
+            } else if (field == "gain_auto_lower_db") {
+                tuning.gain_auto_lower_db = std::optional<double>{};
+            } else if (field == "gain_auto_upper_db") {
+                tuning.gain_auto_upper_db = std::optional<double>{};
+            } else if (field == "trigger_debounce_us") {
+                tuning.trigger_debounce_us = std::optional<double>{};
+            } else if (field == "device_to_host_offset_ns") {
+                tuning.device_to_host_offset_ns = std::optional<std::int64_t>{};
+            } else if (field == "exposure_to_host_latency_ns") {
+                tuning.exposure_to_host_latency_ns = std::optional<double>{};
+            }
+            continue;
+        }
+
+        if (field == "frame_rate_hz") {
+            assign_optional_double(tuning.frame_rate_hz, change.new_value.as_double());
+        } else if (field == "exposure_us") {
+            assign_optional_double(tuning.exposure_us, change.new_value.as_double());
+        } else if (field == "gain_db") {
+            assign_optional_double(tuning.gain_db, change.new_value.as_double());
+        } else if (field == "exposure_auto_lower_us") {
+            assign_optional_double(tuning.exposure_auto_lower_us, change.new_value.as_double());
+        } else if (field == "exposure_auto_upper_us") {
+            assign_optional_double(tuning.exposure_auto_upper_us, change.new_value.as_double());
+        } else if (field == "gain_auto_lower_db") {
+            assign_optional_double(tuning.gain_auto_lower_db, change.new_value.as_double());
+        } else if (field == "gain_auto_upper_db") {
+            assign_optional_double(tuning.gain_auto_upper_db, change.new_value.as_double());
+        } else if (field == "trigger_debounce_us") {
+            assign_optional_double(tuning.trigger_debounce_us, change.new_value.as_double());
+        } else if (field == "exposure_to_host_latency_ns") {
+            assign_optional_double(tuning.exposure_to_host_latency_ns,
+                                   change.new_value.as_double());
+        } else if (field == "device_to_host_offset_ns") {
+            assign_optional_int(tuning.device_to_host_offset_ns, change.new_value.as_int());
+        } else if (field == "exposure_auto") {
+            const auto mode = parse_auto_mode(change.new_value.as_string());
+            if (!mode.has_value()) {
+                return invalid<CameraTuning>("camera.exposure_auto: unknown value");
+            }
+            tuning.exposure_auto = *mode;
+        } else if (field == "gain_auto") {
+            const auto mode = parse_auto_mode(change.new_value.as_string());
+            if (!mode.has_value()) {
+                return invalid<CameraTuning>("camera.gain_auto: unknown value");
+            }
+            tuning.gain_auto = *mode;
+        } else if (field == "timestamp_source") {
+            const auto source = parse_timestamp_source(change.new_value.as_string());
+            if (!source.has_value()) {
+                return invalid<CameraTuning>("camera.timestamp_source: unknown value");
+            }
+            tuning.timestamp_source = *source;
+        } else if (field == "allow_unsynced_stamp") {
+            tuning.allow_unsynced_stamp = change.new_value.as_bool();
+        } else if (field == "frame_id") {
+            tuning.frame_id = change.new_value.as_string();
+        } else if (field == "frame_rate_enable") {
+            // CameraTuning 没有 frame_rate_enable 字段：驱动经 frame_rate_hz 的
+            // 有值/清除表达同一含义。此处放行热加载但仍返回空修改。
+            continue;
+        }
+    }
+
+    return tuning;
 }
 
 Result<LidarConfig> bind_lidar_config(const param::ParamSnapshot& snapshot) {
