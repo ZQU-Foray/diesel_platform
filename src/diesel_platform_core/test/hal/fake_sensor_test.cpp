@@ -2,8 +2,8 @@
 
 #include <optional>
 
-#include "fake_sensor.hpp"
 #include "diesel/platform/time/duration.hpp"
+#include "fake_sensor.hpp"
 
 namespace diesel::platform::hal {
 namespace {
