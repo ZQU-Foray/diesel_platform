@@ -19,7 +19,8 @@ namespace diesel::platform::hal {
  * - **一个写入者**（取流/解析线程）调用 `try_acquire_writer()`；
  * - **一个读取者**（消费者线程）调用 `try_acquire_latest()`；
  * - 读写路径均不加锁、不分配内存；
- * - 消费者慢时，新发布帧会替换旧的最新帧并累计 `dropped()`；
+ * - 消费者慢时，新发布帧会替换旧的最新帧并累计 `dropped()`；被替换的旧帧
+ *   无论当时是否已被读者租住（`kReading`），一律计入 `dropped()`；
  * - 槽位耗尽时 `try_acquire_writer()` 返回空并累计 `no_slot()`。
  *
  * 生命周期：
@@ -170,6 +171,9 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
     }
 
     /// @brief 被新帧替换而丢弃的已发布帧数。
+    ///
+    /// 被替换的旧帧无论当时是否已被读者租住（`kReading`），都计入本计数：
+    /// 该帧已从邮箱中永久移除，消费者不会再拿到它。
     std::uint64_t dropped() const noexcept {
         return dropped_.load(std::memory_order_relaxed);
     }
@@ -207,13 +211,17 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
             return;
         }
 
+        // 被替换的旧帧一律计为丢弃：无论它当时仍处于 kPublished（可回收槽位）
+        // 还是已被读者租住（kReading，由租约释放时回收），对消费者而言都是
+        // 「永远看不到这一帧」。旧实现只在 kPublished -> kFree 成功时计数，
+        // 读者读得越慢漏计越多，现场丢帧率系统性偏低。
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+
+        // 回收 kPublished 的旧槽；kReading 的槽由租约 deleter 归还（见
+        // try_acquire_latest 的 deleter），CAS 失败是正常路径。
         State expected = State::kPublished;
-        if (slots_[previous].state.compare_exchange_strong(expected, State::kFree,
-                                                           std::memory_order_acq_rel)) {
-            dropped_.fetch_add(1, std::memory_order_relaxed);
-        }
-        // previous 处于 kReading 时由租约释放；处于其他状态说明消费者正在
-        // 竞争读取，CAS 失败是安全的。
+        (void)slots_[previous].state.compare_exchange_strong(expected, State::kFree,
+                                                             std::memory_order_acq_rel);
     }
 
     std::size_t slot_count_;
