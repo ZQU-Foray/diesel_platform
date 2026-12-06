@@ -31,11 +31,16 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 
 `ConfigResolver` 只负责**加载 + 校验 + 记录来源**，不负责热加载；
 热加载由 `param::ParamManager` 负责，两者共用同一个 `ParamSchema`。
+`schema_json` 导出的只是**编辑期** JSON Schema（供 IDE 提示与结构校验），
+不参与运行期校验，运行期唯一权威是 `ConfigResolver`，见 `decision.md`「B3-5」。
 
 ## 3. 配置键空间
 
 前缀统一为 `camera.`。下表「级」列决定该键能否热改，映射到
 `ParamSpec::hot_reloadable`（`live` → `true`，其余 → `false`）。
+`ParamSpec::hot_reloadable` 的**默认值是 `false`**：新增键必须先证明它有真实下发路径，
+再在 `make_camera_param_schema()` 里显式置 `true`，否则热改会被 `ParamStore` 以
+`kNotHotReloadable` 拒绝而不是"接受后永不生效"（见 `decision.md`「B3-2」）。
 
 ### 3.1 设备选择（`static`）
 
@@ -63,14 +68,31 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 | `camera.binning_vertical` | int | `1` | `BinningVertical` |
 | `camera.decimation_horizontal` | int | `1` | `DecimationHorizontal` |
 | `camera.decimation_vertical` | int | `1` | `DecimationVertical` |
-| `camera.pixel_format` | enum | `bayer_rg8` | `PixelFormat` |
+| `camera.pixel_format` | enum | `bayer_rgg8` | `PixelFormat` |
 
 `width/height` 为 0 表示沿用设备当前值；组合约束（`offset + size ≤ 传感器范围`）
 由驱动在写入时按设备实际能力校验，**不**在 schema 里硬编码传感器尺寸。
 
-`pixel_format` 枚举：`mono8`、`bayer_rg8`、`bayer_gr8`、`bayer_gb8`、`bayer_bg8`、
-`mono10`、`mono12`、`bayer_rg10`、`bayer_rg12`、`rgb8`、`bgr8`、`yuv422`。
-驱动对不支持的格式返回 `kNotSupported`，由上层显式失败。
+`pixel_format` 的取值集合与 `hal::PixelFormat` 枚举**逐字相同**，唯一事实来源是
+`src/diesel_platform_core/include/diesel/platform/hal/types.hpp`（枚举 +
+`to_string()` + `pixel_format_at()` 表）。文本按 Xilinx CFAPattern 的 2×2 拼写写全
+四字符（`RG`→`rgg8`、`GR`→`grbg8`、`GB`→`gbrg8`、`BG`→`bggr8`）：
+
+| 文本 | 枚举 | 首期 Hikvision 可写 |
+|---|---|---|
+| `mono8` | `kMono8` | ✅ `Mono8` |
+| `bayer_rgg8` | `kBayerRG8` | ✅ `BayerRG8` |
+| `bayer_grbg8` | `kBayerGR8` | ✅ `BayerGR8` |
+| `bayer_gbrg8` | `kBayerGB8` | ✅ `BayerGB8` |
+| `bayer_bggr8` | `kBayerBG8` | ✅ `BayerBG8` |
+| `mono10` / `mono12` | `kMono10` / `kMono12` | ❌ `kUnsupportedFormat` |
+| `bayer_rgg10` / `bayer_rgg12` | `kBayerRG10` / `kBayerRG12` | ❌ `kUnsupportedFormat` |
+| `rgb8` / `bgr8` / `yuv422` | `kRgb8` / `kBgr8` / `kYuv422` | ❌ `kUnsupportedFormat` |
+
+配置层只校验「是否属于枚举」——枚举里任何一种格式都能通过 `bind_camera_config()`。
+「能不能真的写进设备」由驱动在 `open()` 时判定：不在上表 ✅ 列的格式让 `open()`
+返回 `kUnsupportedFormat`，`PixelFormat` 节点一次都不会被写。这样键空间与文档
+不再需要各自维护一份清单，core 也不必复制驱动的映射表。
 
 ### 3.3 采集控制（`live`）
 
@@ -87,11 +109,19 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 | `camera.gain_auto_lower_db` | double | 空 | `AutoGainLowerLimit` |
 | `camera.gain_auto_upper_db` | double | 空 | `AutoGainUpperLimit` |
 
-`frame_rate_hz` 在触发模式下由驱动忽略（与 `TriggerMode` 非 `off` 互斥），
-并输出一次 `kNotSupported` 级别的一行日志，不视为错误。
+`frame_rate_hz` 与 `trigger_mode` 非 `off` **互斥**，而且是**配置期错误**：
+`bind_camera_config()` 直接返回 `kInvalidArgument`（消息指明 `camera.frame_rate_hz`），
+相机不会进入 `open()`。触发模式下设备帧率由触发信号决定，写一个自由运行帧率本身
+就是配置矛盾——静默忽略会让「配置写了什么」和「设备在做什么」对不上，所以选择
+早失败、不引入运行期日志。（此前本节写的是「驱动忽略并输出一次 `kNotSupported`
+级别日志」，与实现和驱动的错误分级都冲突，已按实际行为改写。）
 
-`exposure_auto` 非 `off` 时 `exposure_us` 由设备接管，上层写入的 `exposure_us`
-被忽略；两者同时配置时驱动以 `exposure_auto != off` 为准并提示。
+`exposure_auto` 非 `off` 时 `exposure_us` 由设备接管：驱动只写 `ExposureAuto` 与
+`AutoExposureTime{Lower,Upper}Limit`，**不写** `ExposureTime`（写了也会被自动算法
+立刻覆盖）。两者同时配置不算错误，`exposure_us` 在自动模式期间不生效；运行期把
+`exposure_auto` 切回 `off` 时，驱动写回的正是配置里的 `exposure_us`（不是设备此刻
+的值）。`gain_db` / `gain_auto` 不套用这条，仍按「先写 `GainAuto` 再写 `Gain`」
+下发。口径留痕见 `decision.md`「2026-12-05 相机配置契约统一（B4）」。
 
 ### 3.4 触发（`streaming` / `live` / 动作）
 
@@ -100,7 +130,7 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 | `camera.trigger_mode` | enum `off\|software\|line0..line3` | `off` | streaming | `TriggerMode` |
 | `camera.trigger_activation` | enum `rising\|falling\|level_high\|level_low` | `rising` | streaming | `TriggerActivation` |
 | `camera.trigger_source` | enum `software\|line0..line3` | 空 | streaming | `TriggerSource` |
-| `camera.trigger_debounce_us` | double | 空 | live | `LineDebouncerTime` |
+| `camera.trigger_debounce_us` | double | 空 | live | `LineDebouncerTime`（整型 µs，就近取整） |
 
 `trigger_software`（命令，不是配置）由 HAL 的
 `Camera::trigger()` 暴露，见 §5。它在 conf 里**没有**对应键。
@@ -116,10 +146,16 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 | `camera.packet_size` | int | 0（不改） | `GevSCPSPacketSize` |
 | `camera.inter_packet_delay_us` | int | 空 | `GevSCPD` |
 | `camera.heartbeat_timeout_ms` | int | 空 | `GevHeartbeatTimeout` |
-| `camera.net_export` | int | 空（自动） | 枚举结果里的 `nNetExport` |
+| `camera.net_export` | int | `-1`（不按网卡过滤） | 枚举结果里的 `nNetExport` |
 
 `packet_size` 默认 0 表示不动设备值；巨帧场景由上游显式配置（常见 9000）。
 这些键在设备已打开后修改无效，必须重新 `open()`，故为 `static`。
+
+`net_export ≥ 0` 时，驱动在 `open()` 的枚举阶段按 `MV_GIGE_DEVICE_INFO::nNetExport`
+**先**收窄候选集、**再**按 serial 去重——同一台相机在多块网卡上各枚举出一条记录
+（serial/ip 相同、`nNetExport` 不同）时，只有这个顺序才能选中用户指定的网口。
+过滤后为空返回 `kDeviceNotFound`，不会退回「不过滤」。USB3 记录的 `nNetExport`
+无意义，显式配置该键时 USB3 相机不会命中。
 
 ### 3.6 缓冲与流水线（`static` / `streaming`）
 
@@ -148,7 +184,9 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 
 ### 3.8 键总览
 
-`static` 12 项、`streaming` 13 项、`live` 15 项，合计 40 个键（含设备选择 6 项）。
+`live` 16 项、`static` 26 项，合计 **42** 个键（含设备选择 6 项）。分级完全由
+schema 的 `hot_reloadable` 决定，`CameraDriver::supported_keys()` 导出的键集合与
+schema 键集合逐项相等（§5.2）。
 
 ## 4. 配置分级与生效语义
 
@@ -194,17 +232,26 @@ void remove_change_listener(ListenerId id);
 
 ```cpp
 /// @brief 运行期可热改的字段集合。未设置的字段保持不变。
+/// 双层 optional：外层空 = 不改；外层有值、内层空 = 清除（交回自动/恢复默认）。
 struct CameraTuning {
-    std::optional<double> exposure_us;
-    std::optional<double> gain_db;
-    std::optional<std::optional<double>> frame_rate_hz;  // 外层有值=要改，内层空=关闭限速
-    std::optional<TriggerMode> trigger_mode;
-    std::optional<double> trigger_debounce_us;
+    std::optional<std::optional<double>> frame_rate_hz;       // 内层空 = 关闭限速
+    std::optional<std::optional<double>> exposure_us;         // 内层空 = 交回自动曝光
+    std::optional<AutoMode> exposure_auto;
+    std::optional<std::optional<double>> exposure_auto_lower_us;
+    std::optional<std::optional<double>> exposure_auto_upper_us;
+    std::optional<std::optional<double>> gain_db;
+    std::optional<AutoMode> gain_auto;
+    std::optional<std::optional<double>> gain_auto_lower_db;
+    std::optional<std::optional<double>> gain_auto_upper_db;
+    std::optional<std::optional<double>> trigger_debounce_us;
     std::optional<TimestampSource> timestamp_source;
-    std::optional<std::int64_t> device_to_host_offset_ns;
-    std::optional<double> exposure_to_host_latency_ns;
+    std::optional<std::optional<std::int64_t>> device_to_host_offset_ns;
+    std::optional<std::optional<double>> exposure_to_host_latency_ns;
     std::optional<bool> allow_unsynced_stamp;
     std::optional<std::string> frame_id;
+
+    /// @brief 是否所有字段都为空（无实际修改）。
+    bool empty() const noexcept;
 };
 ```
 
@@ -212,12 +259,21 @@ struct CameraTuning {
 **已成功的字段不回滚**（设备节点写入是逐项事务，回滚反而引入更复杂的状态），
 但必须通过日志明确列出哪一项失败。
 
-`Camera` 新增能力表：
+`Camera` 新增能力表（非纯虚：未实现的驱动返回空集合，表示「未声明」）：
 
 ```cpp
-/// @brief 该相机支持的配置键集合（由驱动在 open() 成功后填充）。
-virtual const std::vector<std::string>& supported_keys() const = 0;
+/// @brief 该相机实际支持的配置键集合；由驱动在 open() 成功后填充。
+/// @return 点分键名列表；返回空表示驱动未声明，配置期不做逐键校验。
+virtual std::vector<std::string> supported_keys() const;
 ```
+
+Hikvision 驱动导出的集合必须与 `make_camera_param_schema()` 的 `camera.*` 键**逐项
+相等**（42 项），且每一个导出的键在 `open()` / `apply()` 里都真的会被消费：
+`CameraConfig` 的静态字段、`CameraTuning` 的运行期字段、HAL 帧池（`buffer_count`、
+`pool_memory_limit_bytes`）、`MV_CC_SetImageNodeNum`（`sdk_node_count`）、以及
+`open()` 枚举阶段的 `nNetExport` 过滤（`net_export`）都有对应用法，没有「声明了但
+没人读」的键。改 schema 时漏导出由驱动侧单测
+（`HikvisionCamera.SupportedKeysCoverTuningSurface`）兜底。
 
 上游在配置期用 `diesel-platform camera-config --check <file>`（后续提供）比对
 `supported_keys()`，配置了不支持项即报错。
@@ -227,16 +283,32 @@ virtual const std::vector<std::string>& supported_keys() const = 0;
 ```cpp
 // 伪代码
 manager.add_change_listener([&](const std::vector<ParamChange>& changes) {
-    CameraTuning tuning;
-    bool any = false;
-    for (const auto& c : changes) {
-        if (!starts_with(c.name, "camera.")) continue;
-        if (auto ok = tuning_from_change(c, tuning)) any = true;
-    }
-    if (!any) return;
-    if (auto r = camera.apply(tuning); !r) log_error(...);
+    // 映射本身在库内完成，驱动只负责 apply。
+    auto tuning = bind_camera_tuning(schema, changes);
+    if (!tuning) { log_error(tuning.error()); return; }
+    if (tuning.value().empty()) return;
+    if (auto r = camera.apply(*tuning); !r) log_error(r.error());
 });
 ```
+
+映射**不要自己写**：仓内提供唯一入口 `hal::bind_camera_tuning`：
+
+```cpp
+/// @brief 把一批参数变更映射成 CameraTuning。
+///
+/// - 非 `camera.*` 键与 schema 中不存在的键忽略；
+/// - `hot_reloadable=false` 的键出现时整批失败（`kInvalidArgument`），不做部分下发；
+/// - `-1`/负值 表示"清除"：外层有值、内层空（关闭限速、关闭自动曝光等）；
+/// - 不做触发/自动曝光的跨字段校验，那是驱动应用时的职责。
+Result<CameraTuning> bind_camera_tuning(const param::ParamSchema& schema,
+                                        const std::vector<param::ParamManager::ParamChange>& changes);
+
+/// @brief 键名是否为 CameraTuning 的字段（且该键允许热改）；否则返回 nullopt。
+std::optional<bool> tuning_key_spec(const param::ParamSchema& schema, std::string_view name);
+```
+
+上表「级」列与 `tuning_key_spec()` 由同一份 `make_camera_param_schema()` 推导，
+新增键时只需改这一处，不存在第二份映射表。
 
 注意：`apply` 可能被并发调用。驱动的 `apply` 必须自己对设备写入加锁
 （取流线程已经在读，设备节点写入与取流可以并发，但多个 `apply` 之间要串行）。
@@ -250,7 +322,7 @@ camera:
   serial: DB0985207
   width: 1440
   height: 1080
-  pixel_format: bayer_rg8
+  pixel_format: bayer_rgg8
   exposure_us: 3000.0
   gain_db: 4.0
   trigger_mode: software
@@ -281,7 +353,7 @@ diesel-platform camera-tune --key camera.exposure_us --value 2500
 
 - [x] `hal/config.hpp`：`CameraConfig` 新增字段、`CameraTuning`、`TimestampSource`
 - [x] `Camera` 接口：`apply()` 与 `supported_keys()`
-- [x] `config_binder.cpp`：40 个键的 schema 与赋值 + 交叉校验
+- [x] `config_binder.cpp`：42 个键的 schema 与赋值 + 交叉校验
 - [x] `param/manager`：`add_change_listener` / `remove_change_listener`
 - [x] `diesel_platform_driver_hikvision`：MVS 节点映射与 `apply` 实现
 - [x] `docs/driver_hikvision.md` §6 改为指向本文

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,12 @@ class FakeBackend final : public NetBackend {
     Result<void> set_up(const std::string& name) override {
         return record("set_up " + name);
     }
+    Result<void> set_down(const std::string& name) override {
+        return record("set_down " + name);
+    }
+    Result<void> delete_bridge(const std::string& bridge) override {
+        return record("delete_bridge " + bridge);
+    }
     Result<void> set_mtu(const std::string& name, std::uint32_t mtu) override {
         return record("set_mtu " + name + " " + std::to_string(mtu));
     }
@@ -33,7 +40,8 @@ class FakeBackend final : public NetBackend {
         return record("add_ipv4 " + name + " " + ip.to_string() + "/" +
                       std::to_string(static_cast<int>(prefix)));
     }
-    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
+    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                             std::uint8_t prefix) override {
         return record("remove_ipv4 " + name + " " + ip.to_string() + "/" +
                       std::to_string(static_cast<int>(prefix)));
     }
@@ -79,9 +87,10 @@ TEST(SetupTest, PlansFullBootstrap) {
     const auto planned = plan_link(intent, topology_with_port());
     ASSERT_TRUE(planned.ok());
     ASSERT_EQ(planned.value().size(), 4U);
+    // B6-1：先拉起桥，再挂物理口——桥 down 时 enslave 会被内核拒绝。
     EXPECT_EQ(planned.value()[0].operation, "ensure_bridge");
-    EXPECT_EQ(planned.value()[1].operation, "set_slave");
-    EXPECT_EQ(planned.value()[2].operation, "set_up");
+    EXPECT_EQ(planned.value()[1].operation, "set_up");
+    EXPECT_EQ(planned.value()[2].operation, "set_slave");
     EXPECT_EQ(planned.value()[3].operation, "add_ipv4");
     ASSERT_TRUE(planned.value()[3].address.has_value());
     EXPECT_EQ(planned.value()[3].address->to_string(), "192.168.1.51");
@@ -142,8 +151,8 @@ TEST(SetupTest, AppliesPlannedActionsInOrder) {
     EXPECT_TRUE(report.value().ok);
     ASSERT_EQ(backend.calls.size(), 4U);
     EXPECT_EQ(backend.calls[0], "ensure_bridge br-lidar");
-    EXPECT_EQ(backend.calls[1], "set_slave eth0 br-lidar");
-    EXPECT_EQ(backend.calls[2], "set_up br-lidar");
+    EXPECT_EQ(backend.calls[1], "set_up br-lidar");
+    EXPECT_EQ(backend.calls[2], "set_slave eth0 br-lidar");
     EXPECT_EQ(backend.calls[3], "add_ipv4 br-lidar 192.168.1.51/24");
     EXPECT_EQ(report.value().backend, BackendKind::kNetlink);
 }
@@ -151,13 +160,16 @@ TEST(SetupTest, AppliesPlannedActionsInOrder) {
 TEST(SetupTest, RollsBackOnFailure) {
     NetIntent intent{"eth0", "br-lidar", ip_of("192.168.1.51"), 24, std::nullopt, false};
     FakeBackend backend;
-    backend.fail_prefix = "set_up";
+    backend.fail_prefix = "set_slave";
     const auto report = ensure_link(intent, topology_with_port(), backend);
     ASSERT_TRUE(report.ok());
     EXPECT_FALSE(report.value().ok);
     ASSERT_FALSE(report.value().errors.empty());
-    // 已完成 ensure_bridge、set_slave；set_up 失败后回滚 set_slave。
-    EXPECT_EQ(backend.calls.back(), "clear_slave eth0");
+    // B6-1：已完成 ensure_bridge、set_up；set_slave 失败后逆序回滚 set_down → delete_bridge，
+    // 不留下一座新创建但空着（且仍 up）的桥。
+    EXPECT_EQ(backend.calls.back(), "delete_bridge br-lidar");
+    EXPECT_NE(std::find(backend.calls.begin(), backend.calls.end(), "delete_bridge br-lidar"),
+              backend.calls.end());
     EXPECT_EQ(report.value().applied.size(), 2U);
 }
 
@@ -178,13 +190,14 @@ TEST(SetupTest, PlansMtuActionsInOrder) {
     const auto planned = plan_link(intent, topology_with_port());
     ASSERT_TRUE(planned.ok());
     ASSERT_EQ(planned.value().size(), 6U);
-    // 物理口先于桥：Linux 要求 slave MTU ≥ bridge MTU。
+    // B6-1：桥 MTU 必须先于物理口 MTU 与 set_slave（ip-link(8) Bridge Caveats）。
+    EXPECT_EQ(planned.value()[2].operation, "set_mtu");
+    EXPECT_EQ(planned.value()[2].target, "br-camera");
+    EXPECT_EQ(planned.value()[2].mtu, 9014U);
     EXPECT_EQ(planned.value()[3].operation, "set_mtu");
     EXPECT_EQ(planned.value()[3].target, "eth0");
     EXPECT_EQ(planned.value()[3].mtu, 9014U);
-    EXPECT_EQ(planned.value()[4].operation, "set_mtu");
-    EXPECT_EQ(planned.value()[4].target, "br-camera");
-    EXPECT_EQ(planned.value()[4].mtu, 9014U);
+    EXPECT_EQ(planned.value()[4].operation, "set_slave");
     EXPECT_EQ(planned.value()[5].operation, "add_ipv4");
 }
 
@@ -206,8 +219,7 @@ TEST(SetupTest, SkipsMtuWhenAlreadyMatched) {
 
 TEST(SetupTest, RejectsCrossBridgeReassign) {
     Topology topology;
-    topology.interfaces.push_back(
-        make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
+    topology.interfaces.push_back(make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
     NetIntent intent{"eth0", "br-camera", std::nullopt, 24, std::nullopt, false};
     const auto planned = plan_link(intent, topology);
     ASSERT_FALSE(planned.ok());
@@ -219,15 +231,19 @@ TEST(SetupTest, RejectsCrossBridgeReassign) {
 
 TEST(SetupTest, AllowsCrossBridgeReassignWhenRequested) {
     Topology topology;
-    topology.interfaces.push_back(
-        make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
+    topology.interfaces.push_back(make_iface("eth0", LinkRole::kEthernet, true, true, "br-lidar"));
     NetIntent intent{"eth0", "br-camera", std::nullopt, 24, std::nullopt, false};
     intent.allow_reassign_master = true;
     const auto planned = plan_link(intent, topology);
     ASSERT_TRUE(planned.ok());
     ASSERT_FALSE(planned.value().empty());
-    EXPECT_EQ(planned.value()[1].operation, "set_slave");
-    EXPECT_EQ(planned.value()[1].target, "eth0");
+    ASSERT_GE(planned.value().size(), 2U);
+    EXPECT_EQ(planned.value()[1].operation, "set_up");
+    EXPECT_EQ(planned.value()[1].target, "br-camera");
+    EXPECT_EQ(planned.value()[2].operation, "set_slave");
+    EXPECT_EQ(planned.value()[2].target, "eth0");
+    ASSERT_TRUE(planned.value()[2].previous_master.has_value());
+    EXPECT_EQ(*planned.value()[2].previous_master, "br-lidar");
 }
 
 TEST(SetupTest, MtuFailureDegradesToWarning) {
@@ -293,21 +309,21 @@ TEST(SetupTest, LinkReadyChecksMtu) {
     topology.interfaces = {bridge, port};
 
     const auto ip = *diesel::platform::net::Ipv4::parse("169.254.209.1");
-    EXPECT_FALSE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                  9014));
+    EXPECT_FALSE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
 
     topology.interfaces[0].mtu = 9014;
-    EXPECT_FALSE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                  9014));
+    EXPECT_FALSE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
     topology.interfaces[1].mtu = 9014;
-    EXPECT_TRUE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                 9014));
+    EXPECT_TRUE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
 
     // 0 表示探测未读到，按未知处理而不是判定失败。
     topology.interfaces[0].mtu = 0;
     topology.interfaces[1].mtu = 0;
-    EXPECT_TRUE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16,
-                                                 9014));
+    EXPECT_TRUE(
+        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera", ip, 16, 9014));
 }
 
 TEST(SetupTest, LinkReadyWithoutHostIpOnlyChecksCarrier) {
@@ -324,11 +340,9 @@ TEST(SetupTest, LinkReadyWithoutHostIpOnlyChecksCarrier) {
     port.master = "br-camera";
     topology.interfaces = {bridge, port};
 
-    EXPECT_TRUE(
-        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
+    EXPECT_TRUE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
     topology.interfaces[0].carrier = false;
-    EXPECT_FALSE(
-        diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
+    EXPECT_FALSE(diesel::platform::net::link_ready(topology, "enp0s13f0u1", "br-camera"));
 }
 
 TEST(SetupTest, ReplacesStaleAddressInSameSubnet) {

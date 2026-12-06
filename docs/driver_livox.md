@@ -164,7 +164,9 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
 
 - `open()`：校验配置 → 初始化 SDK → 建立队列/帧池 → 注册 sink；
 - `start()`：等待 `InfoChange`（最长 5 s）→ 下发工作模式/点类型/扫描模式
-  （5 次重试，间隔 100 ms）→ 启动解析线程；
+  （5 次重试，间隔 100 ms）→ 启动解析线程。每条命令都走**两段式**：先看同步返回码，
+  再等雷达的异步应答（最长 800 ms，`kControlTimeout`）；SDK 状态失败或雷达业务码非 0
+  都算失败；重试时**只重发失败的那一条**；
 - `stop()`：置 sink 非活跃、停止并 join 解析线程、flush 当前帧；
 - `close()`：幂等；释放队列/帧池，注销 sink，最后一个实例触发 SDK Uninit；
 - `recover()`：stop → 释放 → 按 100/200/400/800/1600 ms 退避重新 open/start；
@@ -177,7 +179,8 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
 |---|---|
 | 缺少 serial/ip、非法参数、host_ip 不合法 | `kInvalidArgument` |
 | 未启用 SDK（stub） | `kSdkUnavailable` |
-| SDK init/命令失败 | `kSdkError`（`vendor_code` 保存 `livox_status`） |
+| SDK init/命令失败 | `kSdkError`（`vendor_code` 保存 `livox_status`，雷达拒绝时保存业务码） |
+| 命令已发出但雷达无应答 | `kTimeout`（800 ms） |
 | 等待设备上线超时 | `kTimeout` |
 | 读取无数据 | `kTimeout` / `kNoData` |
 | 未 open/start | `kNotOpen` |
@@ -206,7 +209,8 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
 - TSan：30/30 通过（mock 的 `uninit()` 模拟 SDK 等待回调归零）；
 - `ldd`：core 测试不出现 Livox SDK；backend 测试在 ON 下链接 SDK；
 - 安装后下游 `find_package(diesel_platform_driver_livox)` 可链接
-  `diesel_platform::driver_livox`；ON 静态库经 `find_dependency(LivoxSDK2)` 重新定位。
+  `diesel_platform::driver_livox`；只有 ON 静态库才经 `find_dependency(LivoxSDK2)`
+  重新定位，OFF 构建在无 SDK 的机器上可直接配置成功。
 
 ## 11. 已知限制
 

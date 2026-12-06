@@ -26,6 +26,13 @@ struct DeviceDescriptor {
     std::uint16_t vendor_id = 0;
     std::uint16_t product_id = 0;
     std::string ip_address;
+    /**
+     * @brief GigE 记录里的 `nNetExport`（导出网卡索引）；`-1` 表示非 GigE 或未知。
+     *
+     * 与 `hal::CameraConfig::net_export` 同义：多网卡主机上 SDK 报告的取流网口。
+     * 只在 `camera.net_export` 有值时参与过滤，见 `camera.cpp` 的 `matches_net_export()`。
+     */
+    std::int64_t net_export = -1;
     /// 在该传输层枚举结果中的下标，仅用于诊断；匹配一律按 serial。
     std::uint32_t index = 0;
 };
@@ -98,16 +105,13 @@ class MvsApi {
 
     virtual Result<void> close_device(void* handle) = 0;
 
-    virtual void register_exception(void* handle, ExceptionCallback callback,
-                                    void* user) = 0;
+    virtual void register_exception(void* handle, ExceptionCallback callback, void* user) = 0;
 
-    virtual Result<void> set_int(void* handle, std::string_view node,
-                                std::int64_t value) = 0;
+    virtual Result<void> set_int(void* handle, std::string_view node, std::int64_t value) = 0;
 
     virtual Result<std::int64_t> get_int(void* handle, std::string_view node) = 0;
 
-    virtual Result<void> set_float(void* handle, std::string_view node,
-                                  double value) = 0;
+    virtual Result<void> set_float(void* handle, std::string_view node, double value) = 0;
 
     virtual Result<double> get_float(void* handle, std::string_view node) = 0;
 

@@ -5,12 +5,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <unistd.h>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -104,13 +104,13 @@ StreamWriteResult stream_frame(std::uint64_t frame_index, const hal::PointCloudF
     char line[kStreamLineCapacity];
     for (std::size_t index = 0; index < frame.count; ++index) {
         const hal::PointXYZITL& point = frame.points[index];
-        const int length = std::snprintf(
-            line, sizeof(line), "%llu %.4f %.4f %.4f %.1f %.9f %u\n",
-            static_cast<unsigned long long>(frame_index), static_cast<double>(point.x),
-            static_cast<double>(point.y), static_cast<double>(point.z),
-            static_cast<double>(point.intensity),
-            static_cast<double>(point.time_offset_ns) / 1'000'000'000.0,
-            static_cast<unsigned>(point.line));
+        const int length =
+            std::snprintf(line, sizeof(line), "%llu %.4f %.4f %.4f %.1f %.9f %u\n",
+                          static_cast<unsigned long long>(frame_index),
+                          static_cast<double>(point.x), static_cast<double>(point.y),
+                          static_cast<double>(point.z), static_cast<double>(point.intensity),
+                          static_cast<double>(point.time_offset_ns) / 1'000'000'000.0,
+                          static_cast<unsigned>(point.line));
         if (length <= 0) {
             continue;
         }
@@ -136,8 +136,7 @@ void report_stream_frame(std::uint64_t frame_index, const hal::PointCloudFrame& 
                  "frame_bytes=%llu interval_ms=%.1f fps=%.1f\n",
                  static_cast<unsigned long long>(frame_index),
                  static_cast<unsigned long long>(frame.sequence), frame.count,
-                 static_cast<unsigned>(frame.dropped_packets),
-                 hal::to_string(frame.sync),
+                 static_cast<unsigned>(frame.dropped_packets), hal::to_string(frame.sync),
                  static_cast<unsigned long long>(frame_bytes), interval_ms, fps);
     std::fflush(stderr);
 }
@@ -586,21 +585,20 @@ int main(int argc, char** argv) {
         const time::Timestamp now = steady_clock.now();
         const double elapsed_s =
             static_cast<double>((now - summary.start_steady).nanoseconds()) / 1'000'000'000.0;
-        const double fps =
-            elapsed_s > 0.0 ? static_cast<double>(summary.frames) / elapsed_s : 0.0;
+        const double fps = elapsed_s > 0.0 ? static_cast<double>(summary.frames) / elapsed_s : 0.0;
         const double bytes_per_second =
             elapsed_s > 0.0 ? static_cast<double>(summary.bytes) / elapsed_s : 0.0;
 
         std::cerr << "stream 汇总: frames=" << summary.frames << " points=" << summary.points
                   << " bytes=" << summary.bytes << " elapsed_s=" << std::fixed
                   << std::setprecision(3) << elapsed_s << " avg_fps=" << std::setprecision(2) << fps
-                  << " throughput_MBps=" << std::setprecision(2)
-                  << bytes_per_second / 1'000'000.0 << std::defaultfloat << '\n'
+                  << " throughput_MBps=" << std::setprecision(2) << bytes_per_second / 1'000'000.0
+                  << std::defaultfloat << '\n'
                   << "stats: packets=" << stats.packets_received
                   << " packets_dropped=" << stats.packets_dropped
                   << " frames_received=" << stats.frames_received
-                  << " frames_dropped=" << stats.frames_dropped
-                  << " timeouts=" << stats.timeouts << '\n';
+                  << " frames_dropped=" << stats.frames_dropped << " timeouts=" << stats.timeouts
+                  << '\n';
         if (stdout_error == EPIPE) {
             std::cerr << "stdout 已关闭（下游提前结束），已停止流式输出\n";
         } else if (stdout_error != 0) {

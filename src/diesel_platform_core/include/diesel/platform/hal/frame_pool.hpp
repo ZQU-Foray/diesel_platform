@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include "diesel/platform/hal/frame_lease.hpp"
@@ -19,7 +20,8 @@ namespace diesel::platform::hal {
  * - **一个写入者**（取流/解析线程）调用 `try_acquire_writer()`；
  * - **一个读取者**（消费者线程）调用 `try_acquire_latest()`；
  * - 读写路径均不加锁、不分配内存；
- * - 消费者慢时，新发布帧会替换旧的最新帧并累计 `dropped()`；
+ * - 消费者慢时，新发布帧会替换旧的最新帧并累计 `dropped()`；被替换的旧帧
+ *   无论当时是否已被读者租住（`kReading`），一律计入 `dropped()`；
  * - 槽位耗尽时 `try_acquire_writer()` 返回空并累计 `no_slot()`。
  *
  * 生命周期：
@@ -103,12 +105,25 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
         bool published_ = false;
     };
 
+    /**
+     * @brief 构造帧池。
+     *
+     * 参数在构造期校验：这两个都是配置错误，检出得越早越便宜，
+     * 且运行期没有安全方式回退（`slot_count == 0` 会让
+     * `try_acquire_writer()` 的环形下标计算除以零，`payload_size == 0`
+     * 只会静默产出零长帧）。
+     *
+     * @param slot_count 槽位数量，必须大于 0。
+     * @param payload_size 每个槽位的载荷字节数，必须大于 0。
+     * @throws std::invalid_argument `slot_count` 或 `payload_size` 为 0（消息带参数名与实际值）。
+     */
     FramePool(std::size_t slot_count, std::size_t payload_size)
         : slot_count_(slot_count), payload_size_(payload_size),
-          slots_(std::make_unique<Slot[]>(slot_count)) {
+          slots_(std::make_unique<Slot[]>(validate_slot_count(slot_count))) {
         for (std::size_t index = 0; index < slot_count_; ++index) {
             slots_[index].state.store(State::kFree, std::memory_order_relaxed);
-            slots_[index].payload = std::make_unique<std::uint8_t[]>(payload_size_);
+            slots_[index].payload = std::make_unique<std::uint8_t[]>(validate_payload_size(
+                payload_size));
         }
     }
 
@@ -170,6 +185,9 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
     }
 
     /// @brief 被新帧替换而丢弃的已发布帧数。
+    ///
+    /// 被替换的旧帧无论当时是否已被读者租住（`kReading`），都计入本计数：
+    /// 该帧已从邮箱中永久移除，消费者不会再拿到它。
     std::uint64_t dropped() const noexcept {
         return dropped_.load(std::memory_order_relaxed);
     }
@@ -195,6 +213,21 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
 
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
 
+    static std::size_t validate_slot_count(std::size_t slot_count) {
+        if (slot_count == 0) {
+            throw std::invalid_argument("FramePool slot_count must be greater than zero, got 0");
+        }
+        return slot_count;
+    }
+
+    static std::size_t validate_payload_size(std::size_t payload_size) {
+        if (payload_size == 0) {
+            throw std::invalid_argument(
+                "FramePool payload_size must be greater than zero, got 0");
+        }
+        return payload_size;
+    }
+
     void release_writer(std::size_t index) noexcept {
         slots_[index].state.store(State::kFree, std::memory_order_release);
     }
@@ -207,13 +240,17 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
             return;
         }
 
+        // 被替换的旧帧一律计为丢弃：无论它当时仍处于 kPublished（可回收槽位）
+        // 还是已被读者租住（kReading，由租约释放时回收），对消费者而言都是
+        // 「永远看不到这一帧」。旧实现只在 kPublished -> kFree 成功时计数，
+        // 读者读得越慢漏计越多，现场丢帧率系统性偏低。
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+
+        // 回收 kPublished 的旧槽；kReading 的槽由租约 deleter 归还（见
+        // try_acquire_latest 的 deleter），CAS 失败是正常路径。
         State expected = State::kPublished;
-        if (slots_[previous].state.compare_exchange_strong(expected, State::kFree,
-                                                           std::memory_order_acq_rel)) {
-            dropped_.fetch_add(1, std::memory_order_relaxed);
-        }
-        // previous 处于 kReading 时由租约释放；处于其他状态说明消费者正在
-        // 竞争读取，CAS 失败是安全的。
+        (void)slots_[previous].state.compare_exchange_strong(expected, State::kFree,
+                                                             std::memory_order_acq_rel);
     }
 
     std::size_t slot_count_;

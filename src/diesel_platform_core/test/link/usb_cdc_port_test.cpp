@@ -15,28 +15,26 @@ struct TestTerminal {
     int slave_fd = -1;
     char path[128]{};
 
-    bool open()
-    {
+    bool open() {
         return ::openpty(&master_fd, &slave_fd, nullptr, nullptr, nullptr) == 0 &&
                ::ttyname_r(slave_fd, path, sizeof(path)) == 0;
     }
 
-    ~TestTerminal()
-    {
-        if (slave_fd >= 0) ::close(slave_fd);
-        if (master_fd >= 0) ::close(master_fd);
+    ~TestTerminal() {
+        if (slave_fd >= 0)
+            ::close(slave_fd);
+        if (master_fd >= 0)
+            ::close(master_fd);
     }
 };
 
-TEST(UsbCdcPort, MissingDeviceFailsToOpen)
-{
+TEST(UsbCdcPort, MissingDeviceFailsToOpen) {
     UsbCdcPort port("/dev/diesel_platform_test_device_does_not_exist");
     EXPECT_FALSE(port.open());
     port.close();
 }
 
-TEST(UsbCdcPort, OpenCloseAndReopen)
-{
+TEST(UsbCdcPort, OpenCloseAndReopen) {
     TestTerminal terminal;
     ASSERT_TRUE(terminal.open());
     UsbCdcPort port(terminal.path);
@@ -46,15 +44,13 @@ TEST(UsbCdcPort, OpenCloseAndReopen)
     EXPECT_TRUE(port.open());
 }
 
-TEST(UsbCdcPort, ReadBeforeOpenFails)
-{
+TEST(UsbCdcPort, ReadBeforeOpenFails) {
     UsbCdcPort port("/dev/zero");
     std::uint8_t bytes[4]{};
     EXPECT_EQ(port.read_bytes(bytes, sizeof(bytes)), -1);
 }
 
-TEST(UsbCdcPort, ReadRespectsCapacity)
-{
+TEST(UsbCdcPort, ReadRespectsCapacity) {
     TestTerminal terminal;
     ASSERT_TRUE(terminal.open());
     termios settings{};
@@ -70,8 +66,7 @@ TEST(UsbCdcPort, ReadRespectsCapacity)
     EXPECT_EQ(bytes[4], 0xAA);
 }
 
-TEST(UsbCdcPort, WriteBeforeOpenReportsBadDescriptor)
-{
+TEST(UsbCdcPort, WriteBeforeOpenReportsBadDescriptor) {
     UsbCdcPort port("/dev/null");
     const std::uint8_t bytes[2] = {0xD3, 0x91};
     errno = 0;
@@ -79,8 +74,7 @@ TEST(UsbCdcPort, WriteBeforeOpenReportsBadDescriptor)
     EXPECT_EQ(errno, EBADF);
 }
 
-TEST(UsbCdcPort, WriteReturnsBytesAcceptedByDevice)
-{
+TEST(UsbCdcPort, WriteReturnsBytesAcceptedByDevice) {
     TestTerminal terminal;
     ASSERT_TRUE(terminal.open());
     UsbCdcPort port(terminal.path);
@@ -89,8 +83,7 @@ TEST(UsbCdcPort, WriteReturnsBytesAcceptedByDevice)
     EXPECT_EQ(port.write_bytes(bytes, sizeof(bytes)), 4);
 }
 
-TEST(UsbCdcPort, WritesBinaryBytesWithoutTextConversion)
-{
+TEST(UsbCdcPort, WritesBinaryBytesWithoutTextConversion) {
     TestTerminal terminal;
     ASSERT_TRUE(terminal.open());
     UsbCdcPort port(terminal.path);
@@ -107,13 +100,12 @@ TEST(UsbCdcPort, WritesBinaryBytesWithoutTextConversion)
     }
 }
 
-TEST(UsbCdcPort, OpensTerminalDeviceForFutureRawModeTest)
-{
+TEST(UsbCdcPort, OpensTerminalDeviceForFutureRawModeTest) {
     TestTerminal terminal;
     ASSERT_TRUE(terminal.open());
     UsbCdcPort port(terminal.path);
     EXPECT_TRUE(port.open());
 }
 
-}  // namespace
-}  // namespace diesel::platform::link
+} // namespace
+} // namespace diesel::platform::link

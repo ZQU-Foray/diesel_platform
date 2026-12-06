@@ -18,19 +18,16 @@ constexpr std::size_t kCrcSize = 4;
 constexpr std::size_t kMinFrameSize = 18;
 constexpr std::size_t kMaxFrameSize = 512;
 
-std::uint32_t read_u32_le(const std::uint8_t* bytes)
-{
-    return static_cast<std::uint32_t>(bytes[0]) |
-           (static_cast<std::uint32_t>(bytes[1]) << 8) |
+std::uint32_t read_u32_le(const std::uint8_t* bytes) {
+    return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8) |
            (static_cast<std::uint32_t>(bytes[2]) << 16) |
            (static_cast<std::uint32_t>(bytes[3]) << 24);
 }
 
-}  // namespace
+} // namespace
 
-std::vector<std::vector<std::uint8_t>> RoboLinkFrameParser::feed(
-    const std::uint8_t* data, std::size_t size)
-{
+std::vector<std::vector<std::uint8_t>> RoboLinkFrameParser::feed(const std::uint8_t* data,
+                                                                 std::size_t size) {
     if (size != 0 && data == nullptr) {
         throw std::invalid_argument("nonempty byte chunk requires data");
     }
@@ -41,8 +38,8 @@ std::vector<std::vector<std::uint8_t>> RoboLinkFrameParser::feed(
     std::vector<std::vector<std::uint8_t>> frames;
 
     while (true) {
-        const auto magic = std::search(
-            pending_.begin(), pending_.end(), std::begin(kMagic), std::end(kMagic));
+        const auto magic =
+            std::search(pending_.begin(), pending_.end(), std::begin(kMagic), std::end(kMagic));
         if (magic == pending_.end()) {
             // 保留末尾的 0xD3：下一次读取可能以 0x91 开头。
             const bool starts_magic = !pending_.empty() && pending_.back() == kMagic[0];
@@ -59,15 +56,12 @@ std::vector<std::vector<std::uint8_t>> RoboLinkFrameParser::feed(
         }
 
         const std::size_t frame_size =
-            static_cast<std::size_t>(pending_[4]) |
-            (static_cast<std::size_t>(pending_[5]) << 8);
+            static_cast<std::size_t>(pending_[4]) | (static_cast<std::size_t>(pending_[5]) << 8);
         const std::uint8_t flags = pending_[3];
         const bool keepalive = (flags & kKeepaliveFlag) != 0;
-        const bool bad_header =
-            pending_[2] != kVersion || (flags & ~kKnownFlags) != 0 ||
-            frame_size < kMinFrameSize || frame_size > kMaxFrameSize ||
-            pending_[13] != 0 ||
-            (pending_[12] == 0) != keepalive;
+        const bool bad_header = pending_[2] != kVersion || (flags & ~kKnownFlags) != 0 ||
+                                frame_size < kMinFrameSize || frame_size > kMaxFrameSize ||
+                                pending_[13] != 0 || (pending_[12] == 0) != keepalive;
         if (bad_header) {
             // 假帧头可能和真帧头重叠，从第二字节重新扫描。
             pending_.erase(pending_.begin());
@@ -78,10 +72,8 @@ std::vector<std::vector<std::uint8_t>> RoboLinkFrameParser::feed(
             break;
         }
 
-        const std::uint32_t expected_crc =
-            read_u32_le(pending_.data() + frame_size - kCrcSize);
-        const std::uint32_t actual_crc =
-            crc32_iso_hdlc(pending_.data(), frame_size - kCrcSize);
+        const std::uint32_t expected_crc = read_u32_le(pending_.data() + frame_size - kCrcSize);
+        const std::uint32_t actual_crc = crc32_iso_hdlc(pending_.data(), frame_size - kCrcSize);
         if (actual_crc == expected_crc) {
             frames.emplace_back(pending_.begin(), pending_.begin() + frame_size);
         }
@@ -92,4 +84,4 @@ std::vector<std::vector<std::uint8_t>> RoboLinkFrameParser::feed(
     return frames;
 }
 
-}  // namespace diesel::platform::link
+} // namespace diesel::platform::link

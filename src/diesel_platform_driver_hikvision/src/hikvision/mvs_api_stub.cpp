@@ -55,8 +55,7 @@ class StubMvsApi final : public MvsApi {
         static_cast<void>(user);
     }
 
-    Result<void> set_int(void* handle, std::string_view node_name,
-                        std::int64_t value) override {
+    Result<void> set_int(void* handle, std::string_view node_name, std::int64_t value) override {
         static_cast<void>(handle);
         static_cast<void>(node_name);
         static_cast<void>(value);
@@ -125,8 +124,7 @@ class StubMvsApi final : public MvsApi {
         return Result<void>(sdk_unavailable_error());
     }
 
-    Result<std::unique_ptr<FrameView>> get_frame(void* handle,
-                                                 std::uint32_t timeout_ms) override {
+    Result<std::unique_ptr<FrameView>> get_frame(void* handle, std::uint32_t timeout_ms) override {
         static_cast<void>(handle);
         static_cast<void>(timeout_ms);
         return unavailable<std::unique_ptr<FrameView>>();

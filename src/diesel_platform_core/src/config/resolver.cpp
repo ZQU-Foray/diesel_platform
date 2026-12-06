@@ -4,6 +4,10 @@
 
 #include <cstdlib>
 #include <filesystem>
+#if defined(__unix__) || defined(__APPLE__)
+#include <cstring>
+extern char** environ;
+#endif
 #include <optional>
 #include <set>
 #include <string>
@@ -20,6 +24,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
+/// @brief 点分参数名 -> 环境变量名（不含前缀）。
+///
+/// 规则：小写字母大写化、大写字母与数字原样保留、其余字符（`.` 与 `_`）一律
+/// 变成 `_`。该映射**不是单射**：`a.b_c` 与 `a_b.c` 都得到 `A_B_C`，
+/// 因此调用方必须先用 EnvKeyIndex 检测冲突并在冲突时报错。
 std::string normalize_env_key(std::string_view name) {
     std::string normalized;
     normalized.reserve(name.size());
@@ -114,18 +123,55 @@ class StackGuard {
     std::string key_;
 };
 
+/**
+ * @brief 一层配置的加载累积状态。
+ *
+ * 一次 `ConfigResolver::load()` 中逐层复用，用来同时施加
+ * 「include 嵌套深度」与「文件总数」两个上限。
+ */
+struct LoadBudget {
+    std::size_t max_depth = 0;
+    std::size_t max_files = 0;
+    std::size_t files_loaded = 0;
+};
+
+void record_superseded(std::string_view name, std::string_view previous_source,
+                       std::string_view previous_layer, std::vector<SupersededValue>& superseded) {
+    superseded.push_back(SupersededValue{std::string(name), std::string(previous_source),
+                                         std::string(previous_layer)});
+}
+
 void load_file(const fs::path& file_path, const param::ParamSchema& schema, const EnvProvider& env,
-               param::ParamValueMap& values,
+               std::size_t depth, LoadBudget& budget, const std::string& layer_name,
+               std::string& previous_layer, param::ParamValueMap& values,
                std::map<std::string, std::string, std::less<>>& provenance,
-               std::set<std::string>& stack, std::vector<param::ParamError>& errors) {
+               std::set<std::string>& stack, std::vector<SupersededValue>& superseded,
+               std::vector<param::ParamError>& errors) {
     const fs::path canonical = canonical_path(file_path);
     const std::string source = canonical.string();
+
+    if (depth > budget.max_depth) {
+        errors.push_back(param::detail::make_yaml_error(
+            param::ParamErrorCode::kSourceFailure, source,
+            "include depth exceeds limit " + std::to_string(budget.max_depth) +
+                " (ConfigDocument::max_include_depth)"));
+        return;
+    }
 
     if (stack.count(source) != 0) {
         errors.push_back(param::detail::make_yaml_error(param::ParamErrorCode::kSourceFailure,
                                                         source, "include cycle detected"));
         return;
     }
+
+    if (budget.files_loaded >= budget.max_files) {
+        errors.push_back(param::detail::make_yaml_error(
+            param::ParamErrorCode::kSourceFailure, source,
+            "include file count exceeds limit " + std::to_string(budget.max_files) +
+                " (ConfigDocument::max_include_files)"));
+        return;
+    }
+    ++budget.files_loaded;
 
     std::error_code exists_error;
     if (!fs::is_regular_file(canonical, exists_error) || exists_error) {
@@ -185,8 +231,8 @@ void load_file(const fs::path& file_path, const param::ParamSchema& schema, cons
                     param::ParamErrorCode::kSourceFailure, source, "include path is empty"));
                 continue;
             }
-            load_file(resolve_include_path(canonical, include_path), schema, env, values,
-                      provenance, stack, errors);
+            load_file(resolve_include_path(canonical, include_path), schema, env, depth + 1, budget,
+                      layer_name, previous_layer, values, provenance, stack, superseded, errors);
         }
     }
 
@@ -238,15 +284,76 @@ void load_file(const fs::path& file_path, const param::ParamSchema& schema, cons
                 continue;
             }
 
+            // 跨 include / 跨层重复键：后者覆盖前者是既定合并语义，但必须留下
+            // 被覆盖值的来源（见 ConfigSnapshot::superseded）。菱形 include 会
+            // 让同一文件被读两次，此时来源相同，不算覆盖，不记录。
+            if (const auto previous = provenance.find(name);
+                previous != provenance.end() && previous->second != source) {
+                // layer 记录「被覆盖值所属的层」，用于区分跨层覆盖与同层重复。
+                record_superseded(previous->first, previous->second, previous_layer, superseded);
+            }
+
             values[name] = value;
             provenance[name] = source;
+            previous_layer = layer_name;
         }
+    }
+}
+
+/// @brief 参数名 -> 环境变量名的反向索引，用于检测归一化冲突与多余变量。
+///
+/// `normalize_env_key` 不是单射：`a.b_c` 与 `a_b.c` 都落到 `A_B_C`。旧实现逐
+/// spec 顺序覆盖，先写入的 `a.b_c` 会被后写入的 `a_b.c` 静默顶掉，且用户
+/// 无从得知。这里把「变量名 -> 拥有它的参数列表」先算出来：出现多个参数共用
+/// 同一变量时直接报错，其余情况也用它判断多余变量。
+class EnvKeyIndex {
+  public:
+    EnvKeyIndex(const param::ParamSchema& schema, std::string_view prefix) {
+        for (const auto& spec : schema.specs()) {
+            owners_[std::string(prefix) + normalize_env_key(spec.name)].push_back(spec.name);
+        }
+    }
+
+    /// @brief 变量名对应的参数列表；未声明参数返回空。
+    const std::vector<std::string>* owners(std::string_view variable) const {
+        const auto found = owners_.find(variable);
+        return found == owners_.end() ? nullptr : &found->second;
+    }
+
+  private:
+    std::map<std::string, std::vector<std::string>, std::less<>> owners_;
+};
+
+/// @brief 检测归一化冲突；只在变量确实存在时报错（不打扰未使用的变量）。
+void check_env_ambiguity(const EnvKeyIndex& index, const EnvProvider& env,
+                         std::vector<param::ParamError>& errors, std::set<std::string>& reported) {
+    for (const auto& variable : env.names("")) {
+        const std::vector<std::string>* owners = index.owners(variable);
+        if (owners == nullptr || owners->size() < 2 || !env.get(variable).has_value()) {
+            continue;
+        }
+        if (!reported.insert(variable).second) {
+            continue;
+        }
+
+        std::string names;
+        for (const auto& owner : *owners) {
+            if (!names.empty()) {
+                names += " / ";
+            }
+            names += owner;
+        }
+        errors.push_back(param::detail::make_yaml_error(
+            param::ParamErrorCode::kInvalidSchema, variable,
+            "environment variable '" + variable + "' is ambiguous: it maps to " + names +
+                " ('.' and '_' both normalize to '_'; rename one of the parameters)"));
     }
 }
 
 void apply_env_layer(const param::ParamSchema& schema, const EnvProvider& env,
                      const std::string& prefix, param::ParamValueMap& values,
                      std::map<std::string, std::string, std::less<>>& provenance,
+                     std::vector<SupersededValue>& superseded,
                      std::vector<param::ParamError>& errors) {
     for (const auto& spec : schema.specs()) {
         const std::string variable = prefix + normalize_env_key(spec.name);
@@ -265,6 +372,11 @@ void apply_env_layer(const param::ParamSchema& schema, const EnvProvider& env,
             continue;
         }
 
+        if (const auto previous = provenance.find(spec.name); previous != provenance.end()) {
+            // 记录被环境层顶掉的文件来源，便于回答「为什么我的 YAML 没生效」。
+            record_superseded(spec.name, previous->second, "env:" + variable, superseded);
+        }
+
         values[spec.name] = value;
         provenance[spec.name] = "env:" + variable;
     }
@@ -281,6 +393,26 @@ std::optional<std::string> ProcessEnvProvider::get(std::string_view name) const 
     return std::string(value);
 }
 
+std::vector<std::string> ProcessEnvProvider::names(std::string_view prefix) const {
+    std::vector<std::string> result;
+#if defined(__unix__) || defined(__APPLE__)
+    // POSIX/C 标准：POSIX 起 `environ` 是明文声明的全局变量。
+    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+        const char* value = *entry;
+        const char* separator = std::strchr(value, '=');
+        if (separator == nullptr) {
+            continue;
+        }
+        const std::size_t length = static_cast<std::size_t>(separator - value);
+        if (length >= prefix.size() &&
+            std::string_view(value, length).substr(0, prefix.size()) == prefix) {
+            result.emplace_back(value, length);
+        }
+    }
+#endif
+    return result;
+}
+
 MapEnvProvider::MapEnvProvider(std::map<std::string, std::string, std::less<>> values)
     : values_(std::move(values)) {
 }
@@ -295,6 +427,17 @@ std::optional<std::string> MapEnvProvider::get(std::string_view name) const {
         return std::nullopt;
     }
     return found->second;
+}
+
+std::vector<std::string> MapEnvProvider::names(std::string_view prefix) const {
+    std::vector<std::string> result;
+    auto it = values_.lower_bound(prefix);
+    for (; it != values_.end() && it->first.size() >= prefix.size() &&
+           std::string_view(it->first).substr(0, prefix.size()) == prefix;
+         ++it) {
+        result.push_back(it->first);
+    }
+    return result;
 }
 
 ConfigResolver::ConfigResolver(param::ParamSchema schema) : schema_(std::move(schema)) {
@@ -326,8 +469,32 @@ param::ParamResult ConfigResolver::load(const ConfigDocument& document, const En
             continue;
         }
 
+        const std::size_t superseded_before = out.superseded.size();
         std::set<std::string> stack;
-        load_file(layer.path, schema_, env, out.values, out.provenance, stack, errors);
+        LoadBudget budget;
+        budget.max_depth = document.max_include_depth;
+        budget.max_files = document.max_include_files;
+        std::string previous_layer;
+        load_file(layer.path, schema_, env, /*depth=*/1u, budget, layer.name, previous_layer,
+                  out.values, out.provenance, stack, out.superseded, errors);
+
+        if (document.conflicts == ConflictPolicy::kDiagnose) {
+            // 同一层内被后加载文件覆盖即视为重复定义；菱形 include 的重复加载
+            // 来源与被覆盖者相同，已在 load_file 中排除。
+            std::set<std::string, std::less<>> reported;
+            for (std::size_t index = superseded_before; index < out.superseded.size(); ++index) {
+                const SupersededValue& entry = out.superseded[index];
+                if (entry.layer != layer.name || !reported.insert(entry.name).second) {
+                    continue;
+                }
+                errors.push_back(param::detail::make_yaml_error(
+                    param::ParamErrorCode::kDuplicateParam, entry.name,
+                    "parameter is defined in more than one file of layer '" + layer.name +
+                        "': " + entry.source +
+                        " is overridden by another file; "
+                        "set conflicts to kApplyInOrder to keep the last value"));
+            }
+        }
     }
 
     if (!errors.empty()) {
@@ -335,7 +502,34 @@ param::ParamResult ConfigResolver::load(const ConfigDocument& document, const En
     }
 
     if (document.enable_env_layer) {
-        apply_env_layer(schema_, env, document.env_prefix, out.values, out.provenance, errors);
+        const EnvKeyIndex index(schema_, document.env_prefix);
+
+        std::set<std::string> reported;
+        check_env_ambiguity(index, env, errors, reported);
+        if (!reported.empty()) {
+            return param::ParamResult::failure(std::move(errors));
+        }
+
+        // 严格未知键：前缀下既不属于任何参数、又确实存在于环境中的变量，
+        // 说明用户敲错了参数名（旧实现静默忽略）。提供者若不支持枚举
+        // （`names()` 返回空）本检查自动跳过；`${...}` 引用与变量名前缀无关，
+        // 不受影响。
+        for (const auto& variable : env.names(document.env_prefix)) {
+            if (index.owners(variable) != nullptr ||
+                variable.size() == document.env_prefix.size()) {
+                // 只有前缀、没有后缀的名字不可能是任何参数，不算敲错。
+                continue;
+            }
+            errors.push_back(param::detail::make_yaml_error(
+                param::ParamErrorCode::kUnknownParam, variable,
+                "unrecognized environment variable '" + variable + "': not declared in schema"));
+        }
+        if (!errors.empty()) {
+            return param::ParamResult::failure(std::move(errors));
+        }
+
+        apply_env_layer(schema_, env, document.env_prefix, out.values, out.provenance,
+                        out.superseded, errors);
         if (!errors.empty()) {
             return param::ParamResult::failure(std::move(errors));
         }

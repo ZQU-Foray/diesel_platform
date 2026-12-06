@@ -159,8 +159,8 @@ TEST(HikvisionTiming, TickOverflowYieldsNoSync) {
     config.source = hal::TimestampSource::kDevice;
     config.tick_frequency_hz = 1;
 
-    const auto result = compute_timing(
-        make_sample(std::numeric_limits<std::uint64_t>::max()), config);
+    const auto result =
+        compute_timing(make_sample(std::numeric_limits<std::uint64_t>::max()), config);
 
     EXPECT_EQ(result.sync, hal::TimestampSync::kNoSync);
     EXPECT_EQ(result.device_time_ns, 0);

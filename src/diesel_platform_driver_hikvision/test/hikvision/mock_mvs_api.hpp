@@ -84,6 +84,14 @@ class MockMvsApi final : public detail::MvsApi {
     std::map<std::string, std::string, std::less<>> enum_values;
     /// 节点名 → MVS 原始错误码；命中则该节点写/读失败。
     std::map<std::string, std::uint32_t, std::less<>> failing_nodes;
+    /// 节点名 → 真实节点类型（"int" / "float" / "bool" / "enum"）。
+    ///
+    /// 只登记「知道真实类型」的节点；未登记的节点仍保持「任意类型都能写」的宽松行为。
+    /// 登记之后，用错类型的写（例如 `set_float` 写 `LineDebouncerTime`、`set_bool`
+    /// 写 `GevIEEE1588`）会像真实 MVS 一样被节点类型检查拒绝（`MV_E_NODETYPE`），
+    /// 且**不记入** `writes`。没有这层强制时，mock 对任何 `set_*` 都返回成功，
+    /// B7-1/B7-2 这类「写错节点类型」的缺陷在 OFF 构建里根本无法暴露。
+    std::map<std::string, std::string, std::less<>> node_kinds;
 
     // —— 可编程输入：杂项 ——
     std::uint32_t sdk_version_value = 0x04080003U;
@@ -146,6 +154,18 @@ class MockMvsApi final : public detail::MvsApi {
         for (const auto& write : writes) {
             if (write.node == node_name) {
                 result = write.value;
+            }
+        }
+        return result;
+    }
+
+    /// @brief 某节点最后一次写入用的接口类型（"int"/"float"/"bool"/"enum"）；没写过返回空。
+    std::optional<std::string> last_write_kind(std::string_view node_name) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::optional<std::string> result;
+        for (const auto& write : writes) {
+            if (write.node == node_name) {
+                result = write.kind;
             }
         }
         return result;
@@ -233,8 +253,7 @@ class MockMvsApi final : public detail::MvsApi {
         return Result<void>();
     }
 
-    void register_exception(void* handle, detail::ExceptionCallback callback,
-                            void* user) override {
+    void register_exception(void* handle, detail::ExceptionCallback callback, void* user) override {
         static_cast<void>(handle);
         register_exception_calls.fetch_add(1);
         record("register_exception");
@@ -243,8 +262,7 @@ class MockMvsApi final : public detail::MvsApi {
         exception_user = user;
     }
 
-    Result<void> set_int(void* handle, std::string_view node_name,
-                        std::int64_t value) override {
+    Result<void> set_int(void* handle, std::string_view node_name, std::int64_t value) override {
         static_cast<void>(handle);
         return record_write(node_name, "int", std::to_string(value));
     }
@@ -276,8 +294,8 @@ class MockMvsApi final : public detail::MvsApi {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = float_values.find(node_name);
         if (it == float_values.end()) {
-            return Result<double>(make_error(
-                ErrorCode::kSdkError, "mock: 未配置 float 节点 " + std::string(node_name)));
+            return Result<double>(make_error(ErrorCode::kSdkError,
+                                             "mock: 未配置 float 节点 " + std::string(node_name)));
         }
         return Result<double>(it->second);
     }
@@ -295,8 +313,8 @@ class MockMvsApi final : public detail::MvsApi {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = bool_values.find(node_name);
         if (it == bool_values.end()) {
-            return Result<bool>(make_error(
-                ErrorCode::kSdkError, "mock: 未配置 bool 节点 " + std::string(node_name)));
+            return Result<bool>(make_error(ErrorCode::kSdkError,
+                                           "mock: 未配置 bool 节点 " + std::string(node_name)));
         }
         return Result<bool>(it->second);
     }
@@ -409,11 +427,26 @@ class MockMvsApi final : public detail::MvsApi {
         if (const auto failure = check_failing(node_name); failure.has_value()) {
             return Result<void>(*failure);
         }
+        if (const auto mismatch = check_kind(node_name, kind); mismatch.has_value()) {
+            return Result<void>(*mismatch);
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         events.emplace_back("set:" + std::string(node_name));
-        writes.push_back(
-            NodeWrite{std::string(node_name), std::string(kind), std::move(value)});
+        writes.push_back(NodeWrite{std::string(node_name), std::string(kind), std::move(value)});
         return Result<void>();
+    }
+
+    /// @brief 已登记 `node_kinds` 的节点按真实类型校验写接口。
+    std::optional<Error> check_kind(std::string_view node_name, std::string_view kind) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = node_kinds.find(node_name);
+        if (it == node_kinds.end() || it->second == kind) {
+            return std::nullopt;
+        }
+        return detail::mvs_failure(
+            "节点 " + std::string(node_name) + " 的真实类型是 " + it->second + "，不能按 " +
+                std::string(kind) + " 写入",
+            detail::mvs_error::kGcArgument);
     }
 
     std::optional<Error> check_failing(std::string_view node_name) const {

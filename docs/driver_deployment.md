@@ -68,11 +68,16 @@ ctest --test-dir ~/.cache/diesel-platform-build/livox-on --output-on-failure
 
 - ON 时找不到 SDK：`FATAL_ERROR`，不静默退回 stub；
 - 只接受 `liblivox_lidar_sdk_shared.so`；找到静态库直接失败；
-- OFF 时仍构建库与工厂，`open()` 返回 `kSdkUnavailable`；
+- OFF 时仍构建库与工厂，`open()` 返回 `kSdkUnavailable`；此时安装出的包在
+  **没有任何 Livox SDK 的机器上也能直接 `find_package(diesel_platform_driver_livox)`**
+  （包配置按 `DIESEL_DRIVER_LIVOX_HAS_SDK` × 库类型决定是否 `find_dependency(LivoxSDK2)`，
+  不带 SDK 的构建不会去查找它）；
 - 安装后的 target 导出 `DIESEL_DRIVER_LIVOX_HAS_SDK=0/1`，下游用
   `#if DIESEL_DRIVER_LIVOX_HAS_SDK`（不能 `#ifdef`）；
-- 静态驱动库的下游链接时需在自身构建中设置 `LIVOX_SDK2_ROOT`，或把 SDK
-  前缀加入 `CMAKE_PREFIX_PATH`；包 Config 会用 `find_dependency(LivoxSDK2)` 重新定位。
+- 构建期链接了 SDK 的**静态**驱动库，下游链接时需在自身构建中设置
+  `LIVOX_SDK2_ROOT`，或把 SDK 前缀加入 `CMAKE_PREFIX_PATH`；包 Config 会用
+  `find_dependency(LivoxSDK2)` 重新定位（链接了 SDK 的动态库构建只做 QUIET 探测并
+  提示，不阻断配置）。
 
 ### 1.4 实机部署
 
@@ -142,10 +147,15 @@ profile（掉电重启也保留）：
 
 ```bash
 # 一次性安装 polkit 动作后，普通用户即可授权执行（见 §2.2.1）
-pkexec /usr/libexec/diesel_platform/diesel-net-helper \
+# 路径为默认前缀（/usr）下的安装位置；自定义前缀替换 /usr 即可。
+pkexec /usr/libexec/diesel_platform_core/diesel-net-helper \
     --iface enp0s31f6 --bridge br-lidar --host-ip 192.168.1.51
 ip -brief addr show br-lidar      # 期望 UP + LOWER_UP + 192.168.1.51/24
 ```
+
+helper 的目录名只由 `diesel_platform_core` 定义一次（`<prefix>/libexec/diesel_platform_core/`），
+`diesel_lidar_up` / `diesel_hikvision_up` 编译期从 core 包导出的
+`DIESEL_PLATFORM_NET_HELPER` 取默认路径，因此安装前缀变化时不需要手工改驱动。
 
 helper 输出 `applied:` 行说明实际改了什么，`warning:` 行给出「没有载波」等提示；
 失败会自动回滚已做的步骤，退出码：0 成功 / 1 用法 / 2 权限 / 3 配置失败 / 4 环境不支持。
@@ -159,7 +169,7 @@ MTU 不小于 master，helper 会先设物理口再设网桥；失败只 warning
 
 ```bash
 # 例：把相机口从旧桥迁到 br-camera（会先从旧桥摘下）
-pkexec /usr/libexec/diesel_platform/diesel-net-helper \
+pkexec /usr/libexec/diesel_platform_core/diesel-net-helper \
     --iface enp0s13f0u1 --bridge br-camera --host-ip 169.254.114.1 \
     --mtu 9014 --allow-reassign-master
 ```

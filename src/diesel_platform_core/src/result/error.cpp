@@ -40,6 +40,8 @@ const char* to_string(ErrorCode code) noexcept {
         return "frame_too_large";
     case ErrorCode::kUnsupportedFormat:
         return "unsupported_format";
+    case ErrorCode::kUnauthorized:
+        return "unauthorized";
     case ErrorCode::kInternal:
         return "internal";
     }

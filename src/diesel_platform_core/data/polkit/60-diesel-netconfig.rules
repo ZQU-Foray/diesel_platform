@@ -1,11 +1,26 @@
 /*
- * 免密规则（可选）：把竞赛操作手加入 `diesel` 组后，自举不需要每次输密码。
- * 不装本文件时，pkexec 仍会按 policy 里的 auth_admin_keep 弹一次授权。
+ * 免密规则（可选，默认不安装）：把竞赛操作手加入 `diesel` 组后，自举不需要每次输密码。
+ *
+ * 安装方式：`cmake -DDIESEL_INSTALL_POLKIT_RULE=ON …`；默认 OFF，此时 pkexec 按
+ * policy 里的 auth_admin_keep 弹一次授权，权限边界与「只允许该组成员免密」不同。
  *
  * 安装位置：/usr/share/polkit-1/rules.d/60-diesel-netconfig.rules
+ *
+ * 判定口径（B6-3）：
+ * - 只认本地会话（subject.local）：远程 SSH / 串口登录的会话不能借这条规则免密；
+ * - 必须处于活跃状态（subject.active）：锁屏或切到别处的会话不能后台静默提权；
+ * - 组成员只是必要条件，不是充分条件；任一条件不满足即交回 policy 的默认策略。
  */
 polkit.addRule(function (action, subject) {
-    if (action.id === "org.diesel.netconfig.bootstrap" && subject.isInGroup("diesel")) {
-        return polkit.Result.YES;
+    if (action.id !== "org.diesel.netconfig.bootstrap") {
+        return polkit.Result.NOT_HANDLED;
     }
+    var inGroup = subject.isInGroup("diesel");
+    if (inGroup !== true) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (subject.local !== true || subject.active !== true) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    return polkit.Result.YES;
 });

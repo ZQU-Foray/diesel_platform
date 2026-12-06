@@ -23,24 +23,30 @@ ParamSchema make_schema() {
     ParamSpec speed = make_spec("chassis.max_speed", ParamType::kDouble, ParamValue(3.0));
     speed.minimum = ParamValue(0.0);
     speed.maximum = ParamValue(10.0);
+    // ParamSpec::hot_reloadable 默认 false（B3-2）；用例走热加载路径，必须显式放行。
+    speed.hot_reloadable = true;
     EXPECT_TRUE(schema.add(std::move(speed)).ok());
 
     ParamSpec shots = make_spec("shooter.burst", ParamType::kInt, ParamValue(3));
     shots.minimum = ParamValue(1);
     shots.maximum = ParamValue(10);
+    shots.hot_reloadable = true;
     EXPECT_TRUE(schema.add(std::move(shots)).ok());
 
     // 与 burst 始终在同一批更新中写入，用于验证快照的原子性。
     ParamSpec magazine = make_spec("shooter.magazine", ParamType::kInt, ParamValue(3));
     magazine.minimum = ParamValue(1);
     magazine.maximum = ParamValue(10);
+    magazine.hot_reloadable = true;
     EXPECT_TRUE(schema.add(std::move(magazine)).ok());
 
     ParamSpec enabled = make_spec("chassis.enabled", ParamType::kBool, ParamValue(true));
+    enabled.hot_reloadable = true;
     EXPECT_TRUE(schema.add(std::move(enabled)).ok());
 
     ParamSpec mode = make_spec("mode", ParamType::kString, ParamValue("idle"));
     mode.allowed_values = {ParamValue("idle"), ParamValue("run")};
+    mode.hot_reloadable = true;
     EXPECT_TRUE(schema.add(std::move(mode)).ok());
 
     ParamSpec serial_port =

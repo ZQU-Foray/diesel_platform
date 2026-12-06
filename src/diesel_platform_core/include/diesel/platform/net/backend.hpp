@@ -53,9 +53,22 @@ class NetBackend {
     virtual Result<void> set_up(const std::string& name) = 0;
 
     /**
+     * @brief 把接口设为 down（回滚用，不删除接口）。
+     * @since 0.6
+     */
+    virtual Result<void> set_down(const std::string& name) = 0;
+
+    /**
+     * @brief 删除桥设备（回滚用）；桥不存在时视为成功。
+     * @since 0.6
+     */
+    virtual Result<void> delete_bridge(const std::string& bridge) = 0;
+
+    /**
      * @brief 设置接口 MTU。
      *
-     * 桥的每个 slave 都必须不小于桥自身的 MTU，因此调用方应先设物理口、再设桥。
+     * ip-link(8) Bridge Caveats：slave 的 MTU 不得大于桥 MTU，enslave 之前必须先把桥
+     * 的 MTU 调够。因此调用方应「先桥、后物理口、再 set_slave」。
      * @param mtu 576–65535 字节。
      */
     virtual Result<void> set_mtu(const std::string& name, std::uint32_t mtu) = 0;
@@ -64,7 +77,8 @@ class NetBackend {
     virtual Result<void> add_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) = 0;
 
     /// @brief 删除接口上的 IPv4 地址（回滚用）。
-    virtual Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) = 0;
+    virtual Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                                     std::uint8_t prefix) = 0;
 };
 
 } // namespace diesel::platform::net

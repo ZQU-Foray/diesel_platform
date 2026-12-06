@@ -38,7 +38,10 @@ TEST(RoboLinkByteChannel, SendsFrameThroughDeviceBytes)
     const std::vector<std::uint8_t> bytes(frame.begin(), frame.end());
 
     ASSERT_TRUE(channel.queue_frame(bytes));
-    EXPECT_FALSE(channel.queue_frame(bytes));  // 旧帧尚未发完，不能覆盖。
+    // 新帧接管发送缓冲：queue_frame 只校验帧本身，写队列为空即接受，
+    // 「未发完的旧帧是否覆盖」由 RoboLinkHostLink::queue_control 的 "write pending" 把关。
+    ASSERT_TRUE(channel.queue_frame(bytes));
+    EXPECT_TRUE(channel.has_pending_write());
     EXPECT_EQ(channel.flush_once(), static_cast<ssize_t>(bytes.size()));
     EXPECT_FALSE(channel.has_pending_write());
 
