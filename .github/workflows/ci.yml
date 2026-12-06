@@ -62,10 +62,18 @@ jobs:
         run: black --check --diff .
 
   # ---- C/C++ 格式检查 ----
+  # clang-format 的换行/bin-pack 策略在大版本之间会变，且同一版本号在不同
+  # 发行版镜像里也可能是厂商重打包版（Ubuntu 的 1:18.1.8~... 与 PyPI 的
+  # 18.1.8 差异就在此处实测过）。因此这里固定「PyPI clang-format==18.1.8」
+  # 作为唯一权威版本，工具链由 setup-python 提供、与 runner 镜像无关。
   lint-c:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
       - name: 检测是否存在 C/C++ 代码
         id: detect
@@ -81,14 +89,28 @@ jobs:
 
       - name: Install clang-format
         if: steps.detect.outputs.found == 'true'
-        run: sudo apt-get install -y clang-format
+        run: |
+          python -m pip install --disable-pip-version-check "clang-format==18.1.8"
+          echo "--- 实际使用的 clang-format ---"
+          clang-format --version
 
       - name: Format check
         if: steps.detect.outputs.found == 'true'
         shell: bash
         run: |
-          find . \( -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \) \
-            -not -path './.git/*' -print0 | \
+          command -v clang-format
+          clang-format --version
+          case "$(clang-format --version)" in
+            *"clang-format version 18.1.8"*) ;;
+            *)
+              echo "::error::clang-format 版本不是 18.1.8，格式判定不可信"
+              exit 1
+              ;;
+          esac
+
+          # 只扫入库的 C/C++ 文件：tree.md 允许构建产物目录（build/、install/、
+          # log/）留在工作区，CMake 生成的探针源码不该算进格式门禁。
+          git ls-files -z -- '*.c' '*.h' '*.cc' '*.cpp' '*.hpp' | \
             xargs -0 -r clang-format --dry-run --Werror
 
   # ---- Python 测试 ----
@@ -128,8 +150,470 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         run: pytest -v
 
+  # ---- 独立 CMake 包构建与测试（不依赖 ROS） ----
+  # L1 核心库必须能在没有 ROS 的环境中构建与测试，故单独设一个作业。
+  # 包不存在（下面 src/ 探测命中不到）时跳过，保持空仓绿灯。
+  build-cmake:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检测仓库布局
+        id: detect
+        shell: bash
+        run: |
+          # 包树布局由 tree.md 固定为 src/<包名>。历史模板探测的是
+          # 平铺布局 `diesel_platform/CMakeLists.txt`，改目录结构之后该文件
+          # 永远不存在 —— 作业会以「成功」姿态整段跳过，等于没有 CI。
+          # 这里按 src/ 探测，并把「找不到任何包」判为失败：只有仓里确实
+          # 一个包都没有（模板意义上的空仓）才跳过。
+          found=false
+          pkg_count=0
+          for pkg in diesel_platform_core diesel_platform_driver_livox diesel_platform_driver_hikvision; do
+            if [ -f "src/$pkg/CMakeLists.txt" ]; then
+              found=true
+              pkg_count=$((pkg_count + 1))
+            fi
+          done
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "pkg_count=$pkg_count" >> "$GITHUB_OUTPUT"
+
+          if [ "$found" = "true" ]; then
+            echo "探测到 $pkg_count 个 CMake 包"
+          elif git ls-files -- '*CMakeLists.txt' | grep -q .; then
+            echo "::error::仓库内有 CMakeLists.txt，但 src/<包名>/CMakeLists.txt 一个也没探测到；" \
+                 "布局已漂移或探测路径与实际不符 —— 拒绝以「跳过」姿态通过"
+            exit 1
+          else
+            echo "未发现独立 CMake 包，跳过。"
+          fi
+
+      - name: Install dependencies
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+
+      - name: Configure / build / test / install
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$PWD/build/cmake-prefix"
+
+          # 核心包：core + hal + net + link 一次构建/测试/安装。
+          # 驱动包 find_package(diesel_platform_core)，故必须先 install 到 PREFIX。
+          if [ -f src/diesel_platform_core/CMakeLists.txt ]; then
+            cmake -S src/diesel_platform_core -B build/platform \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+              -DDIESEL_PLATFORM_BUILD_TESTS=ON
+            cmake --build build/platform -j"$(nproc)"
+            # -j8：测试临时文件已按 pid 唯一命名（B0-1），并行安全。
+            ctest --test-dir build/platform -j8 --output-on-failure
+            cmake --install build/platform
+          fi
+
+          # 驱动包：SDK 默认 OFF，逐个探测；不存在则跳过
+          for pkg in diesel_platform_driver_livox diesel_platform_driver_hikvision; do
+            if [ ! -f "src/$pkg/CMakeLists.txt" ]; then
+              echo "跳过 $pkg（尚未落地）"
+              continue
+            fi
+            cmake -S "src/$pkg" -B "build/$pkg" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+              -DCMAKE_PREFIX_PATH="$PREFIX" \
+              -DDIESEL_PLATFORM_BUILD_TESTS=ON \
+              -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
+              -DDIESEL_BUILD_DRIVER_LIVOX=OFF
+            cmake --build "build/$pkg" -j"$(nproc)"
+            ctest --test-dir "build/$pkg" -j8 --output-on-failure
+            cmake --install "build/$pkg"
+          done
+
+  # ---- 真实 Hikvision MVS 编译与链接（不连接硬件） ----
+  # 只验证官方 MVS SDK 头部/库能被找到并链接进后端测试、安装导出无绝对 SDK 路径。
+  # 不安装厂商二进制包：由 workflow 级变量 DIESEL_MVS_ROOT 指向预装 SDK 目录；
+  # 变量为空则本作业跳过（与该步骤依赖的 MVS 一样，属于外部前置条件）。
+  build-cmake-hikvision-sdk:
+    runs-on: ubuntu-22.04
+    env:
+      DIESEL_MVS_ROOT: ${{ vars.DIESEL_MVS_ROOT }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检测 Hikvision 驱动包与 MVS SDK
+        id: detect
+        shell: bash
+        run: |
+          if [ ! -f src/diesel_platform_driver_hikvision/CMakeLists.txt ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "未发现 Hikvision 驱动包，跳过。"
+            exit 0
+          fi
+          if [ -z "${DIESEL_MVS_ROOT:-}" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 DIESEL_MVS_ROOT（仓库变量），无 MVS SDK，跳过。"
+            exit 0
+          fi
+          if [ ! -d "$DIESEL_MVS_ROOT" ]; then
+            echo "::error::DIESEL_MVS_ROOT=$DIESEL_MVS_ROOT 不存在"
+            exit 1
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "MVS SDK 根目录：$DIESEL_MVS_ROOT"
+
+      - name: Install dependencies
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+
+      - name: Build and install diesel_platform_core
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/diesel-prefix"
+          cmake -S src/diesel_platform_core -B build/platform \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=ON
+          cmake --build build/platform -j"$(nproc)"
+          ctest --test-dir build/platform -j8 --output-on-failure
+          cmake --install build/platform
+
+      - name: Build driver against Hikvision MVS
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/diesel-prefix"
+          cmake -S src/diesel_platform_driver_hikvision -B build/hikvision-on \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PREFIX" \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DDIESEL_BUILD_DRIVER_HIKVISION=ON \
+            -DDIESEL_HIKVISION_BUILD_TOOLS=OFF \
+            -DDIESEL_MVS_PROVIDER=SYSTEM \
+            -DDIESEL_MVS_ROOT="$DIESEL_MVS_ROOT" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=ON
+          cmake --build build/hikvision-on -j"$(nproc)"
+          ctest --test-dir build/hikvision-on -j8 --output-on-failure
+          cmake --install build/hikvision-on
+
+      - name: Verify link and export boundaries
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CORE_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_tests
+          BACKEND_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_backend_tests
+
+          # 契约：只有 backend 测试链接 MVS，core 测试保持零 SDK 依赖。
+          if ldd "$CORE_TESTS" | grep -qi 'MvCameraControl'; then
+            echo "core 测试不应链接 MVS SDK" >&2
+            exit 1
+          fi
+          ldd "$BACKEND_TESTS" | grep -qi 'MvCameraControl' || {
+            echo "backend 测试必须链接 MVS SDK" >&2
+            exit 1
+          }
+
+          if grep -R "$DIESEL_MVS_ROOT" "$RUNNER_TEMP/diesel-prefix/lib/cmake"; then
+            echo "安装导出包含构建机绝对 SDK 路径" >&2
+            exit 1
+          fi
+
+  # ---- 真实 Livox SDK2 编译与链接（不连接硬件） ----
+  # 只验证真实后端能编译/链接、导出无绝对路径；HIL 不在 CI 中运行。
+  build-cmake-livox-sdk:
+    runs-on: ubuntu-22.04
+    env:
+      # 必须与 diesel_ws/.repos 中的 pin 保持一致。
+      LIVOX_SDK2_COMMIT: f5d9375f84efe2b15bc0a052d3e18482ed13adf4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检测 Livox 驱动包
+        id: detect
+        shell: bash
+        run: |
+          # 包树布局为 src/<包名>（tree.md）。探测旧平铺路径会让本作业永远跳过。
+          if [ -f src/diesel_platform_driver_livox/CMakeLists.txt ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "未发现驱动包，跳过。"
+          fi
+
+      - name: Checkout pinned Livox SDK2
+        if: steps.detect.outputs.found == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Livox-SDK/Livox-SDK2
+          ref: ${{ env.LIVOX_SDK2_COMMIT }}
+          path: livox-sdk2-src
+
+      - name: Install dependencies
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+
+      - name: Build and install Livox SDK2
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S livox-sdk2-src -B "$RUNNER_TEMP/livox-sdk2-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/livox-sdk2-prefix" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_CXX_FLAGS="-include cstdint"
+          cmake --build "$RUNNER_TEMP/livox-sdk2-build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/livox-sdk2-build"
+
+      - name: Build and install diesel_platform
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/diesel-prefix"
+          cmake -S src/diesel_platform_core -B build/platform \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=ON
+          cmake --build build/platform -j"$(nproc)"
+          ctest --test-dir build/platform -j8 --output-on-failure
+          cmake --install build/platform
+
+      - name: Build driver against Livox SDK2
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/diesel-prefix"
+          cmake -S src/diesel_platform_driver_livox -B build/livox-on \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PREFIX" \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DDIESEL_BUILD_DRIVER_LIVOX=ON \
+            -DDIESEL_LIVOX_SDK_PROVIDER=PREBUILT \
+            -DLIVOX_SDK2_ROOT="$RUNNER_TEMP/livox-sdk2-prefix" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=ON
+          cmake --build build/livox-on -j"$(nproc)"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/livox-sdk2-prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            ctest --test-dir build/livox-on --output-on-failure
+          cmake --install build/livox-on
+
+      - name: Verify link and export boundaries
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CORE_TESTS=build/livox-on/diesel_platform_driver_livox_tests
+          BACKEND_TESTS=build/livox-on/diesel_platform_driver_livox_backend_tests
+
+          if ldd "$CORE_TESTS" | grep -q 'livox_lidar_sdk'; then
+            echo "core 测试不应链接 Livox SDK" >&2
+            exit 1
+          fi
+          ldd "$BACKEND_TESTS" | grep -q 'livox_lidar_sdk' || {
+            echo "backend 测试必须链接 Livox SDK" >&2
+            exit 1
+          }
+
+          if grep -R "$RUNNER_TEMP/livox-sdk2-prefix" \
+               "$RUNNER_TEMP/diesel-prefix/lib/cmake"; then
+            echo "安装导出包含构建机绝对 SDK 路径" >&2
+            exit 1
+          fi
+
+  # ---- 目录规范（包布局与命名） ----
+  # 规则见 tree.md「命名规则」：
+  #   1) 包不得平铺在仓根，必须位于 src/；
+  #   2) src/ 下的包名（package.xml 的 <name>）与目录名一致；
+  #   3) 工程包必须有 include/ 与 test/（脚本类包 *_tools / *_bringup 豁免）；
+  #   4) 包内不得再使用 tools/（C++ 可执行小工具统一放 apps/）。
+  dir-layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验目录规范
+        shell: bash
+        run: |
+          fail=0
+
+          # 1) 仓根不得平铺 ROS 包
+          for pkg in */package.xml; do
+            [ -e "$pkg" ] || continue
+            echo "::error::$(dirname "$pkg") 是包但不在 src/ 下"
+            fail=1
+          done
+
+          # 2) src/ 下包名与目录名一致、包内不得有 tools/、工程包须有 include 与 test
+          #    只判定带 package.xml 的目录：colcon 只把这类目录当包，src/ 下的
+          #    其它条目（`.cache/`、脚本包之外的散文件目录）本来就不是包，
+          #    要求它们有 package.xml 会让作业对合规仓库误红。
+          for dir in src/*/; do
+            [ -d "$dir" ] || continue
+            name="${dir%/}"; name="${name##*/}"
+            [ -f "$dir/package.xml" ] || continue
+            declared="$(sed -n 's:.*<name>[[:space:]]*\([^<]*\)[[:space:]]*</name>.*:\1:p' "$dir/package.xml" | head -1)"
+            if [ "$declared" != "$name" ]; then
+              echo "::error::$dir 的包名「$declared」与目录名「$name」不一致"
+              fail=1
+            fi
+            if [ -d "$dir/tools" ]; then
+              echo "::error::$dir 存在 tools/，C++ 可执行小工具应放 apps/"
+              fail=1
+            fi
+            case "$name" in
+              *_tools|*_bringup) ;;
+              *)
+                [ -d "$dir/include" ] || { echo "::error::$dir 缺少 include/"; fail=1; }
+                [ -d "$dir/test" ]    || { echo "::error::$dir 缺少 test/"; fail=1; }
+                ;;
+            esac
+          done
+
+          if [ "$fail" -ne 0 ]; then
+            echo "目录规范校验失败，规则见 tree.md「命名规则」"
+            exit 1
+          fi
+          echo "目录规范校验通过"
+
+  # ---- 依赖方向（.diesel-layer） ----
+  # 规则来源：组织 foray_docs/algorithm_structure.md §1 的层号定义与
+  # foray_docs/repository_structure.md §6.5 的依赖方向规则：
+  #   L<n> 不得依赖 L(>n)，也不得依赖装配根 diesel_robots（= R）。
+  # 本作业校验「实际」依赖：仓内源码不得 include、CMake 不得 find_package
+  # 任何比本仓声明更高的层，也不得引用装配根；layer 写成组织词表之外的
+  # 值（R/META/...）直接判配置错误。
+  #
+  # depends_on_layers 是有意不校验的：本仓 L1 会机械地引入 L2 的基础设施
+  # （ros-humble 容器、setup-python 等 X 层工具），按字符串判「依赖了更高层」
+  # 必然误红。真实门禁是下面的源码/CMake 扫描。
+  layer-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验依赖方向
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 组织层号词表（与 repository_structure.md §6.5 一致）：
+          #   A=算法 · B=行为 · C=控制 · D=驱动 · M=管理 · X=部署 · L=执行 · R=装配根
+          # 只认识 L/X/M/D/C/B/A 七类可校验层；R（装配根）与 META 不参与
+          # 层号比较，出现即判配置错误（-1）。
+          layer_rank() {
+            case "$1" in
+              L*) echo 2 ;;
+              X*) echo 3 ;;
+              M*) echo 4 ;;
+              D*) echo 5 ;;
+              C*) echo 6 ;;
+              B*) echo 7 ;;
+              A*) echo 8 ;;
+              *) echo -1 ;;
+            esac
+          }
+
+          if [ ! -f .diesel-layer ]; then
+            echo "::error::缺少 .diesel-layer（tree.md 要求每个仓声明所属层）"
+            exit 1
+          fi
+
+          declared="$(sed -n 's/^layer:[[:space:]]*\([^[:space:]#]*\).*/\1/p' .diesel-layer | head -1)"
+          [ -n "$declared" ] || { echo "::error::.diesel-layer 缺少 layer: 行"; exit 1; }
+          rank="$(layer_rank "$declared")"
+          if [ "$rank" -le 0 ]; then
+            echo "::error::.diesel-layer 的 layer=$declared 不是可校验的层号（只接受 A/B/C/D/M/X/L 系列）"
+            exit 1
+          fi
+          echo "本仓声明层：$declared（rank=$rank）"
+
+          fail=0
+          # 收集比本仓更高层的仓名：A 层在前，故从最高层往下枚举到 rank+1。
+          higher=()
+          # 层前缀自高到低：A B C D M X L
+          for cls in A B C D M X L; do
+            cls_rank="$(layer_rank "$cls")"
+            [ "$cls_rank" -gt "$rank" ] && higher+=("$cls")
+          done
+          if [ "${#higher[@]}" -eq 0 ]; then
+            echo "本仓已是最高可校验层，无需校验更高层依赖"
+          fi
+
+          # 依赖的匹配串：各仓名一律 diesel_<名字>，故用层前缀匹配仓名主干。
+          forbidden=()
+          for cls in "${higher[@]}"; do
+            case "$cls" in
+              A) forbidden+=('diesel_alg') ;;
+              B) forbidden+=('diesel_behav') ;;
+              C) forbidden+=('diesel_control') ;;
+              D) forbidden+=('diesel_navig' 'diesel_driver') ;;
+              M) forbidden+=('diesel_map' 'diesel_manage') ;;
+              X) forbidden+=('diesel_deploy' 'diesel_sim') ;;
+              L) forbidden+=('diesel_robots') ;;
+            esac
+          done
+          # 装配根永远不可依赖（含 diesel_robots 及其别名 foray_robots）。
+          forbidden+=('diesel_robots' 'foray_robots')
+
+          echo "禁止依赖的仓名主干：${forbidden[*]}"
+
+          # 1) 源码 include：只认自研仓的 include 路径，第三方与系统头不在此列。
+          hits_file="$(mktemp)"
+          : > "$hits_file"
+          for pat in "${forbidden[@]}"; do
+            # 源码目录只扫本仓认领的源码根，避免把 .dsh-tmp/ 等本地目录算进来。
+            grep -rInE "#[[:space:]]*include[[:space:]]*[<\"]$pat" \
+              --include='*.h' --include='*.hpp' --include='*.c' --include='*.cc' --include='*.cpp' \
+              src apps 2>/dev/null >> "$hits_file" || true
+          done
+          if [ -s "$hits_file" ]; then
+            while IFS= read -r line; do echo "::error::源码依赖了更高层仓：$line"; done < "$hits_file"
+            fail=1
+          fi
+
+          # 2) CMake 依赖：find_package / FetchContent / ExternalProject 引用他仓。
+          cmake_hits="$(mktemp)"
+          : > "$cmake_hits"
+          for pat in "${forbidden[@]}"; do
+            grep -rInE "^[^#]*(find_package|FetchContent_Declare|ExternalProject_Add)\([[:space:]]*$pat" \
+              --include='CMakeLists.txt' --include='*.cmake' \
+              . 2>/dev/null | grep -v '^./.dsh-tmp/' >> "$cmake_hits" || true
+          done
+          if [ -s "$cmake_hits" ]; then
+            while IFS= read -r line; do echo "::error::CMake 依赖了更高层仓：$line"; done < "$cmake_hits"
+            fail=1
+          fi
+
+          # 3) 声明可解析：depends_on_layers 里的层号必须属于组织词表
+          #    （只校验格式，不校验高低——见本作业顶部说明）。
+          deps="$(sed -n 's/^depends_on_layers:[[:space:]]*\[\(.*\)\].*/\1/p' .diesel-layer | head -1)"
+          for dep in $(echo "$deps" | tr ',' ' '); do
+            dep_rank="$(layer_rank "$dep")"
+            if [ "$dep_rank" -le 0 ]; then
+              echo "::error::depends_on_layers 含无法识别的层号：$dep"
+              fail=1
+            fi
+          done
+
+          if [ "$fail" -ne 0 ]; then
+            echo "依赖方向校验失败，规则见 foray_docs/repository_structure.md §6.5"
+            exit 1
+          fi
+          echo "依赖方向校验通过：$declared 未依赖任何更高层或装配根"
+
   # ---- ROS 2 构建与测试 ----
-  # 适用于 colcon 工作空间仓库（如 foray_navigation）。
+  # 适用于 colcon 工作空间仓库（如 diesel_navigation）。
   # 仓库内不存在 package.xml 时整个作业自动跳过，故可安全保留在通用模板里。
   build-ros2:
     runs-on: ubuntu-22.04
@@ -161,7 +645,10 @@ jobs:
         shell: bash
         run: |
           source /opt/ros/humble/setup.bash
-          colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
+          colcon build --symlink-install --cmake-args \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
+            -DDIESEL_BUILD_DRIVER_LIVOX=OFF
 
       - name: 测试 (colcon test)
         if: steps.detect.outputs.found == 'true'

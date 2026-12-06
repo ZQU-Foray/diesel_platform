@@ -1,4 +1,4 @@
-# foray_platform
+# diesel_platform
 
 > **L1** · owner 角色：平台
 
@@ -10,12 +10,65 @@ L1 平台基础 + L2 下行 HAL
 
 ## 快速开始
 
-> 本仓处于**初始化状态**，尚无源码。以下流程随 P0/P1 落地逐步可用。
+> 当前已落地 L1 的时间/时钟、参数系统与通用错误码（`diesel_platform_core` 包，**不依赖 ROS**）。
+> L2 HAL 与 ROS 适配层正在按计划落地。
+> `link` target 的 USB CDC 原始字节通道、候选 RoboLink 编解码与主机链路已离线全绿，
+> 但**未与 MCU 固件联调**，见下文 [link（候选协议）](#已实现但未经实机验收linkusb-cdc--候选-robolink)。
+
+### 仅构建核心库（无需 ROS）
+
+依赖：CMake ≥ 3.16、C++17 编译器、yaml-cpp；测试另需 GTest。
 
 ```bash
-# 1. 拉取（仓齐备后改为从元仓 foray_ws 一键拉取）
-git clone git@github.com:ZQU-Foray/foray_platform.git
-cd foray_platform
+cmake -S src/diesel_platform_core -B ~/.cache/diesel-platform-build/platform \
+      -DCMAKE_BUILD_TYPE=Release
+cmake --build ~/.cache/diesel-platform-build/platform -j"$(nproc)"
+ctest --test-dir ~/.cache/diesel-platform-build/platform --output-on-failure
+```
+
+> ⚠️ 本仓位于 SMB 共享盘，构建目录必须放本地盘（共享盘不支持符号链接）。
+> 这是 `diesel_ws` 元仓构建约定的同一条纪律。
+
+### 构建 Livox 驱动（可选）
+
+驱动包默认 **不依赖 SDK**，用 stub 构建并跑 mock 测试：
+
+```bash
+cmake -S src/diesel_platform_driver_livox -B ~/.cache/diesel-platform-build/livox \
+      -DCMAKE_PREFIX_PATH="$HOME/.cache/diesel-platform-prefix" \
+      -DDIESEL_BUILD_DRIVER_LIVOX=OFF
+cmake --build ~/.cache/diesel-platform-build/livox -j"$(nproc)"
+ctest --test-dir ~/.cache/diesel-platform-build/livox --output-on-failure
+```
+
+真实硬件构建需先把 Livox SDK2 安装到私有前缀（推荐由
+`diesel_ws/scripts/build_livox_sdk2.sh` 完成），再打开开关：
+
+```bash
+cmake -S src/diesel_platform_driver_livox -B ~/.cache/diesel-platform-build/livox-on \
+      -DCMAKE_PREFIX_PATH="$HOME/.cache/diesel-platform-prefix" \
+      -DDIESEL_BUILD_DRIVER_LIVOX=ON \
+      -DDIESEL_LIVOX_SDK_PROVIDER=PREBUILT \
+      -DLIVOX_SDK2_ROOT="$HOME/.cache/diesel-platform-prefix/livox-sdk2" \
+      -DDIESEL_LIVOX_BUILD_TOOLS=ON
+```
+
+- `DIESEL_LIVOX_SDK_PROVIDER=SYSTEM`：从系统路径 / `CMAKE_PREFIX_PATH` 查找；
+- `PREBUILT`：只接受 `LIVOX_SDK2_ROOT` 前缀下的 SDK；
+- 安装后的 target 导出 `DIESEL_DRIVER_LIVOX_HAS_SDK=0/1`，下游用
+  `#if DIESEL_DRIVER_LIVOX_HAS_SDK` 判断能力；
+- `DIESEL_LIVOX_BUILD_TOOLS=ON` 构建 `diesel_livox_dump`，可写 PCD 与俯视 PPM，
+  也可用 `--stream` 把点云逐点流式写到 stdout，用于手动查看与管道消费。
+
+详见 [驱动部署](docs/driver_deployment.md) 与
+[手动测试](docs/driver_livox.md#12-手动测试与点云查看)。
+
+### 在 ROS 2 工作空间中构建
+
+```bash
+# 1. 拉取（仓齐备后改为从元仓 diesel_ws 一键拉取）
+git clone git@github.com:ZQU-Foray/diesel_platform.git
+cd diesel_platform
 
 # 2. 依赖安装
 rosdep install -y -r --from-paths . --ignore-src --rosdistro humble
@@ -23,7 +76,10 @@ rosdep install -y -r --from-paths . --ignore-src --rosdistro humble
 # 3. 构建
 colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 
-# 4. 运行
+# 4. 测试
+colcon test --event-handlers console_direct+
+
+# 5. 运行
 # （待装配根就绪后补充）
 ```
 
@@ -31,34 +87,145 @@ colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 | 类型 | 依赖 |
 |---|---|
-| **自研仓** | X2 |
-| **第三方** | Eigen3 · ROS 2 Humble · 各传感器官方 SDK（Livox / Hikvision 等） |
+| **自研仓** | `diesel_interfaces`（X2 接口契约层） |
+| **第三方** | yaml-cpp（参数热加载）· GTest（仅测试）· Eigen3 · ROS 2 Humble · Livox SDK2（可选，驱动编译开关）· Hikvision MVS（可选，驱动编译开关） |
 
 ## 接口
 
-**L1 基础设施**
+> 本仓是 **C++ 库**，不是 ROS 节点。这里的「接口」指**公共 C++ API**；
+> `diesel_platform_core` 包的 core target 不直接定义 ROS 话题/服务。需要跨进程的契约由
+> `diesel_interfaces`（X2）定义；后续 ROS 适配层落地后再在本节补充话题/参数清单。
+>
+> 未冻结的接口只描述**契约方向**，不承诺具体签名。
 
-| 模块 | 内容 |
-|---|---|
-| 时间与时钟 | 统一时钟源 · `use_sim_time` 行为一致 |
-| 数学/几何/滤波 | EKF · PID · 坐标变换 |
-| 数据结构 | 无锁队列 · 线程池 |
-| 参数系统 | 类型化 schema + 校验 + **热加载** |
-| 错误码 | 结果类型 · 生命周期 |
-| 日志/录制/回放 | 基础设施（X4 的底座） |
-| 状态编码器 | **纯函数**，训练与部署共用 |
+### 已实现：L1 公共 API
 
-**L2 下行 HAL**（依赖倒置：抽象在本仓，具体驱动放本仓之下的插件目录）
+| 头文件 | 命名空间 | 公共类型 / 函数 | 契约 |
+|---|---|---|---|
+| `diesel/platform/time/time.hpp` | `diesel::platform::time` | `Duration` · `Timestamp` · `Clock` · `ClockDomain` · `SystemClock` · `SteadyClock` · `ManualClock` | 纳秒精度；时间点只在同一时钟域内比较；仿真时钟未就绪时 `now()` 为零且 `is_ready() == false` |
+| `diesel/platform/param/param.hpp` | `diesel::platform::param` | `ParamType` · `ParamValue` · `ParamSpec` · `ParamSchema` · `ParamSnapshot` · `ParamStore` · `ParamSource` · `MapParamSource` · `YamlFileParamSource` · `ParamManager` · `ParamResult` / `ParamError` | 类型化 schema + 校验 + 热加载；读路径为不可变快照，写路径在非实时线程整批原子生效 |
+| `diesel/platform/result/result.hpp` | `diesel::platform` | `ErrorCode` · `Error` · `Result<T>` · `Result<void>` | 公共 API 不抛异常；驱动原始错误码保存在 `Error::vendor_code` |
+| `diesel/platform/container/spsc_queue.hpp` | `diesel::platform::container` | `SpscQueue<T>` | 有界、无锁、单生产者/单消费者；满时 `try_push` 返回 false 并累计 `dropped()` |
+| `diesel/platform/config/config.hpp` | `diesel::platform::config` | `ConfigDocument` · `ConfigResolver` · `ConfigSnapshot` · `ConfigExporter` · `ConfigTool` · `MapEnvProvider` | 分层 YAML、include、`${ENV}`、`DIESEL_<PARAM>` 覆盖、provenance；复用 `param` 做校验 |
+| `diesel/platform/hal/hal.hpp` | `diesel::platform::hal` | `Device` · `Camera` · `Lidar` · `ImageFrame` · `PointCloudFrame` · `ImuSample` · `FrameLease` · `FramePool` · `CameraConfig` / `LidarConfig` | 单写单读、最新帧邮箱；SDK 边界一次拷贝，租约之后零拷贝；时间戳带 `TimestampSync` |
+| `diesel/platform/hal/config_binder.hpp` | `diesel::platform::hal` | `make_camera_param_schema` · `make_lidar_param_schema` · `bind_camera_config` · `bind_lidar_config` | 复用 `param` schema；跨字段校验（transport/serial/trigger）；不探测设备能力 |
 
-| 模块 | 内容 |
-|---|---|
-| 传感器 | 激光 · IMU · 相机 |
-| 执行器 | 底盘 · 云台 · 发射机构 |
-| 总线 | 串口 · CAN · USB |
-| 设备生命周期 | `open` / `close` / `recover`，`ERROR` 态尽量自修复 |
+**时钟域与时间源**（详见 [设计](docs/time_and_clock.md)）：
 
-**急停硬路径放本仓**：最终安全降级（`cmd_vel` 超时归零、发射机构断电）**不依赖中间件**，
-位于最靠近执行器的执行器抽象内部，独立实时线程 + 超时定时器。
+| 域 | 实现 | 用途 |
+|---|---|---|
+| `kSystemWall` | `SystemClock` | 消息时间戳、与外部系统对时 |
+| `kSteady` | `SteadyClock` | 间隔测量、实时循环、**急停/看门狗** |
+| `kSimulated` | `ManualClock` | `use_sim_time=true`、回放、单测 |
+
+### 规划中：L1 模块
+
+> 以下为方向性接口，落地时在本节替换为具体头文件与类型。
+
+| 模块 | 预期接口形态 | 状态 |
+|---|---|---|
+| 数学/几何/滤波 | 无 ROS 的纯函数与类：EKF、PID、坐标变换 | 未开始 |
+| 数据结构 | `SpscQueue<T>`（HAL 前置）、`LockFreeQueue<T>`、`ThreadPool` | 进行中 |
+| 日志/录制/回放 | X4 底座：日志、录制、回放接口 | 未开始 |
+| 状态编码器 | 纯函数，训练与部署共用 | 未开始 |
+
+### 已实现但未经实机验收：`link`（USB CDC + 候选 RoboLink）
+
+> **协议未冻结。** 帧格式与消息表以 `diesel_interfaces` 最终契约和电控逐字节对账为准；
+> 现有实现只供离线测试与 Draft PR 评审，**不得据此驱动云台或发射机构**。
+
+| 头文件 | 命名空间 | 公共类型 / 函数 | 契约 |
+|---|---|---|---|
+| `diesel/platform/link/usb_cdc_port.hpp` | `diesel::platform::link` | `UsbCdcPort` | 只管理设备路径与文件描述符：`open` / `close` / 重开 + 原始字节读写，不解释协议帧 |
+| `diesel/platform/link/robolink_crc.hpp` | `diesel::platform::link` | `crc32_iso_hdlc` | CRC-32/ISO-HDLC（标准校验值 `0xCBF43926`） |
+| `diesel/platform/link/robolink_frame.hpp` · `robolink_frame_parser.hpp` | `diesel::platform::link` | `make_keepalive_frame` · `RoboLinkFrameParser` | 零槽保活组帧；字节流按 Magic + 头字段 + 长度 + CRC 切帧，坏头从魔数第二字节重扫，CRC 失败丢该帧 |
+| `diesel/platform/link/robolink_codec.hpp` | `diesel::platform::link` | `encode_frame` / `decode_frame` · `encode_/decode_single_slot_frame` · `RoboLinkSlot` · `ControlSnapshot` · `SystemStatus` · `SystemDiagnostics` · `GimbalAttitude` · `Hello` / `HelloAck` / `Ack` / `ErrorMessage` | 显式小端序列化，零槽/单槽/多槽三类帧与八类载荷；不依赖 `diesel_auto_aim` 内部类型 |
+| `diesel/platform/link/robolink_byte_channel.hpp` | `diesel::platform::link` | `RoboLinkByteChannel` | 只衔接设备与帧层：保留一帧待发送并处理部分写入，不做业务调度 |
+| `diesel/platform/link/robolink_host_link.hpp` | `diesel::platform::link` | `RoboLinkHostLink` · `HostLinkState` · `ReceivedGimbalAttitude` | 主机侧 `step(now_ms)` 非阻塞状态机：HELLO 握手、心跳、状态/姿态回读、500 ms 超时断开、设备重开与控制排队 |
+
+语义要点：
+
+- 线上角度统一 **rad**（不再做 rad→deg 适配）；`0x30 GIMBAL_ATTITUDE` 为 36 B，含采样时刻、
+  云台系到世界系 `w,x,y,z` 四元数、角速度、IMU 状态与有效位；
+- `ReceivedGimbalAttitude` 同时保留 MCU 帧头时间（`frame_timestamp_us`）与本机接收时刻
+  （`received_at_ms`）——两者属不同钟域，平台层**不相减**、不做坐标变换与时间插值；
+- `SYSTEM_STATUS` 未知安全状态按 v0.2 §4.6 降级为控制失联；
+- 排队成功 ≠ 电控接受或执行；本层无装配根可执行程序，未接入真实控制路径。
+
+论证与对账记录：[docs/robolink_protocol_review.md](docs/robolink_protocol_review.md)。
+
+### L2 下行 HAL
+
+> 依赖倒置：抽象在本仓，具体驱动放本仓之下的插件目录；抽象层不得出现 ROS 类型。
+> 设计说明：[docs/hal_architecture.md](docs/hal_architecture.md)。
+
+| 抽象接口 | 职责 | 契约要点 | 状态 |
+|---|---|---|---|
+| 设备生命周期 | `open` / `close` / `recover` | `ERROR` 态尽量自修复；状态可查询 | **接口已实现** |
+| 传感器 | 激光 · IMU · 相机 | 只暴露类型化数据读取接口，不暴露厂商 SDK 类型 | **接口与帧池已实现**；驱动进行中 |
+| 执行器 | 底盘 · 云台 · 发射机构 | 指令 + 安全状态；内置超时归零 | 未开始 |
+| 总线 | 串口 · CAN · USB | 字节流/帧读写，设备无关 | **USB CDC 字节通道已实现**（`link/usb_cdc_port.hpp`，无硬件测试）；串口/CAN 未开始 |
+
+### 驱动包
+
+| 包 | 接口 | 状态 |
+|---|---|---|
+| `diesel_platform_driver_livox` | `diesel::platform::driver::livox::make_lidar(const hal::LidarConfig&)` | **代码、mock 测试与实机 HIL 已完成**（Mid-360s） |
+| `diesel_platform_driver_hikvision` | `diesel::platform::driver::hikvision::make_camera(const hal::CameraConfig&)` | **代码、mock 测试与实机 HIL 已完成**（MV-CS004-10GC），见 [接入与封装方案](docs/driver_hikvision.md) |
+
+Livox 驱动特性：
+
+- Livox SDK2 进程级单例 + 引用计数，多雷达按 handle 路由；
+- 同时支持 Mid-360（dev_type 9）与 Mid-360s（dev_type 35）；
+- SDK 回调只做长度校验、时间戳与一次拷贝，解析/组帧在独立线程；
+- 支持高精度/低精度/球坐标点云与 IMU；双回波 `0x11` 显式返回 `kUnsupportedFormat`；
+- 非重复扫描按 `frame_duration_ms` 时间切帧，IMU 加速度由 g 换算为 m/s²；
+- `time_type` → `TimestampSync` 映射，NoSync/PPS 不伪造绝对时间；
+- 默认单播，组播作为可选自定义 JSON；
+- 编译期 `DIESEL_BUILD_DRIVER_LIVOX=ON/OFF`；OFF 时 `open()` 返回 `kSdkUnavailable`；
+- `DIESEL_LIVOX_BUILD_TOOLS=ON` 提供 `diesel_livox_dump`
+  （PCD + 俯视 PPM；`--stream` 逐点流式 stdout，统计走 stderr）与
+  `diesel_livox_config`（读回 → 下发雷达 IP/姿态/主机端口 → 再读回校验）。
+
+Hikvision 驱动特性：
+
+- `detail::MvsApi` 抽象掉全部 `MV_CC_*` 调用，单测用 mock、编译期 OFF 时退化到
+  stub（所有操作 `kSdkUnavailable`），上层加载路径不变；
+- 设备选择按 `serial` → `user_defined_name` → `model`+`index` → `ip` 依次收窄，
+  条件不足一律报错，**不猜**；枚举结果按 serial 去重（主机双 IP 会让同一相机出现两次）；
+- 只映射 8 位 Mono/Bayer 五种格式，其它格式的帧被拒绝并计 `sdk_errors`；
+- 时间戳三条路径：PTP 从设备 tick 换算、标定偏移校正主机时钟、无同步时按
+  接收时刻减去曝光延迟，都不成立则零 stamp + `kNoSync`；
+- 运行期调参走 `Camera::apply()`，节点写入失败保留 MVS 原始码供现场对照；
+- `DIESEL_HIKVISION_BUILD_TOOLS=ON` 提供 `diesel_hikvision_dump`
+  （配置 + 取 N 帧 + 帧率/丢帧统计，`--trigger-software` 走软触发）；
+  构建期找到 SDL2 时还支持 `--view` 开窗口实时预览画面（可选依赖，
+  找不到也不影响工具其余功能）。
+
+**设备网络自举**：作为硬件抽象层的一部分，本仓必须能一键把雷达 / GigE 相机
+所在的物理网口挂进对应网桥、配置主机地址与巨帧 MTU，而不要求操作手现场
+`sudo ip link`：
+
+- 只读探测拓扑（`diesel/platform/net/net_types.hpp`，含 sysfs MTU）→ 幂等规划
+  （`plan_link`）→ 授权执行（`ensure_link`，失败自动回滚）；
+- 编排层 `diesel/platform/net/bootstrap.hpp` 由雷达与相机工具共用：非 root 自动
+  `pkexec` 调 `diesel-net-helper`，链路已就绪则跳过；
+- NetworkManager 优先（创建 `diesel-<iface>-slave` profile，重启不丢），
+  没有 NM 时回退 rtnetlink；两条路径都实现 `set_mtu`；
+- 物理口已属于另一个网桥时默认拒绝，避免把雷达口从 `br-lidar` 静默抢走；
+  确需迁移时显式传 `--allow-reassign-master`；
+- MTU 设置失败只 warning 不阻断：GigE 720×540@125 Hz 在 1500 下实测可跑，
+  9014 是推荐值而非硬前提；
+- 特权只来自 polkit：`diesel-net-helper` 装到 libexec，动作
+  `org.diesel.netconfig.bootstrap` 只放行该程序；
+- 雷达参数下发走 `diesel_livox_config`，默认只读回校验，`--set-lidar-ip`
+  等显式开关才改写，写后必读回；
+- USB3 相机的协议级自举（USB3 Vision 控制通道）尚未实现，
+  `diesel_hikvision_up --transport usb3` 目前只做可见性检测并打印 TODO。
+
+**急停硬路径**：最终安全降级（`cmd_vel` 超时归零、发射机构断电）**不依赖中间件**，
+位于最靠近执行器的执行器抽象内部，使用独立实时线程 + 超时定时器，
+时间源固定为 `SteadyClock`（见 [时间与时钟](docs/time_and_clock.md)）。
 
 ## 纪律
 
@@ -76,8 +243,23 @@ colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 | 方向 | 对象 |
 |---|---|
-| **上游**（本仓依赖谁） | `foray_interfaces` |
-| **下游**（谁依赖本仓） | `foray_localization` · `foray_vision` · `foray_auto_aim` · `foray_navigation` · `foray_decision` · `foray_robots` · `foray_ws` |
+| **上游**（本仓依赖谁） | `diesel_interfaces` |
+| **下游**（谁依赖本仓） | `diesel_localization` · `diesel_vision` · `diesel_auto_aim` · `diesel_navigation` · `diesel_decision` · `diesel_robots` · `diesel_ws` |
+
+## 设计文档
+
+- [时间与时钟](docs/time_and_clock.md)——时钟域、`use_sim_time` 语义、急停时间源
+- [参数系统](docs/parameter_system.md)——schema、校验、YAML、热加载与线程模型
+- [统一配置解析栈](docs/config_stack.md)——分层、include、环境变量、来源追踪与导出
+- [L2 HAL 架构](docs/hal_architecture.md)——生命周期、线程模型、帧池与零拷贝边界
+- [传感器驱动封装调研](docs/hal_sensor_driver_research.md)——海康 MVS 与 Livox SDK2 的 HAL 封装方案
+- [Livox 驱动](docs/driver_livox.md)——运行时、包解析、组帧、时间同步与多雷达
+- [Hikvision 驱动方案](docs/driver_hikvision.md)——MVS 接入序列、`MvsApi` 隔离、取流线程、配置映射与时间戳
+- [相机配置](docs/camera_config.md)——`camera.*` 键空间、静态/动态分级与运行时调参契约
+- [驱动部署](docs/driver_deployment.md)——SDK2 构建、网络、PPS/PTP 与运行环境
+- [厂商 SDK 打包调研](docs/sdk_packaging_survey.md)——RM 战队如何打包与调用 MVS 等闭源相机 SDK（横评）
+- [雷达网络自举](docs/net_bootstrap.md)——拓扑探测、NM/netlink 双后端、polkit 与回滚
+- [RoboLink 协议对账](docs/robolink_protocol_review.md)——候选线协议逐字段核对，待电控确认
 
 ## 参考
 

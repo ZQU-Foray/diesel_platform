@@ -1,0 +1,27 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+
+find_dependency(Threads)
+find_dependency(diesel_platform_core)
+
+# 静态驱动库会把 MVS 以 LINK_ONLY 依赖传给下游；仅当构建期真的链接了 SDK 时
+# 才强制要求。SDK OFF 构建出的包在无 MVS 机器上必须能直接 find_package 成功。
+if(@DIESEL_DRIVER_HIKVISION_HAS_SDK_VALUE@ AND @DIESEL_DRIVER_HIKVISION_NEEDS_SDK_AT_LINK@)
+    find_dependency(MVS)
+elseif(@DIESEL_DRIVER_HIKVISION_HAS_SDK_VALUE@)
+    find_package(MVS QUIET)
+    if(NOT MVS_FOUND)
+        message(STATUS "diesel_platform_driver_hikvision: 构建期链接了 MVS，但当前环境未找到；"
+                       "运行时请确保 MVS 库可用")
+    endif()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/diesel_platform_driver_hikvisionTargets.cmake")
+
+# 告诉调用方编译期是否真的拿到了 MVS：OFF 时工厂只返回 kSdkUnavailable。
+set(DIESEL_DRIVER_HIKVISION_HAS_SDK @DIESEL_DRIVER_HIKVISION_HAS_SDK_VALUE@)
+
+check_required_components(diesel_platform_driver_hikvision)
