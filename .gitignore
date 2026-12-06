@@ -36,6 +36,7 @@ compile_commands.json
 *.db3
 *.mcap
 recordings/
+.agent-teams
 
 # ---- 本地参数覆盖（不得提交标定值） ----
 local/
