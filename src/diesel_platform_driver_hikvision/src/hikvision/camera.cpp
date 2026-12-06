@@ -490,6 +490,10 @@ Result<void> CameraImpl::start_locked() {
 
     stop_requested_.store(false, std::memory_order_release);
     consecutive_errors_.store(0, std::memory_order_relaxed);
+    // 必须先发布 kStreaming 再起线程：取流线程可能在新线程真正调度之前就跑完整轮错误
+    // 并把状态写成 kError，若此处随后再写 kStreaming，就会覆盖掉 kError，留下一个
+    // 「报 kStreaming、实际已无取流线程」的坏状态，且再也不会进入错误态。
+    state_.store(hal::DeviceState::kStreaming, std::memory_order_release);
     try {
         grab_thread_ = std::thread([this] { grab_loop(); });
     } catch (const std::system_error& error) {
@@ -498,8 +502,6 @@ Result<void> CameraImpl::start_locked() {
         return Result<void>(
             make_error(ErrorCode::kInternal, std::string("创建取流线程失败: ") + error.what()));
     }
-
-    state_.store(hal::DeviceState::kStreaming, std::memory_order_release);
     return Result<void>();
 }
 
