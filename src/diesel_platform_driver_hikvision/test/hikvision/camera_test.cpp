@@ -680,10 +680,33 @@ TEST(HikvisionCamera, ExceptionCallbackMarksError) {
 TEST(HikvisionCamera, ConsecutiveGrabErrorsMarkError) {
     Harness harness;
     harness.api->frame_error = detail::mvs_error::kUdpRecvData;
-    harness.stream_ok();
+    // 不用 stream_ok()：它要求 start() 返回时状态恰好是 kStreaming，而本用例的取流线程
+    // 不阻塞（mock 直接返回错误），可能抢在 start() 返回前就把状态推进到 kError。
+    harness.open_ok();
+    const auto status = harness.camera->start();
+    ASSERT_TRUE(status.ok()) << status.error().message;
 
     EXPECT_TRUE(wait_for_state(*harness.camera, hal::DeviceState::kError));
     EXPECT_GE(harness.camera->stats().sdk_errors, 5U);
+}
+
+/// @brief start() 返回后，即使取流线程已因连续错误自行退出，状态也必须停在 kError，
+///        不能被 start_locked() 末尾的 kStreaming 覆盖成「报在取流、实际无线程」。
+TEST(HikvisionCamera, StartDoesNotOverwriteEarlyGrabFailure) {
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        Harness harness;
+        harness.api->frame_error = detail::mvs_error::kUdpRecvData;
+        harness.open_ok();
+        const auto status = harness.camera->start();
+        ASSERT_TRUE(status.ok()) << status.error().message;
+
+        const auto state = harness.camera->state();
+        EXPECT_TRUE(state == hal::DeviceState::kStreaming || state == hal::DeviceState::kError)
+            << "第 " << attempt << " 次: " << hal::to_string(state);
+
+        EXPECT_TRUE(wait_for_state(*harness.camera, hal::DeviceState::kError))
+            << "第 " << attempt << " 次";
+    }
 }
 
 /// @brief `supported_keys()` 必须声明驱动认识的键，供配置期自检。
