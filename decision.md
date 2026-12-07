@@ -260,7 +260,8 @@ Decision:
 - 回调只做长度校验、接收时间戳与一次 memcpy，解析/组帧在独立线程。
 
 Reason:
-- 避免在 SDK 回调中加锁或分配；
+- 避免在 SDK 回调中分配与长时间临界区；数据面回调（点云/IMU/心跳）不加锁（2026-12-07 修订，
+  原文为「回调不允许加锁/分配」，控制面回调按 Issue #11 决策允许极短加锁，见下方条目）；
 - 墓地机制保证回调线程不会访问已释放内存；
 - 多雷达共享一份 SDK 初始化，符合 SDK 的进程级约束。
 
@@ -957,3 +958,69 @@ USB 还在、不证明 MCU 状态机还活着（见上方 Reason）。因此：
 （如 `camera_config.md` §3.3、`driver_hikvision.md` §7），不属于本规则对象，复核时以
 「章节号前是否带文档名」区分。补齐登记表不在 B8 范围内，登记一个补一个。
 
+
+---
+
+## Decision
+
+Date: 2026-12-07
+
+Title: Livox 异步控制应答的 awaiter 生命周期（Issue #11）
+
+Context: `livox_api_real.cpp` 把**栈上** `ControlAwaiter`/`QueryAwaiter` 的地址交给 SDK2 作
+`client_data`，并在 `kControlTimeout`（800 ms）到期后直接返回，让栈帧随函数返回销毁。而 SDK2
+给每条异步命令挂的超时是 `KDefaultTimeOut = 1000`（`livox_sdk2 v1.3.1 sdk_core/comm/define.h:42`），
+扫描粒度 50 ms（`sdk_core/base/multiple_io/multiple_io_base.cpp:31-40`），到期必然回调一次
+`kLivoxLidarStatusTimeout`（-4）。于是 800 ms 返回后，~1000 ms 那次回调会去锁一个已销毁的
+`mutex`、写一块已销毁的栈（UB）。重试间隔 100 ms 又使下一条命令**复用同一栈址**，迟到通知被
+新 awaiter 认领，造成「失败判成成功」或「成功被覆盖成失败」；`diesel_livox_config` 的写后读回
+校验因此可能假通过。SDK 不提供取消接口（`seq` 不外露），迟到通知无法取消，只能在**本进程侧**
+让它有确定归属。
+
+Decision:
+1. **`client_data` 的所有权归进程级 token 槽**，不归等待方。新增不依赖 SDK 的
+   `src/livox/livox_control_await.{hpp,cpp}`：`AwaitRegistry` 持 `unordered_map<token, shared_ptr<State>>`，
+   `State` 堆分配，由注册表与在途回调共同持有；`ControlWaiter` 只是等待方栈上的一个**句柄**，
+   析构不影响 `State` 的生存期。`client_data` 传入的是 `&slots[token]`（`std::array<uint64, 256>`，
+   进程级静态），回调只从中**读一个整数**、不做任何解引用，因此迟到的回调永远不会碰到已销毁的栈。
+   token 从 1 起分配，0 保留为「无 token」，未知/已回收 token 只累加迟到计数。
+2. **不采用「整数当指针传」**（`reinterpret_cast<void*>(static_cast<uintptr_t>(token))`）：
+   该转换对非地址值是实现定义行为，ASan 等工具可能判为解引用非法地址。静态槽位数组给出同样的
+   「永悬垂、纯整数、绝不为 0」性质，且行为完全定义。二者对外语义等价，测试不感知差异。
+3. **本仓超时窗口必须大于 SDK 超时窗口**。`kControlTimeout = kSdkCommandTimeout(1000) +
+   kSdkTimeoutPollGranularity(50) + 150 = 1200 ms`。余量 150 ms = 2 个扫描粒度 + 半个粒度，
+   用于覆盖 SDK 定时器线程与回调线程的调度抖动。这样 SDK 在 ~1000 ms 投递的 -4 **落在本进程
+   等待窗口内**，被正确的 token 收下并翻译成 `kSdkError`（`vendor_code = -4`）——迟到通知变成
+   明确失败，而不是被下一条命令认领。`static_assert` 与单测 T4/`PreservesNegativeSdkStatus`
+   共同守住这条关系。
+4. **回收策略**：`sweep()` 只删除 `token < max_completed_token - 64` 的条目。依据是 SDK 的超时
+   队列按**命令先后**顺序判定（`sdk_core/general_command_handler.cpp:786-810`）：后发命令的应答
+   不会早于先发命令的应答，因此「已完成 token 之后 64 条以上」的旧条目不可能再收到回调，删除安全。
+   不足 64 条时**一条都不删**：宁可多留内存（单条约 200 B，量级为「超时命令数 × 200 B」），
+   也不为省内存引入悬垂风险。
+5. **`complete()` 加锁的豁免与边界**：上文 2026-10-18 条目原写作「回调不允许加锁或分配」，
+   该措辞已于本次修订为「避免分配与长时间临界区；数据面回调不加锁」。控制面回调是**事件型**
+   （每条命令一次），`complete()` 只做「查表（注册表锁）+ 写 6 个字段（单条命令自己的锁）」，
+   两把锁都在微秒级、不分配、不等待、不回调下游，且不持有任何锁跨线程通信；与数据面回调
+   （每条包一次，10 Hz/台以上）不在一个量级。若后续把 `complete()` 接到会阻塞的下游逻辑，
+   必须改为投递到队列由消费线程执行。
+6. **`uninit()` 不做「等回调结束」的假设**。`LivoxLidarSdkUninit()` 不等待在途回调
+   （`sdk_core/livox_lidar_sdk.cpp:110-124`），因此 `RealLivoxApi::uninit()` 先
+   `abandon_all()` 让所有等待方**立即**得到失败（`kTimeout`，语义是「该命令永远不会再有应答」），
+   再调用 `LivoxLidarSdkUninit()`；注册表随进程存活，绝不依赖「反初始化后不会再有回调」。
+7. **错误码有符号保真**：`Response::status`/`vendor_code` 为 `int32`，SDK 的 -4/-9 不再回绕成
+   4294967292 之类的值并落到 `Error::vendor_code`。
+
+Alternatives:
+- 保持 800 ms、只修悬垂：迟到通知仍会被下一条命令认领，「失败判成功」无法消除；
+- 等待方持 `shared_ptr` 并改为条件变量等待：等待方返回后回调仍可能 `notify` 已销毁的条件变量，
+  故 `State` 必须脱离等待方生存期；
+- 注册表不回收、进程退出统一释放：最简单且正确，代价是常驻内存随超时命令数线性增长；当前
+  取「按 token 顺序回收 64 条窗口」，窗口内等同于此方案；
+- 用 SDK 的 `seq` 做匹配：SDK 未暴露该字段，不可用。
+
+Consequence:
+- 单条控制命令的最坏等待时间 800 ms → 1200 ms，`open()`/配置路径的最坏耗时相应增加 400 ms；
+  仅在雷达不回话时触发。
+- 新增 core 测试文件 `test/livox/control_await_test.cpp`（T1–T6 + 两条注册表契约用例），
+  SDK 关闭时也执行。
