@@ -93,7 +93,7 @@ TEST(ControlAwaitTest, T1_ResponseBeforeTimeoutSucceeds) {
         EXPECT_EQ(registry.completed_count() >= 1U, true);
     }
 
-    // 等待方析构后注册表仍持有条目（迟到回调要能找到它）；条目数只增不减但不失控。
+    // 等待方析构后注册表仍持有条目（迟到回调要能找到它）；条目数由保留窗口封顶。
     EXPECT_LE(registry.live_count(), before + 1);
     // 无迟到应答。
     EXPECT_EQ(registry.late_responses(), 0U);

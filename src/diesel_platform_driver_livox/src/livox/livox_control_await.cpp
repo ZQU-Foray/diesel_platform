@@ -22,14 +22,18 @@ std::shared_ptr<State> AwaitRegistry::create() {
         // 同时在途命令打满：调用方必须先检查 valid()，绝不把 0 当 token 交出去。
         return nullptr;
     }
-    const std::uint64_t generation = ++generations_[static_cast<std::size_t>(token)];
+    // 槽值只有高 32 位放得下代次；同一槽累计复用 2^32 次才会回绕，实际不可达。
+    static_assert(sizeof(State::generation) == sizeof(std::uint32_t),
+                  "代次必须刚好放得进 encode_token 的高 32 位");
+    const std::uint32_t generation = ++generations_[static_cast<std::size_t>(token)];
     auto state = std::make_shared<State>();
     state->token = token;
     state->generation = generation;
     states_.emplace(token, state);
     ++generations_allocated_;
     // 槽值立刻写好并在本条命令的整个生命周期里保持不变：SDK 手里的 client_data
-    // 读到的是「登记时的代次」，这正是迟到回调无法冒充下一代命令的依据。
+    // 读到的是「登记时的代次」；槽位被复用后旧回调读到的仍是旧代次，投递时会被
+    // `complete()` 的代次比对拦下（纵深防御，见类文档）。
     if (std::uint64_t* slot = token_slot(token)) {
         *slot = encode_token(token, generation);
     }
@@ -174,7 +178,7 @@ std::size_t AwaitRegistry::in_flight_count_locked() const {
     return count;
 }
 
-std::uint64_t AwaitRegistry::generation_of(std::uint64_t token) const {
+std::uint32_t AwaitRegistry::generation_of(std::uint64_t token) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = states_.find(token);
     return it == states_.end() ? 0 : it->second->generation;
@@ -274,8 +278,8 @@ Response ControlWaiter::result(std::chrono::milliseconds timeout) {
     {
         std::unique_lock<std::mutex> lock(state_->mutex);
         // 谓词同时看 `delivered`（有应答了）与 `abandoned`（`abandon()`/`uninit()` 已
-        // 放弃这条命令）：`abandoned` 必须先于 `issued` 的置位被检查，否则放弃通知到达
-        // 之后等待方仍会干等到超时。`wait_until` 只阻塞本线程，回调从不被它阻塞。
+        // 放弃这条命令）：放弃通知必须能唤醒等待方，否则它会干等到超时。超时窗口从
+        // 进入本函数时开始计。`wait_until` 只阻塞本线程，回调从不被它阻塞。
         state_->cv.wait_until(lock, deadline, [this] {
             return state_->delivered.load(std::memory_order_acquire) || state_->abandoned;
         });

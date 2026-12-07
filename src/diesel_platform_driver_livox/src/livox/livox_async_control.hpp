@@ -17,7 +17,7 @@ inline constexpr std::int32_t kAsyncControlSuccess = 0;
 ///
 /// 来源：Livox SDK2 v1.3.1 `sdk_core/comm/define.h:42` `const uint16_t KDefaultTimeOut = 1000;`。
 /// 到期后 SDK 会**主动回调一次** `kLivoxLidarStatusTimeout`(-4)
-/// （`sdk_core/command_handler/general_command_handler.cpp:786-810`）。
+/// （`sdk_core/command_handler/general_command_handler.cpp:786-809`）。
 inline constexpr std::chrono::milliseconds kSdkCommandTimeout{1000};
 
 /// @brief SDK 定时器扫描粒度，单位毫秒；SDK 的超时通知最多被推迟这么久。

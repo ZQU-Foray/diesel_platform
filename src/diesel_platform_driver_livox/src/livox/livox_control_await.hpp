@@ -57,10 +57,9 @@ struct State {
     std::uint64_t token = 0;
     /// @brief 该 token 槽的代次号：同一个 token 每被复用一次就加一，从 1 起。
     ///
-    /// 迟到回调用它区分「本次命令」与「同槽位的上一条命令」，见 `AwaitRegistry` 类文档。
-    std::uint64_t generation = 0;
-    /// @brief 等待方已发出命令；置位后才开始计超时窗口（避免把同步返回耗时算进去）。
-    std::atomic<bool> issued{false};
+    /// 槽值只有高 32 位放得下代次（`encode_token`），因此这里就是 32 位；
+    /// 同一槽累计复用 2^32 次才会回绕，实际不可达（`create()` 另有断言）。
+    std::uint32_t generation = 0;
     /// @brief 是否已收到回调；回调侧写、等待方读，并发布 `response` 的内容。
     std::atomic<bool> delivered{false};
     /// @brief 保护 `abandoned`、`response` 与 `delivered` 的写入，并用于唤醒等待方。
@@ -81,7 +80,7 @@ struct State {
 inline constexpr std::uint64_t kMaxTokenSlots = 256;
 
 /// @brief 每个 token 槽当前代次的镜像（下标 = token），跨 sweep 保留，故代次不会回绕。
-using TokenGenerations = std::array<std::uint64_t, kMaxTokenSlots>;
+using TokenGenerations = std::array<std::uint32_t, kMaxTokenSlots>;
 
 /**
  * @brief token 的映射表：token → `State`，外加回收、复用与迟到统计。
@@ -96,7 +95,7 @@ using TokenGenerations = std::array<std::uint64_t, kMaxTokenSlots>;
  * 从小到大复用，用尽 `kMaxTokens` 个槽才拒绝新命令。进程累计命令数不受限
  * （Issue #11 返工前的实现是单调递增计数器，累计第 256 条命令起永久失败）。
  *
- * **复用为什么不会让旧 token 的迟到回调误投到新命令**：`slots_` 在创建一条命令时写入
+ * **复用为什么不会让旧 token 的迟到回调误投到新命令**（纵深防御）：`slots_` 在创建一条命令时写入
  * `(generation, token)` 并**不再改动**，所以 SDK 手里那份 `client_data` 永远读到它当初
  * 登记时的代次。投递时把「回调读出的代次」与「注册表里该 token 当前 `State` 的代次」
  * 逐位比对，不一致即记迟到。要劫持新命令，迟到回调必须读到新命令的代次，而那要求
@@ -155,7 +154,7 @@ class AwaitRegistry {
     std::size_t in_flight_count() const;
 
     /// @brief 指定 token 当前的代次号；该 token 没有 `State` 时返回 0。只用于测试断言。
-    std::uint64_t generation_of(std::uint64_t token) const;
+    std::uint32_t generation_of(std::uint64_t token) const;
 
     /// @brief 本进程分配过的代次号总数；只用于测试断言（复用是否真的发生）。
     std::uint64_t generations_allocated() const;

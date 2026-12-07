@@ -136,8 +136,6 @@ Error sdk_error(const char* operation, livox_status status) {
                       static_cast<std::int32_t>(status));
 }
 
-/// @brief 下发一条**带应答**的异步控制命令：先查同步码，再按 token 等雷达应答。
-///
 /// @brief 发命令**之前**检查应答登记是否成功。
 ///
 /// 同时在途命令打满 `AwaitRegistry::kMaxTokens` 时 `ControlWaiter` 拿不到 token，
@@ -151,6 +149,8 @@ Result<void> ensure_registered(const ControlWaiter& waiter, const char* operatio
                                                 " 无法登记应答等待（同时在途命令已达上限）");
 }
 
+/// @brief 下发一条**带应答**的异步控制命令：先查应答登记，再查同步码，最后按 token 等应答。
+///
 /// 成因见 B7-5：SDK 的 `SetLivoxLidar*` 家族同步返回码只表示「请求已发出」，
 /// 设备是否执行要看异步回调里的 `status` / `ret_code`。传 `nullptr` 回调就等于
 /// 把设备拒绝静默掉。

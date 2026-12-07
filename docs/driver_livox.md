@@ -81,16 +81,18 @@ Livox SDK2 的 `LivoxLidarSdkInit/Uninit` 是**进程级单例**，不能并发�
   回调只从中读一个整数，不解引用任何等待方对象；
 - **容量是「同时在途」而非「累计」**：`create()` 分配最小的空闲槽号，256 个槽是硬上限，
   超过只会让那一条命令在**发命令之前**就报错（12 处入口都检查），不会让后续命令永久失效；
-- **槽位复用靠代次号保护**：每个槽每复用一次代次加一，迟到回调读出的代次与注册表里当前
-  `State` 的代次不一致，就只记迟到——旧回调不可能投到新一代命令上；
+- **槽位复用由代次号作纵深防御**：每个槽每复用一次代次加一。当前实现中 `sweep()` 只在没有
+  在途命令时回收、且只回收已有定论的条目，跨代迟到理论上不会产生；代次比对保证将来若放宽
+  回收策略（例如按时间回收）也不会误投。迟到回调读出的代次与当前 `State` 不一致时只记迟到；
 - `complete(token, generation, ...)` 幂等：同一条命令的第二次应答不覆盖第一次的结果，只记迟到；
 - 回收：`sweep()` **只在没有任何在途命令时**回收，且只回收「完成序号比最新完成序号早 64 条
   以上」的条目；槽位将满时把保留窗口收缩到 8 条，保证命令不会因为诊断记录而注册失败。
+  因此稳态下同时只能有约 `256 - 64` 条命令未完成（逐条等待的调用模式不会触及这个上限）；
   注意这里**没有任何顺序假设**：SDK 的 `CommandsHandle`
   （`sdk_core/command_handler/general_command_handler.cpp:786-809`）遍历按 seq 排序的 map，
   把所有各自到期的命令一次性收集再回调，`SendCommand` 也不在 `commands_mutex_` 之下
-  （`:766-773`），**迟到通知可能乱序**。安全来自「`State` 不因超时销毁 + 全部定论才回收 +
-  代次比对」，不是来自先后顺序。
+  （`:744-745` 调用 `SendCommand`、`:772-778` 才是 `AddCommand` 加锁），**迟到通知可能乱序**。
+  安全来自「`State` 不因超时销毁 + 全部定论才回收」，代次比对是纵深防御，不是顺序假设。
 
 详见 [decision.md](../decision.md) 2026-12-07「Livox 异步控制应答的 awaiter 生命周期（Issue #11）」。
 
@@ -256,8 +258,9 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
   `ERROR: Failed to mmap` 中止进程。这是**ASan 与「故意压榨地址空间」类用例的已知冲突**，
   与本次改动无关——同一条用例在常规 OFF 构建下通过。ON + ASan 组合未执行（预编译 SDK `.so`
   在 LeakSanitizer 下报 leak 属预期），因此不作声明；
-- 独立对抗复核：复核方（验证鱼）的 `adv_timing` 定时 harness 在修复后 18/18 全 ok，
-  含「400 条连续命令永不耗尽」；
+- 独立对抗复核：复核方的 `adv_timing` 定时 harness 中驱动 800/1200 ms 窗口的各段全部通过；
+  该 harness 的 E 段断言的是旧缺陷（「400 条内必定耗尽」），修复后按预期变红；「连续命令
+  永不耗尽」由 `T8_ThreeHundredSequentialCommandsAllRegister` 单独覆盖；
 - `ldd`：core 测试不出现 Livox SDK；backend 测试在 ON 下链接 SDK；
 - 安装后下游 `find_package(diesel_platform_driver_livox)` 可链接
   `diesel_platform::driver_livox`；只有 ON 静态库才经 `find_dependency(LivoxSDK2)`
