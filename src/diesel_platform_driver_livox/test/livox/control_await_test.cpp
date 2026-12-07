@@ -2,8 +2,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <vector>
@@ -64,7 +67,7 @@ void deliver(std::int32_t status, void* client_data, std::int32_t vendor_code = 
     response.status = status;
     response.vendor_code = vendor_code;
     response.ok = status == kAsyncControlSuccess && vendor_code == 0;
-    await_globals().registry.complete(token, response);
+    await_globals().registry.complete(token, generation_from_client_data(client_data), response);
 }
 
 /// @brief T1：应答在超时前到达 → 成功；等待方返回后对象正常析构，注册表不泄漏。
@@ -245,7 +248,8 @@ TEST(ControlAwaitTest, T6_QueryWithoutResponseBodyFailsWithoutParsing) {
         response.status = kAsyncControlSuccess;
         response.vendor_code = 0;
         response.ok = false; // response == nullptr
-        await_globals().registry.complete(token_from_client_data(client_data), response);
+        await_globals().registry.complete(token_from_client_data(client_data),
+                                          generation_from_client_data(client_data), response);
     });
     const Response response = waiter.result(kShortWait);
     callback.join();
@@ -265,8 +269,8 @@ TEST(ControlAwaitTest, UnknownTokenIsCountedAsLate) {
     const std::uint64_t late_before = registry.late_responses();
     Response response;
     response.status = 0;
-    EXPECT_FALSE(registry.complete(0, response));
-    EXPECT_FALSE(registry.complete(0xFFFF'FFFFull, response));
+    EXPECT_FALSE(registry.complete(0, 1, response));
+    EXPECT_FALSE(registry.complete(0xFFFF'FFFFull, 1, response));
     EXPECT_EQ(registry.late_responses(), late_before + 2);
     EXPECT_EQ(token_from_client_data(nullptr), 0U);
 }
@@ -301,6 +305,244 @@ TEST(ControlAwaitTest, SweepKeepsRecentAndInFlightEntries) {
         ASSERT_TRUE(waiter.valid());
         EXPECT_NE(registry.find(waiter.token()), nullptr) << "在途条目被 sweep 回收了";
     }
+
+    // 收尾：本用例故意留下 4 条在途命令，必须自己清掉，否则会挡住后续用例的自愈回收。
+    for (ControlWaiter& waiter : pending) {
+        waiter.abandon();
+    }
+    pending.clear();
+    registry.sweep();
+}
+
+// ---------------------------------------------------------------------------
+// T7：等比缩小的「真节奏」全链路。真实时序是
+//   发命令 → SDK 1000 ms 到期投 -4 → 本仓 1200 ms 才超时
+//   → `LivoxControl` 等 100 ms 重试 → 第二条命令。
+// 这里整体缩放 25 倍（窗口 48 ms / SDK 40 ms / 重试 4 ms / 轮询 2 ms），
+// 用一条独立线程当「SDK 命令 IO 线程」，复刻「-4 通知先于/晚于本仓超时」的两种竞态，
+// 断言第一条的迟到通知永远改不了第二条的结果。
+// ---------------------------------------------------------------------------
+
+/// @brief 等比缩小后的时间参数（真实值 ÷ 25）。
+struct ScaledTiming {
+    std::chrono::milliseconds sdk_timeout{40}; ///< 真实 1000 ms（`KDefaultTimeOut`）
+    std::chrono::milliseconds poll{2};         ///< 真实 50 ms（SDK 定时器粒度）
+    std::chrono::milliseconds ours{48};        ///< 真实 1200 ms（`kControlTimeout`）
+    std::chrono::milliseconds retry{4};        ///< 真实 100 ms（`lidar.cpp` 重试间隔）
+};
+
+/// @brief 单线程假 SDK：按截止时间投递 ACK 或 `kLivoxLidarStatusTimeout(-4)`。
+///
+/// 与 v1.3.1 `general_command_handler.cpp:786-809` 一致：到期的命令**一次性全部收集**
+/// 再逐条 `erase`，回调在命令 IO 线程上串行执行；判据是各自截止时间，不保证先后。
+class FakeSdkThread {
+  public:
+    FakeSdkThread() : thread_([this] { run(); }) {
+    }
+    ~FakeSdkThread() {
+        stop();
+    }
+
+    /// @brief 登记一条命令：`ack` 为 true 时在 `ack_after` 后投成功应答，否则到期投 -4。
+    void submit(void* client_data, std::chrono::steady_clock::time_point issued_at, bool ack,
+                std::chrono::milliseconds ack_after) {
+        const auto deadline = issued_at + timing_.sdk_timeout;
+        std::lock_guard<std::mutex> lock(mutex_);
+        command command_entry;
+        command_entry.client_data = client_data;
+        command_entry.deadline = deadline;
+        command_entry.status = ack ? 0 : kSdkTimeoutStatus;
+        command_entry.ack_at = ack ? issued_at + ack_after : deadline;
+        commands_.emplace(next_seq_++, command_entry);
+        cv_.notify_all();
+    }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopped_ = true;
+        }
+        cv_.notify_all();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    const ScaledTiming& timing() const {
+        return timing_;
+    }
+
+  private:
+    struct command {
+        void* client_data = nullptr;
+        std::chrono::steady_clock::time_point deadline;
+        std::chrono::steady_clock::time_point ack_at;
+        std::int32_t status = 0;
+    };
+
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!stopped_) {
+            if (commands_.empty()) {
+                cv_.wait(lock);
+                continue;
+            }
+            auto soonest = commands_.begin();
+            for (auto it = commands_.begin(); it != commands_.end(); ++it) {
+                if (it->second.ack_at < soonest->second.ack_at) {
+                    soonest = it;
+                }
+            }
+            // 模拟 SDK 定时器：每 `poll` 醒一次，醒来时把**所有**已到期的命令收集出来。
+            cv_.wait_until(lock, std::chrono::steady_clock::now() + timing_.poll);
+            if (stopped_) {
+                break;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            std::vector<command> due;
+            for (auto it = commands_.begin(); it != commands_.end();) {
+                if (it->second.ack_at <= now) {
+                    due.push_back(it->second);
+                    it = commands_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (due.empty()) {
+                continue;
+            }
+            lock.unlock();
+            for (const command& entry : due) {
+                Response response;
+                response.status = entry.status;
+                response.vendor_code = 0;
+                response.ok = entry.status == kAsyncControlSuccess;
+                // 真实顺序里 SDK 先 erase 再回调；这里放进注册表再投递，语义等价。
+                await_globals().registry.complete(token_from_client_data(entry.client_data),
+                                                  generation_from_client_data(entry.client_data),
+                                                  response);
+            }
+            lock.lock();
+        }
+    }
+
+    ScaledTiming timing_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::map<std::uint32_t, command> commands_;
+    std::uint32_t next_seq_ = 1;
+    bool stopped_ = false;
+    std::thread thread_;
+};
+
+/// @brief 发一条命令并等结果（与真实链路同构：新 token → 发 → 等）。
+///
+/// @param ack 雷达是否正常应答；false 时 SDK 到期投 -4、本仓按 `timing.ours` 超时。
+/// @param ack_after 正常应答的延迟（必须小于 `timing.sdk_timeout`）。
+Result<void> issue_scaled(FakeSdkThread& sdk, const ScaledTiming& timing, bool ack,
+                          std::chrono::milliseconds ack_after = std::chrono::milliseconds{5}) {
+    ControlWaiter waiter;
+    if (!waiter.valid()) {
+        return make_error(ErrorCode::kSdkError, "登记失败");
+    }
+    sdk.submit(waiter.client_data(), std::chrono::steady_clock::now(), ack, ack_after);
+    return wait_control(waiter, "SetLivoxLidarWorkMode", timing.ours);
+}
+
+/// @brief 复刻 `LivoxControl::retry`：失败后按 `timing.retry` 间隔重发。
+Result<void> issue_with_one_retry(FakeSdkThread& sdk, const ScaledTiming& timing,
+                                  std::function<bool(int attempt)> ack_for_attempt) {
+    Result<void> last = make_error(ErrorCode::kInternal, "未执行");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        last = issue_scaled(sdk, timing, ack_for_attempt(attempt));
+        if (last.ok() || attempt + 1 >= 2) {
+            return last;
+        }
+        std::this_thread::sleep_for(timing.retry);
+    }
+    return last;
+}
+
+/// @brief T7-a：真节奏等比缩小后，第一条的 -4 与迟到通知都改不了第二条的结果。
+TEST(ControlAwaitTest, T7_ScaledRealTimingLateTimeoutDoesNotAffectNextCommand) {
+    FakeSdkThread sdk;
+    const ScaledTiming timing = sdk.timing();
+
+    // 第一条必定失败（雷达不应答 → SDK 40 ms 投 -4 → 本仓 48 ms 超时），
+    // 第二条由雷达正常应答 → 必须成功，且不因第一条的迟到通知被改写。
+    const Result<void> status =
+        issue_with_one_retry(sdk, timing, [](int attempt) { return attempt != 0; });
+
+    ASSERT_TRUE(status.ok()) << status.error().message;
+    sdk.stop();
+}
+
+/// @brief T7-b：两条命令都无应答 → 必须失败，且失败原因来自 **SDK 超时通知**。
+///
+/// 这正是「本仓窗口大于 SDK 窗口」换来的确定归属：SDK 的 -4 落在等待期内，
+/// 被这条命令自己的 token 收下，翻译成 `kSdkError(-4)`；而不是等到本仓超时
+/// （那才会是 `kTimeout`），更不是被下一条命令认领。
+TEST(ControlAwaitTest, T7_BothCommandsTimeOutReportSdkTimeoutNotification) {
+    FakeSdkThread sdk;
+    const ScaledTiming timing = sdk.timing();
+    const Result<void> status = issue_with_one_retry(sdk, timing, [](int) { return false; });
+    ASSERT_FALSE(status.ok());
+    EXPECT_EQ(status.error().code, ErrorCode::kSdkError);
+    EXPECT_EQ(status.error().vendor_code, kSdkTimeoutStatus)
+        << "SDK 超时通知必须落在这条命令自己的 token 上，并以有符号 -4 保留";
+    sdk.stop();
+}
+
+/// @brief T7-c：雷达在 SDK 到期**之后**才应答 → 本仓先放弃，迟到应答不改结果。
+TEST(ControlAwaitTest, T7_ResponseAfterOurDeadlineStaysTimeout) {
+    FakeSdkThread sdk;
+    ScaledTiming timing = sdk.timing();
+    // 把本仓窗口压到 SDK 窗口之下：先超时，之后 SDK 才把 -4 投进来。
+    timing.ours = std::chrono::milliseconds{20};
+    const Result<void> status = issue_scaled(sdk, timing, false);
+    ASSERT_FALSE(status.ok());
+    EXPECT_EQ(status.error().code, ErrorCode::kTimeout);
+    // 让 SDK 的迟到通知真的送达，确认它只被记成迟到、不产生 UB。
+    std::this_thread::sleep_for(timing.sdk_timeout + std::chrono::milliseconds{20});
+    sdk.stop();
+}
+
+/// @brief T8：连续 300 条命令全部能登记（issue #1 回归：累计计数不可当容量）。
+///
+/// 256 是**同时在途**上限，不是累计上限；此前实现单调递增分配且从不回收，
+/// 第 256 条起 `valid()==false`，12 处入口在发命令前就失败。
+TEST(ControlAwaitTest, T8_ThreeHundredSequentialCommandsAllRegister) {
+    FakeSdkThread sdk;
+    const ScaledTiming timing = sdk.timing();
+    for (int i = 0; i < 300; ++i) {
+        ControlWaiter waiter;
+        ASSERT_TRUE(waiter.valid()) << "第 " << i << " 条命令登记失败（token 用尽）";
+        ASSERT_NE(waiter.token(), 0U);
+        sdk.submit(waiter.client_data(), std::chrono::steady_clock::now(), true,
+                   std::chrono::milliseconds{1});
+        const Result<void> status = wait_control(waiter, "SetLivoxLidarWorkMode", timing.ours);
+        ASSERT_TRUE(status.ok()) << "第 " << i << " 条命令失败：" << status.error().message;
+    }
+    sdk.stop();
+}
+
+/// @brief T8-b：300 条命令后槽位号确实被复用，且代次单调递增（不会回绕成旧值）。
+TEST(ControlAwaitTest, T8_SlotReuseAdvancesGeneration) {
+    AwaitRegistry& registry = await_globals().registry;
+    std::map<std::uint64_t, std::uint64_t> last_generation;
+    for (int i = 0; i < 300; ++i) {
+        ControlWaiter waiter;
+        ASSERT_TRUE(waiter.valid());
+        const std::uint64_t token = waiter.token();
+        const std::uint64_t generation = registry.generation_of(token);
+        const auto it = last_generation.find(token);
+        if (it != last_generation.end()) {
+            EXPECT_GT(generation, it->second) << "槽位 " << token << " 复用时代次必须递增";
+        }
+        last_generation[token] = generation;
+        waiter.abandon();
+    }
+    EXPECT_GT(registry.generations_allocated(), 256U);
 }
 
 } // namespace

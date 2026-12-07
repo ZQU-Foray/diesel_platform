@@ -17,7 +17,7 @@ void respond_after(void* client_data, std::int32_t status, std::int32_t ret_code
     response.vendor_code = ret_code;
     response.ok = status == kAsyncControlSuccess && ret_code == 0;
     const std::uint64_t token = token_from_client_data(client_data);
-    await_globals().registry.complete(token, response);
+    await_globals().registry.complete(token, generation_from_client_data(client_data), response);
 }
 
 /// @brief 测试用的短等待窗口：足够覆盖 5 ms 的应答延迟，又不拖慢用例。
