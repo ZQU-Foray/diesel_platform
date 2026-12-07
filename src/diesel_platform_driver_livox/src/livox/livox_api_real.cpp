@@ -72,17 +72,18 @@ void info_trampoline(const std::uint32_t handle, const LivoxLidarInfo* info,
     g_info_callback(g_info_user, view);
 }
 
-/// @brief 把 SDK 回调的 `client_data` 翻译成 token，并把应答交给注册表。
+/// @brief 把 SDK 回调的 `client_data` 翻译成 (token, 代次)，并把应答交给注册表。
 ///
 /// `client_data` 指向进程级 token 槽（`AwaitRegistry` 类文档），回调用它只读一个
-/// `uint64`，**不解引用任何等待方对象**：等待方早已返回时这里也只是记一次迟到。
+/// `uint64`，**不解引用任何等待方对象**：等待方早已返回、槽位已被复用（代次不同）
+/// 时这里也只是记一次迟到，绝不投到新命令上。
 /// `complete()` 内部只在注册表锁与短临界区内做字段赋值，不分配、不等待。
 void deliver(void* client_data, const Response& response) {
     const std::uint64_t token = token_from_client_data(client_data);
     if (token == 0) {
         return;
     }
-    await_globals().registry.complete(token, response);
+    await_globals().registry.complete(token, generation_from_client_data(client_data), response);
 }
 
 /// @brief SDK 异步控制回调（`LivoxLidarAsyncControlCallback`）。
@@ -137,6 +138,19 @@ Error sdk_error(const char* operation, livox_status status) {
 
 /// @brief 下发一条**带应答**的异步控制命令：先查同步码，再按 token 等雷达应答。
 ///
+/// @brief 发命令**之前**检查应答登记是否成功。
+///
+/// 同时在途命令打满 `AwaitRegistry::kMaxTokens` 时 `ControlWaiter` 拿不到 token，
+/// `client_data()` 会是 nullptr。此时必须直接报错返回，绝不能把 nullptr 交给 SDK
+/// ——否则 SDK 只能静默丢弃应答，等待方会把它误报成「被雷达拒绝（vendor_code=0）」。
+Result<void> ensure_registered(const ControlWaiter& waiter, const char* operation) {
+    if (waiter.valid()) {
+        return Result<void>::success();
+    }
+    return make_error(ErrorCode::kSdkError, std::string("Livox ") + operation +
+                                                " 无法登记应答等待（同时在途命令已达上限）");
+}
+
 /// 成因见 B7-5：SDK 的 `SetLivoxLidar*` 家族同步返回码只表示「请求已发出」，
 /// 设备是否执行要看异步回调里的 `status` / `ret_code`。传 `nullptr` 回调就等于
 /// 把设备拒绝静默掉。
@@ -146,6 +160,9 @@ Error sdk_error(const char* operation, livox_status status) {
 /// 落到本条命令的 token 上，被记成迟到或变成明确的 `kSdkError(-4)`。
 template <typename Issue>
 Result<void> issue_async_control(Issue&& issue, ControlWaiter& waiter, const char* operation) {
+    if (const Result<void> registered = ensure_registered(waiter, operation); !registered.ok()) {
+        return registered;
+    }
     const livox_status status = issue(&control_callback, waiter.client_data());
     if (status != kLivoxLidarStatusSuccess) {
         return sdk_error(operation, status);
@@ -159,6 +176,9 @@ Result<void> issue_async_control(Issue&& issue, ControlWaiter& waiter, const cha
 /// 例如 `LivoxLidarRequestReset` 要 `LivoxLidarResetCallback`。
 template <typename Issue>
 Result<void> issue_async_control_with(Issue&& issue, ControlWaiter& waiter, const char* operation) {
+    if (const Result<void> registered = ensure_registered(waiter, operation); !registered.ok()) {
+        return registered;
+    }
     const livox_status status = issue(waiter.client_data());
     if (status != kLivoxLidarStatusSuccess) {
         return sdk_error(operation, status);
@@ -313,6 +333,10 @@ class RealLivoxApi final : public LivoxApi {
         copy_fixed(config.net_mask, sizeof(config.net_mask), net_mask);
         copy_fixed(config.gw_addr, sizeof(config.gw_addr), gateway);
         ControlWaiter waiter;
+        if (const Result<void> registered = ensure_registered(waiter, "SetLivoxLidarIp");
+            !registered.ok()) {
+            return registered;
+        }
         const livox_status status =
             SetLivoxLidarIp(handle, &config, &control_callback, waiter.client_data());
         if (status != kLivoxLidarStatusSuccess) {
@@ -332,6 +356,11 @@ class RealLivoxApi final : public LivoxApi {
         attitude.y = y_mm;
         attitude.z = z_mm;
         ControlWaiter waiter;
+        if (const Result<void> registered =
+                ensure_registered(waiter, "SetLivoxLidarInstallAttitude");
+            !registered.ok()) {
+            return registered;
+        }
         const livox_status status = SetLivoxLidarInstallAttitude(
             handle, &attitude, &control_callback, waiter.client_data());
         if (status != kLivoxLidarStatusSuccess) {
@@ -342,6 +371,10 @@ class RealLivoxApi final : public LivoxApi {
 
     Result<void> set_pps_sync_mode(std::uint32_t handle, std::uint8_t mode) override {
         ControlWaiter waiter;
+        if (const Result<void> registered = ensure_registered(waiter, "SetLivoxLidarPpsSyncMode");
+            !registered.ok()) {
+            return registered;
+        }
         const livox_status status =
             SetLivoxLidarPpsSyncMode(handle, static_cast<LivoxLidarPpsSyncMode>(mode),
                                      &control_callback, waiter.client_data());
@@ -358,6 +391,11 @@ class RealLivoxApi final : public LivoxApi {
         config.host_point_data_port = host_port;
         config.lidar_point_data_port = lidar_port;
         ControlWaiter waiter;
+        if (const Result<void> registered =
+                ensure_registered(waiter, "SetLivoxLidarPointDataHostIPCfg");
+            !registered.ok()) {
+            return registered;
+        }
         const livox_status status = SetLivoxLidarPointDataHostIPCfg(
             handle, &config, &control_callback, waiter.client_data());
         if (status != kLivoxLidarStatusSuccess) {
@@ -379,14 +417,15 @@ class RealLivoxApi final : public LivoxApi {
 
     Result<LidarInternalInfo> query_internal_info(std::uint32_t handle) override {
         ControlWaiter waiter;
+        if (const Result<void> registered =
+                ensure_registered(waiter, "QueryLivoxLidarInternalInfo");
+            !registered.ok()) {
+            return registered.error();
+        }
         const livox_status status =
             QueryLivoxLidarInternalInfo(handle, &query_callback, waiter.client_data());
         if (status != kLivoxLidarStatusSuccess) {
             return sdk_error("QueryLivoxLidarInternalInfo", status);
-        }
-        if (!waiter.valid()) {
-            return make_error(ErrorCode::kSdkError,
-                              "Livox QueryLivoxLidarInternalInfo 无法登记应答等待（槽位耗尽）");
         }
         const Response response = waiter.result(kControlTimeout);
         if (!response.delivered) {
