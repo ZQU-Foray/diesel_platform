@@ -339,7 +339,7 @@ Hikvision 88 / Livox 36」等）是**当时**的快照，保留原文以记录�
 
 M14_LAYOUT_REFACTOR_DONE + HOST_LINK_V02_OFFLINE_TESTED + B3_CONFIG_HARDENED
 （目录规范化完成；配置栈与容器批次 B3 已合入 `fix/b3-config`；当前三包用例数为
-core 308 / hikvision 107 / livox 54（Issue #11 修复新增 9 条：8 条 control_await + 1 条 async_control），
+core 308 / hikvision 107 / livox 59（Issue #11 修复 + 返工新增 14 条用例：control_await 8 → 13、async_control 4 → 5），
 口径见下方「测试计数口径」；M13 设备网络自举的
 实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机）
 
