@@ -53,8 +53,12 @@ struct Response {
  * 因此回调线程不会被等待方阻塞——这正是 `decision.md`「回调里做最小工作」原则的落地方式。
  */
 struct State {
-    /// @brief 注册时分配的 token；永不为 0（0 保留为「无 token」）。
+    /// @brief 注册时分配的 token（静态槽下标）；永不为 0（0 保留为「无 token」）。
     std::uint64_t token = 0;
+    /// @brief 该 token 槽的代次号：同一个 token 每被复用一次就加一，从 1 起。
+    ///
+    /// 迟到回调用它区分「本次命令」与「同槽位的上一条命令」，见 `AwaitRegistry` 类文档。
+    std::uint64_t generation = 0;
     /// @brief 等待方已发出命令；置位后才开始计超时窗口（避免把同步返回耗时算进去）。
     std::atomic<bool> issued{false};
     /// @brief 是否已收到回调；回调侧写、等待方读，并发布 `response` 的内容。
@@ -67,45 +71,94 @@ struct State {
     bool abandoned = false;
     /// @brief 回调写入的应答。
     Response response;
+    /// @brief 完成序号（完成或放弃时由注册表写下，0 表示尚未定论）；`sweep()` 的回收尺子。
+    std::uint64_t completed_at = 0;
 };
 
+/// @brief 同时在途命令的硬上限（`AwaitRegistry::kMaxTokens`）；静态槽表的长度。
+///
+/// 单条约 200 字节，占用上限约 256 × 200 B ≈ 50 KiB，随进程常驻。
+inline constexpr std::uint64_t kMaxTokenSlots = 256;
+
+/// @brief 每个 token 槽当前代次的镜像（下标 = token），跨 sweep 保留，故代次不会回绕。
+using TokenGenerations = std::array<std::uint64_t, kMaxTokenSlots>;
+
 /**
- * @brief token 的映射表：token → `State`，外加回收与迟到统计。
+ * @brief token 的映射表：token → `State`，外加回收、复用与迟到统计。
  *
- * **为什么不把 token 强转成指针**：`reinterpret_cast<void*>(token)` 的往返只对
- * 「本身就是地址的值」有保证，对任意整数是实现定义行为，且 ASan 在回调里读它
- * 可能报非法访问。这里改用进程级静态槽：token 是 `slots_` 的下标，SDK 拿到的
- * `client_data` 是 `&slots_[token]`——地址恒定可读、与等待方生命周期无关。
+ * **为什么不把 token 强转成指针**：`reinterpret_cast<void*>(token)` 对任意整数是
+ * 实现定义行为（只有原本就是地址的值才保证往返），ASan 在回调里把它当指针读还可能
+ * 报非法访问。这里用进程级静态槽：token 是 `slots_` 的下标，SDK 拿到的 `client_data`
+ * 是 `&slots_[token]`——地址恒定可读、与等待方生命周期无关；槽里存的是
+ * `(generation << 32) | token`，回调只读这一个整数。
  *
- * **回收策略**：不做时间驱动的主动回收。`sweep()` 只回收 token 严格小于
- * 「当前最大已完成 token」的条目——SDK 的 16 位 seq 按 FIFO 判定命令超时
- * （`general_command_handler.cpp:786-810` 按 map 顺序取第一条到期命令），
- * 因此更早发出的命令不会晚于更新命令的迟到回调；配合 `token_now - kRetainTokens`
- * 下限保留，保证任何在途回调的 token 都还在表里。未被回收的条目在进程退出时
- * 随单例释放，内存量为「超时命令数 × 约 200 字节」，见 `docs/driver_livox.md` §3.3。
+ * **容量语义 = 同时在途上限**：token 号在「`states_` 里已没有 `State`」的槽位中按
+ * 从小到大复用，用尽 `kMaxTokens` 个槽才拒绝新命令。进程累计命令数不受限
+ * （Issue #11 返工前的实现是单调递增计数器，累计第 256 条命令起永久失败）。
+ *
+ * **复用为什么不会让旧 token 的迟到回调误投到新命令**：`slots_` 在创建一条命令时写入
+ * `(generation, token)` 并**不再改动**，所以 SDK 手里那份 `client_data` 永远读到它当初
+ * 登记时的代次。投递时把「回调读出的代次」与「注册表里该 token 当前 `State` 的代次」
+ * 逐位比对，不一致即记迟到。要劫持新命令，迟到回调必须读到新命令的代次，而那要求
+ * 新命令创建时覆盖了旧命令的槽——但在途期间旧命令的 `State` 仍在 `states_` 里，槽位
+ * 不会被选中复用；槽位一旦被复用，旧命令的 `State` 必然已从 `states_` 中移除，任何
+ * 迟到的旧命令回调都会因代次不符被拒绝。这正是 C++ 内存模型把已释放再重用的
+ * 堆地址命名为「新对象」的那条规则，只是这里用一个显式整数表达，不依赖 UB 的
+ * 未定义行为边界。
+ *
+ * **槽位何时可复用**：只在 `sweep()` 把该 token 的条目从 `states_` 移除之后。SDK 对
+ * 每条命令最多回调一次（`sdk_core/command_handler/general_command_handler.cpp:154-172`
+ * 收到 ACK 后 `commands_.erase(seq)`；`:786-809` 判定超时的命令在收集时就 `erase`
+ * ——两者都发生在投递回调**之前**，且都在命令 IO 线程上串行执行），`uninit()` 又在
+ * `LivoxLidarSdkUninit()` 之前调用 `abandon_all()`。因此 `sweep()` 移除的条目不可能再有
+ * 第二次回调；即便还悬着一次，代次比对也会把它挡成迟到。
+ *
+ * **回收条件**：`sweep()` 只移除「在途命令已经全部完事（没有未完成条目）且完成序号
+ * 早于 `completed_seq_ - kRetainTokens`」的条目（判据是完成序号，不是 token 号——
+ * token 会被复用，拿它做量纲在复用之后完全失真）。槽位将满时保留窗口收缩到
+ * `kRetainTokensUnderPressure`，由 `create()` 自愈式触发一次回收，保证命令不会因为
+ * 诊断记录而注册失败；`abandon_all()` 结束时也回收。这里**不依赖 SDK 的投递顺序**：
+ * 实测源码里超时队列按 seq 排序、按各自到期时间整体筛选，且 `AddCommand` 调用点不在
+ * `commands_mutex_` 保护下，因此迟到通知**可能乱序**。安全性的真正来源是「等待方放弃
+ * 后 `State` 仍存活、只有已确定没有后续回调的条目才被移除」这条约束本身。
  *
  * **线程安全**：所有方法可在任意线程调用。
  */
 class AwaitRegistry {
   public:
-    /// @brief 已完成 token 之后额外保留的条目数（见类文档的回收条件）。
+    /// @brief 已完成条目后额外保留的诊断窗口（见类文档的回收条件）。
     static constexpr std::uint64_t kRetainTokens = 64;
 
-    /// @brief 静态槽容量；同时是「同时未完成命令」的硬上限。
-    static constexpr std::uint64_t kMaxTokens = 256;
+    /// @brief 槽位将满时收缩到的诊断窗口：必须先让出空间，命令不能因为诊断记录而失败。
+    static constexpr std::uint64_t kRetainTokensUnderPressure = 8;
 
-    /// @brief 注册一条新命令；返回 nullptr 表示槽位耗尽（调用方按 SDK 错误处理）。
+    /// @brief 静态槽容量；同时是「同时在途命令」的硬上限（不是累计上限）。
+    static constexpr std::uint64_t kMaxTokens = kMaxTokenSlots;
+
+    /// @brief 注册一条新命令；返回 nullptr 表示同时在途命令达到 `kMaxTokens`。
+    ///
+    /// 优先复用「`states_` 里没有 `State`」的最小 token 号并递增其代次。
     std::shared_ptr<State> create();
 
     /// @brief 取一条命令的共享状态；不存在（已回收或未知）返回 nullptr。
     std::shared_ptr<State> find(std::uint64_t token);
 
-    /// @brief 回调的**唯一**入口：按 token 投递应答；未知 token 只记迟到并返回。
+    /// @brief 回调的**唯一**入口：按 token 与代次投递应答；未知代次只记迟到并返回。
     ///
     /// @param token 从 `client_data` 指向的槽里读出的 token 值。
+    /// @param generation 从同一个槽里读出的代次号（`kNoGeneration` 表示槽内容不完整）。
     /// @param response 应答内容（由调用方回调按各自口径填好）。
-    /// @return 应答是否被某条仍在等待的命令收下；false 表示迟到或未知。
-    bool complete(std::uint64_t token, const Response& response);
+    /// @return 应答是否被某条仍在等待的命令收下；false 表示迟到、被放弃或代次不符。
+    bool complete(std::uint64_t token, std::uint64_t generation, const Response& response);
+
+    /// @brief 同时仍在 `states_` 里的命令数；只用于测试断言。
+    std::size_t in_flight_count() const;
+
+    /// @brief 指定 token 当前的代次号；该 token 没有 `State` 时返回 0。只用于测试断言。
+    std::uint64_t generation_of(std::uint64_t token) const;
+
+    /// @brief 本进程分配过的代次号总数；只用于测试断言（复用是否真的发生）。
+    std::uint64_t generations_allocated() const;
 
     /// @brief 等待方放弃一条命令（超时或 `uninit()`）；之后到达的应答只记迟到。
     void abandon(std::shared_ptr<State> state);
@@ -126,17 +179,31 @@ class AwaitRegistry {
     std::uint64_t completed_count() const;
 
   private:
+    /// @brief 未完成条目数；调用方已持有 `mutex_`。
+    std::size_t in_flight_count_locked() const;
+
+    /// @brief 回收实现；调用方已持有 `mutex_`。`retain` 是保留的诊断窗口条数。
+    void sweep_locked(std::uint64_t retain);
+
+    /// @brief 放弃一条命令并记上完成序号（见 `.cpp` 的说明）。
+    void mark_abandoned(std::shared_ptr<State> state);
+
     mutable std::mutex mutex_;
     std::unordered_map<std::uint64_t, std::shared_ptr<State>> states_;
-    std::uint64_t next_token_ = 1;
-    std::uint64_t max_completed_token_ = 0;
+    /// @brief 每个 token 槽的当前代次（下标 = token；含已回收的槽，故不会回绕）。
+    TokenGenerations generations_{};
+    std::uint64_t completed_seq_ = 0;
     std::uint64_t completed_count_ = 0;
     std::uint64_t late_responses_ = 0;
+    std::uint64_t generations_allocated_ = 0;
 };
 
-/// @brief token 槽表：token 是下标，槽内是 token 值本身。
+/// @brief 槽内容里「没有代次」的哨兵值（`generation << 32 | token` 永远到不了 32 位上限）。
+inline constexpr std::uint64_t kNoGeneration = 0xFFFF'FFFFull;
+
+/// @brief token 槽表：token 是下标，槽内是 `(generation << 32) | token`。
 ///
-/// SDK 回调只读 `slot(token)` 这一个 `uint64`，地址恒定、内容写入后不变，
+/// SDK 回调只读这一个 `uint64`，地址恒定、内容在命令创建时写入后不再变动，
 /// 与任何等待方的栈帧无关（见 `AwaitRegistry` 类文档）。
 using TokenSlots = std::array<std::uint64_t, AwaitRegistry::kMaxTokens>;
 
@@ -157,8 +224,16 @@ AwaitGlobals& await_globals();
 /// @brief 取 token 对应的 `client_data` 槽；token 越界返回 nullptr。
 std::uint64_t* token_slot(std::uint64_t token);
 
+/// @brief 把 `(generation << 32) | token` 编码进槽值。
+std::uint64_t encode_token(std::uint64_t token, std::uint64_t generation);
+
 /// @brief 从 SDK 回调拿到的 `client_data` 反查 token；非本表指针返回 0（视为未知）。
+///
+/// 读到的槽值里 token 部分恒不为 0，因此 0 只表示「不是本表的槽」。
 std::uint64_t token_from_client_data(void* client_data);
+
+/// @brief 从 SDK 回调拿到的 `client_data` 反查代次；非本表指针返回 `kNoGeneration`。
+std::uint64_t generation_from_client_data(void* client_data);
 
 /**
  * @brief 等待一次异步控制命令的应答。
@@ -173,7 +248,7 @@ std::uint64_t token_from_client_data(void* client_data);
  */
 class ControlWaiter {
   public:
-    /// @brief 默认构造即向注册表登记一条新命令（token 分配失败时 `valid()` 为 false）。
+    /// @brief 默认构造即向注册表登记一条新命令（同时在途命令打满时 `valid()` 为 false）。
     ControlWaiter();
 
     /// @brief 不允许拷贝；移动会把状态移交。
