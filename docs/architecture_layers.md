@@ -1,0 +1,176 @@
+# 三层架构契约：Exchange / Hardware Adapted / Lower Driver
+
+> 权威来源：[Issue #17](https://github.com/ZQU-Foray/diesel_platform/issues/17) §三–§五；
+> 裁决留痕见 [decision.md](../decision.md) 2026-12-09 条。
+> 本文件是**实现者的契约**：只写「必须满足什么」，不写「怎么实现」。
+
+## 1. 分层与依赖方向
+
+```text
+  ┌────────────────────────┐   ┌────────────────────────┐
+  │ diesel_platform_       │   │ diesel_platform_       │   Exchange Layer
+  │ exchange_ros  (rclcpp) │   │ exchange_ipc (纯 C++)  │   包：diesel_platform_exchange
+  └───────────┬────────────┘   └───────────┬────────────┘   两个 target
+              └──────────────┬─────────────┘
+                             v
+  ┌──────────────────────────────────────────────────────┐
+  │ diesel_platform::adapted  (target: diesel_platform_  │   Hardware Adapted Layer
+  │ adapted，同包 core)  Device/Camera/Lidar · 码值翻译   │   包：diesel_platform_core
+  └───────────────────────────┬──────────────────────────┘
+                              v
+  ┌──────────────────────────────────────────────────────┐
+  │ driver_livox · driver_hikvision · link               │   Lower Driver Layer
+  │ (SDK 句柄 / 取流 / 保活 / USB CDC 物理链路)          │
+  └──────────────────────────────────────────────────────┘
+
+  ── 基底（不属于任何一层，三层都可依赖）──
+  time/ · hal/frame.hpp · FrameLease · FramePool · container/ · param/ · config/ · result/
+```
+
+依赖方向**自上而下，禁止反向**。`.diesel-layer` 仍是 `layer: L1`，
+`depends_on_layers: [X2]` 不变——本重构不改变本仓在算法结构中的层号。
+
+## 2. 三层各自必须做的事
+
+| 层 | 必须 | 绝对不得 |
+|---|---|---|
+| **Exchange** | 把统一标准数据交付给消费者；通道可插拔（ros / ipc 是同一接口的两个实现）；时间字段原样透传 | 出现设备生命周期控制（open/close/recover）；伪造时间戳；让两个消费者线程共享一个 `Device` |
+| **Hardware Adapted** | 统一设备抽象、设备无关的字节流/帧读写接口、**厂商码 → `ErrorCode` 翻译**、时间语义对齐 | 出现 `rclcpp` / `sensor_msgs` / 任何 ROS 类型；出现厂商 SDK 类型；出现厂商头文件 |
+| **Lower Driver** | 直接面向硬件：SDK 句柄、保活、网络自举、参数加载、USB CDC 串口与字节通道实现 | 依赖 Exchange；重复实现 Adapted 内已有的抽象 |
+| **基底** | 时间、帧、租约、帧池、参数、配置、错误类型 | 依赖任何一层 |
+
+## 3. 不可违反的既有语义（引自 Issue #17 §4.1）
+
+| 契约 | 出处 | 对 Exchange 的含义 |
+|---|---|---|
+| 每个设备只允许**一个消费者线程**调用 `read()` | `adapted/camera.hpp`、`adapted/lidar.hpp` 类注释 | 端口层不得让两个消费者线程去抢同一个 `Device` |
+| `FramePool` 单写单读 + 最新帧邮箱，慢消费者丢旧帧计 `dropped()` | `adapted/frame_pool.hpp` | 「一帧只有一个读者」；多消费者须各自持池 |
+| `FrameLease` move-only，deleter 持帧池 `shared_ptr` | `adapted/frame_lease.hpp` | 端口层可放心持有租约 |
+| 时间戳带 `TimestampSync`，绝对墙钟缺失时为零 | `adapted/frame.hpp` 的 `stamp` / `sync` | 端口层**不得伪造时间** |
+| 三个时钟域只在同域内可比 | [time_and_clock.md](time_and_clock.md) | 端口层是唯一允许跨域换算的地方，且须写明方向 |
+
+## 4. 命名与包结构（冻结）
+
+**命名原则（不溯及既往）**：本次改名只动「语义确实变了」的名字。
+`hal` 的语义已从「设备抽象」变为「Hardware Adapted」→ 改为 `adapted`；
+`time` 的语义一直是「时间基底」，没有变 → 不动。
+
+| 项 | 冻结值 |
+|---|---|
+| C++ 命名空间（Adapted） | `diesel::platform::adapted`（原 `diesel::platform::hal`，短路别名 `hal` **不再提供**） |
+| 头文件路径（Adapted） | `diesel/platform/adapted/<file>.hpp`（原 `diesel/platform/hal/<file>.hpp`） |
+| Adapted target | `diesel_platform_adapted`，`EXPORT_NAME adapted`，别名 `diesel_platform::adapted` |
+| Lower Driver 目标 | `diesel_platform_link` / `diesel_platform::link`（**名称不变，位置改归属**） |
+| Exchange 包 | `src/diesel_platform_exchange`，`package.xml` name 与目录名一致，`build_type=cmake` |
+| Exchange 头文件 | `diesel/platform/exchange/<file>.hpp`，命名空间 `diesel::platform::exchange` |
+| ros target | `diesel_platform_exchange_ros`，`EXPORT_NAME exchange_ros`，别名 `diesel_platform::exchange_ros` |
+| ipc target | `diesel_platform_exchange_ipc`，`EXPORT_NAME exchange_ipc`，别名 `diesel_platform::exchange_ipc` |
+| ROS 开关 | `-DDIESEL_PLATFORM_WITH_ROS=OFF`（默认 OFF）；ON 时 ros target 才存在 |
+
+`tree.md` 的角色词表相应扩为：`core` `adapted` `net` `link` `driver_<vendor>` `exchange_ros`
+`exchange_ipc` `ros` `bringup`。`hal` 从词表移除（该词在本仓已无独立语义）。
+
+## 5. 基底与各层的边界（写死在契约里，避免再次被塞进某一层）
+
+| 基底实体 | 文件（重构后路径） | 为何不属于任何一层 |
+|---|---|---|
+| `time::Timestamp` / `Duration` / `Clock` / `ClockDomain` | `include/diesel/platform/time/*`（**路径不动**，命名空间 `diesel::platform::time` 不动） | Lower Driver 打时间戳、Adapted 校验同域、Exchange 透传 |
+| `FrameLease<T>` | `include/diesel/platform/adapted/frame_lease.hpp` | 是 Adapted 的返回值、Exchange 的交付物、驱动写帧时的结束态 |
+| `FramePool<T>` | `include/diesel/platform/adapted/frame_pool.hpp` | Lower Driver 的取流线程是写入者，Exchange 的 `ipc` 是读取者 |
+| `ImageFrame` / `PointCloudFrame` / `ImuSample` / `TimestampSync` | `include/diesel/platform/adapted/frame.hpp` · `types.hpp` | 三层的公共数据形状 |
+
+> 说明：上述文件**物理上仍在 `diesel_platform_core` 包里**（不新开基底包），
+> 只是语义上被声明为「基底」。新开包会让 `find_package` 链多一跳，
+> 收益仅名字好看，与 2026-10-18 条对 `net` 的取舍同理由。
+> `time/` 是唯一**既不搬家也不改命名空间**的目录：它是 L1 core 的既有公共 API，
+> 被 13 个驱动文件按名字引用，挪动只增加改名半径、不增加任何语义。
+
+## 6. `exchange_ipc` 的冻结语义
+
+### 6.1 Source 与 Device 一一对应
+
+```cpp
+namespace diesel::platform::exchange {
+
+/// 连接失败原因，与 ErrorCode 一一对应（kInvalidArgument 用于「同一 Device 已被绑定」）。
+Result<std::unique_ptr<Source<adapted::Camera>>> make_source(
+    std::shared_ptr<adapted::Camera> device);
+Result<std::unique_ptr<Source<adapted::Lidar>>> make_source(
+    std::shared_ptr<adapted::Lidar> device);
+
+template <typename FrameT>
+class Source {
+  public:
+    virtual Result<void> read(FrameLease<FrameT>& out, time::Duration timeout) = 0;
+    virtual ~Source() = default;
+};
+}
+```
+
+| 行为 | 冻结要求 |
+|---|---|
+| 第一个 `Source` | 构造成功 |
+| 同一 `Device` 上的第二个 `Source` | **必须**返回 `ErrorCode::kInvalidArgument`，`Error::message` 含 `device already bound`（gtest 断言子串） |
+| 第一个 `Source` 析构后 | 解绑；同一 `Device` 可再次构造新的 `Source` |
+| `read()` 成功 | 转调 `Camera::read()` / `Lidar::read()`，**不做任何拷贝**；返回值是同一 `FrameLease`（载荷指针逐字节相同） |
+| `read()` 失败 | 原样透传 `Error`（含 `vendor_code`），不重映射错误码 |
+| 时间字段 | `stamp` / `receive_stamp` / `device_time_ns` / `sync` / `device_tick_frequency_hz` 原样透传，**不得清零或重写** |
+
+### 6.2 零拷贝
+
+`exchange_ipc` 交出的是 `FrameLease`，`data` / `points` 指针指向 `FramePool` 槽位缓冲，
+与直接调 `Device::read()` 得到的地址**相同**（gtest 断言 `lease->data == direct->data`）。
+
+## 7. `exchange_ros` 的冻结语义
+
+| 行为 | 冻结要求 |
+|---|---|
+| 依赖 | `rclcpp` + `sensor_msgs`；**只允许本 target 依赖它们** |
+| 拷贝 | **必有一次深拷贝**：SDK 缓冲 → 帧池槽位 → 消息载荷 |
+| 时间 | `stamp` 走 `rclcpp::Time(stamp.ns, RCL_SYSTEM_TIME)`；`sync != kPtp/kGpsPps` 时**不得**把 `stamp` 当 Unix 纪元使用，必须置零并在日志中记录一次 |
+| 跨域换算 | 本层是唯一允许做「`kSteady` → ROS 时间」换算的地方，换算方向必须写进 Doxygen |
+| `rclcpp` 渗透 | Adapted / Lower Driver 的 `CMakeLists.txt` 与源码**不得**出现 `rclcpp` / `sensor_msgs`（CI 与 verifier 双重 grep） |
+| 链接写法 | 必须 `ament_target_dependencies(<target> rclcpp sensor_msgs)` 或 `target_link_libraries(... rclcpp::rclcpp ...)`；**禁止**裸库名被写进导出文件（与 yaml-cpp 同一坑） |
+
+## 8. 时间语义对照（验收标准 3 的文档化断言）
+
+一帧数据在两层的表达必须可对照：
+
+| 字段 | `exchange_ipc` | `exchange_ros` | 断言 |
+|---|---|---|---|
+| `stamp` | 原样（`rclcpp::Time(ns, RCL_SYSTEM_TIME)` 对应值） | 同左，**逐纳秒相等** | `msg.header.stamp == ipc lease->stamp` |
+| `sync` | 原样枚举 | 不进消息，进 `time_info()` 或旁路诊断 | 同源同值 |
+| `receive_stamp` | 原样 | 不进 `header`（避免混域） | 文档记录取舍 |
+| 无绝对同步帧 | `stamp` 为零 | `header.stamp` 为零，不取 `now()` | 断言 `stamp.nanoseconds() == 0` |
+
+> 「看起来差不多」不是验收。以上每条都要有 gtest 或 verifier 的原文输出。
+
+## 9. 本期明确不做（引自 Issue #17 §六）
+
+- 跨进程共享内存（iceoryx / 自建 shm ring）——`exchange_ipc` 只做进程内直通；
+- 在 Adapted / core 内引入 `rclcpp`；
+- 让下游算法包直接链接厂商驱动包；
+- 用 ROS 2 intra-process 通信替代帧池；
+- 重构执行器 / 底盘 / 云台抽象（只要求接口**可**扩展）。
+
+## 10. 验收标准与证据要求（Issue #17 §五 逐条）
+
+| # | 判据 | 谁给证据 | 合格标准 |
+|---|---|---|---|
+| 1 | 脱 ROS 构建 | verifier | 在 `env -u ROS_*` 且 `CMAKE_PREFIX_PATH` 不含 ROS 的 shell 里，`exchange_ipc` 及其依赖链 `cmake --build` + `ctest` 全绿，且 `ctest` 输出的用例数 > 0 |
+| 2 | 出口等价性 | exchange-dev 实现 + verifier 复跑 | Fake 设备经 `Source` 与直调 `read()` 逐字段相等：`sequence` / `sync` / `frame_id` / 载荷字节 / `stamp`；gtest 用例名可读 |
+| 3 | 时间语义不漂移 | 文档化断言 + verifier | 本文件 §8 表格每条都有 gtest 或原文输出 |
+| 4 | 单消费者契约 | exchange-dev | 第二个 `Source` 返回 `kInvalidArgument`，gtest 覆盖 |
+| 5 | 可插拔可测 | verifier | 用一个非 SDK 的 Fake Lower Driver（假字节通道）验证「加新链路不改 Adapted / Exchange」 |
+| 6 | 不回归 | verifier | core / livox / hikvision 三包 ctest 计数与基线一致或增加；`.diesel-layer` 未变；grep 证明 `rclcpp` 未向下渗透 |
+
+**基线计数（2026-12-09，Release，无 ROS 环境）**：core 308（306 通过 / 2 自检 skip）·
+hikvision 108 · livox 59。
+
+## 11. 代价与已知风险
+
+- 命名空间 `hal` → `adapted` 推翻 decision.md 2026-10-18 的「命名空间刻意不动」，
+  两个已实机验证的驱动（Livox Mid-360s、Hikvision MV-CS004-10GC）必须重新编译并复验；
+- 本机（2026-12-09）没有 MVS SDK 与 Livox SDK2，**真实 SDK 构建与 HIL 本轮无法复跑**，
+  只能给出 stub/mock 全绿的证据——这是一条必须在现场补的欠账，不因「stub 全绿」而销账；
+- `exchange_ros` 的深拷贝使其不可能零拷贝，任何「Exchange 层零拷贝」的表述都是错的。

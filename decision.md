@@ -1054,3 +1054,145 @@ Consequence:
   仅在雷达不回话时触发。
 - 新增 core 测试文件 `test/livox/control_await_test.cpp`（T1–T6 + 两条注册表契约用例），
   SDK 关闭时也执行。
+
+## 2026-12-09 三层重构：Exchange / Hardware Adapted / Lower Driver（Issue #17）
+
+Context: Issue #17 提出把本仓重构为 Exchange / Hardware Adapted / Lower Driver 三层。
+`hal` 这个名字同时指「设备数据取流」和「厂商码翻译」两件事，且本仓没有交付层，
+于是「把数据送到消费者手上」实际落在每个消费者各自订阅 ROS 话题上。
+§七 的八个裁决问题中，1（分层本体）、3（包粒度）、4（多消费者立场 A｜各自持源）、
+5（视觉端同进程）、7（去 ROS 化判据）、8（先 Exchange 后 Adapted）由 owner 与提案方先行定案；
+本条目记录其最终落地形态，并重点留痕**第三条推翻了 2026-10-18 条的既有裁决**。
+
+### 裁决一：分层本体采纳，层号不变
+
+Decision:
+- 采纳三层：Exchange / Hardware Adapted / Lower Driver；
+- 「基底」独立成概念：`time/`、`FrameLease`、`FramePool`、`ImageFrame` /
+  `PointCloudFrame` / `ImuSample` **不属于任何一层**，三层都可以依赖；
+- `.diesel-layer` 保持不变（`layer: L1`、`depends_on_layers: [X2]`）——重构的是仓内分层，
+  不是仓在算法结构中的层号；
+- 契约文件：[docs/architecture_layers.md](docs/architecture_layers.md)，本条目是其裁决依据。
+
+Reason:
+- 问题不在 ROS，在「只有一个出口」；「数据怎么交付」本就该是一个端口
+  （`foray_docs/algorithm_structure.md` §1.6 的 L2 上行中间件端口）；
+- 基底独立是必须的：帧与租约既是 Adapted 的返回值、Exchange 的交付物，
+  也是 Lower Driver 写帧后的终态，任何一「层」独占它都会制造反向依赖。
+
+Alternatives:
+- 只加一个 `DirectSource` 包、不动 `hal`：改名收益为零，但厂商码仍住在驱动里；
+- 新开 `diesel_platform_base` 包承载基底：`find_package` 链多一跳，
+  收益仅名字好看，与 2026-10-18 条否决 `diesel_platform_net` 独立成包同理由。
+
+Rejected:
+- 为了「层次整齐」把 `time/` 也搬进新命名空间——见裁决二。
+
+### 裁决二（推翻 2026-10-18）：`hal` → `adapted`，`time` 不动
+
+Decision:
+- **推翻** 2026-10-18 条中「命名空间刻意不动（`diesel_platform::hal` 保持）」的裁决；
+- 命名空间 `diesel::platform::hal` → **`diesel::platform::adapted`**；
+- 头文件目录 `include/diesel/platform/hal/` → **`include/diesel/platform/adapted/`**；
+- target `diesel_platform_hal` → **`diesel_platform_adapted`**，`EXPORT_NAME hal` → `adapted`，
+  别名 `diesel_platform::hal` → `diesel_platform::adapted`；
+- **不提供** `diesel::platform::hal` 短路别名（提供它就等于「没改」，两套名字会长期并存）；
+- `time/` 目录、`diesel::platform::time` 命名空间**一律不动**；
+- `link` 的 target / EXPORT_NAME / 命名空间**一律不动**，只改「层归属」的文档口径。
+
+Reason:
+- 2026-10-18 的「命名空间不动」是在「只是搬目录」的前提下成立的：收益是让下游不改链接。
+  这一次 `hal` 的**语义**已经从「设备数据取流」扩成「Hardware Adapted（含厂商码翻译）」，
+  名实不符本身就是要修的问题——留着 `hal` 等于让三层的名字里仍然只有一层是准的；
+- 本次改名的**真实半径**已量清：两个驱动里 `hal::` 共 489 处，其中 488 处是裸限定
+  `hal::X`（经 `namespace hal = diesel::platform::hal;` 或所在命名空间内可见性生效），
+  仅 2 处是 `namespace hal = diesel::platform::hal;` 别名声明本身，
+  **没有一处**写成 `diesel::platform::hal::` 全限定。驱动无需业务改动，只需改 include 路径与两处别名；
+- core 包内 `platform::hal` 引用共 74 处，以目录改名 + 机械替换即可完成。
+
+Alternatives:
+- 保留命名空间、只改 target 名：改名半径最小，但两层语义仍混在一个名字下，
+  下一个接入者还得先读文档才知道 `hal` 是「Adapted」；
+- 同时提供 `hal` 与 `adapted` 两个命名空间做过渡期并行：过渡期无终点，等于永久保留两套名字。
+
+Rejected:
+- 用 `using namespace adapted;` 让旧代码无感：污染驱动可见性，且掩盖了本次改名的意图。
+
+**Consequences（必须接受、必须偿还）**：
+1. **两个已实机验证的驱动必须重新编译并复验**：Livox（Mid-360s，dev_type 35）与
+   Hikvision（MV-CS004-10GC）的 HIL 结论在改名后**不再自动成立**，需重跑；
+2. 下游（`diesel_localization`、`diesel_navigation` 等）凡链接 `diesel_platform::hal` 的，
+   `target_link_libraries` 必须改为 `diesel_platform::adapted`——这是**破坏性接口变更**；
+3. 2026-12-09 时点本机没有 MVS SDK 与 Livox SDK2，只能给出 stub/mock 全绿的证据；
+   **真实 SDK 构建与 HIL 是一条必须在现场补的欠账**，不因「stub 全绿」而销账；
+4. 若改名后必须回滚，代价 = 同样的机械替换再做一次 + 驱动再验一次。
+
+### 裁决三：包粒度 = 单包双 target
+
+Decision:
+- 新增包 `src/diesel_platform_exchange`（`package.xml` name = 目录名，`build_type=cmake`）；
+- 单包双 target：`diesel_platform_exchange_ipc`（纯 C++，恒存在）与
+  `diesel_platform_exchange_ros`（仅 `-DDIESEL_PLATFORM_WITH_ROS=ON` 时存在）；
+- `EXPORT_NAME` 分别为 `exchange_ipc` / `exchange_ros`，别名 `diesel_platform::exchange_ipc`
+  / `diesel_platform::exchange_ros`；
+- 头文件 `include/diesel/platform/exchange/`，命名空间 `diesel::platform::exchange`；
+- ros target 用 `ament_target_dependencies(rclcpp sensor_msgs)`（或 `rclcpp::rclcpp` 形式）链接，
+  **禁止**让裸库名进入导出文件。
+
+Reason:
+- 沿用 `core + hal` 合包的先例：两个通道共享同一套 Source 契约，分两包要先定义一个「接口包」，
+  三包循环 `find_package` 比一个编译开关更贵；
+- 「编译期开关按有多少 SDK/中间件，而非按包」是 Issue #17 §3.2 的硬需求。
+
+Alternatives:
+- `diesel_platform_exchange_ros` / `_ipc` 各自成包：本期 ROS target 只有发布路径，
+  拆分换不来隔离收益，却多一次版本协调。
+
+### 裁决四：多消费者立场 = A｜各自持源
+
+Decision:
+- 选 A：每个消费者各自持 `Source`，端口层**不扇出**；同一 `Device` 构造第二个 `Source`
+  必须显式失败（`ErrorCode::kInvalidArgument`），不得静默产生数据竞争；
+- 扇出（B）留接口位，需单独立项设计 `FramePool` 并发模型。
+
+Reason: §4.1 已冻结 `FramePool` 单写单读 + 最新帧邮箱，扇出等于推翻这条既有契约；
+视觉端第一需求是「同进程、不依赖 ROS」，不是「多消费者共享一帧」。
+
+### 裁决五：进程模型 = 进程内直通
+
+Decision: `exchange_ipc` 第一版只做**进程内直通**（`FrameLease` 一手交一手）；
+跨进程 shm / iceoryx 本期不做（Issue #17 §六）。**零拷贝只是 `exchange_ipc` 的能力**，
+不是 Exchange 层的能力——`exchange_ros` 必有一次深拷贝，任何「Exchange 零拷贝」的表述都错。
+
+### 裁决六：「去 ROS 化能力」的判据
+
+Decision: 判据是「**算法包能否脱 ROS 构建并单测**」，不是「系统可否整体不跑 ROS」。
+`diesel_navigation` 依赖 Nav2 / BehaviorTree.CPP，「系统不跑 ROS」在该侧事实上不成立。
+
+### 裁决七：落地顺序 = 先 Exchange 后 Adapted
+
+Decision: 先落 `exchange_ipc` 直通 + Fake 设备测试（验收 1/2/4/5），再上移 `link` 口径与
+错误码翻译（验收 6）；两条线**可并行**，Adapted 线内部必须串行 `hal/` → `link/` → 错误码。
+
+Reason: 反过来做会让驱动在两个版本间反复改。
+
+Reason（本条整体）:
+- 分层契约只有在实现者看到同一份冻结文本时才不漂；把裁决、命名、错误归属、验收证据
+  四项一次写死，比派出去后每轮回来问一次便宜；
+- 改名与包拆分都是**不可逆的对外面**，必须在动手前把代价写清，而不是动手后发现。
+
+Alternatives（本条整体）:
+- 先实现再补文档：与 AGENTS.md「每完成一个逻辑单元同步更新 tree.md / decision.md」相反；
+- 让实现者各自决定命名：两个驱动的 include 路径会分叉。
+
+Rejected（本条整体）:
+- 本期就做跨进程 shm：需要重设计 `FramePool` 并发模型，与「视觉端第一条需求」无关；
+- 在 Adapted 内引入 `rclcpp` 换取「统一交付」：直接推翻 2026-10-18 的核心结论。
+
+### 已确认遗留（本条目）
+
+- `exchange_ros` 的消息类型映射（`Image` / `Image` 编码名 / `PointCloud2` 的 `fields` 布局 /
+  `Imu` 协方差）尚未冻结，本期只冻结 `header.stamp` 与 `sync` 的对照关系；
+- Livox SDK 回调返回码（区别于包解析错误）本轮未上移，仍由驱动转发；
+- 「设备无关的字节流/帧读写接口」本期没有新增独立接口文件，接口位由 `link` 的目标形态体现；
+- 两个驱动的真实 SDK 构建 + HIL 必须在现场复跑（见裁决二 Consequences 第 3 条）。
