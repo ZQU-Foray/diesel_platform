@@ -1301,3 +1301,102 @@ Rejected:
   原文如此，实现者已按头文件注释取证）。以上均**未冻结**；
 - `.gitignore` 本轮追加了 `.dsh-tmp/`（本地构建/安装/日志目录），属构建产物约定，
   与 DSH 本地工具链绑定，换工具链时应复核。
+
+## 2026-12-09 三层重构收尾：验收签收、欠账与过程纠错
+
+Date: 2026-12-09
+
+Context: 前述「三层重构：Exchange / Hardware Adapted / Lower Driver」的七条裁决已落地，
+Issue #17 §五 六条验收由独立第三方（只读实现者的构建产物、自建构建目录）逐条核验。
+本条记录**验收结论、地板演进、未销账的欠账**，以及本轮**过程层面**的三次误判——
+后者不是流水账，每一条都改写了一条流程规则。
+
+### 验收结论：Issue #17 §五 六条全部 pass
+
+| # | 判据 | 结论 | 关键证据 |
+|---|---|---|---|
+| 1 | 脱 ROS 构建 | pass | 四包在 `bwrap --dev-bind / / --tmpfs /opt/ros` 下全绿；四份 ctest 日志 `/opt/ros` 各 0 次 |
+| 2 | 出口等价性 | pass | 模板帧逐字段 + 载荷逐字节；另有用例断言 `lease->data` 与直调 `read()` 同址 |
+| 3 | 时间语义不漂移 | pass | `exchange` 内零本地 `TimeInfo`；§6.3 四行映射逐值核对；ros 侧 `header.stamp` 与 `stamp_is_absolute_epoch` 自洽对 7 种 `sync` 全覆盖 |
+| 4 | 单消费者契约 | pass | 第二个 `Source` 返 `kInvalidArgument` + message 含 `device already bound`；析构后可重新绑定 |
+| 5 | 可插拔可测 | pass | 核验方自建非 SDK 的 `FakeByteChannelCamera` 接入 `make_source` 成功 |
+| 6 | 不回归 | pass | 333 / 21 / 59 / 108 均不低于地板；`.diesel-layer` 自契约起未变；`rclcpp` 在 Adapted 与两个驱动零命中 |
+
+基线地板（只升不降）：core **333**（331 通过 / 2 自检 skip）· exchange **21** ·
+livox **59** · hikvision **108**。演进路径 308 → 324/11 → 333/21 见
+`docs/architecture_layers.md` §10。
+
+### 验收 #1 的验证方法被改写：`env -u` 不够
+
+初版契约写的是「在 `env -u ROS_*` 的 shell 里跑」。核验方指出：**剥离环境变量不等于
+机器上没有 ROS**——本机确有 `/opt/ros/humble`，仅 unset 变量时任何硬编码路径的
+`dlopen`/`find_package` 仍可能命中。改用文件系统层面遮蔽
+（`bwrap --dev-bind / / --tmpfs /opt/ros`，进程视角 `/opt/ros` 为空目录）后仍全绿，
+才构成「脱 ROS 构建」的证据。
+
+Consequences: 结论表述必须同时写明「本机确有 `/opt/ros/humble`，此处只证明剥离后
+全绿且无泄漏」，**不得简写成「机器没装 ROS」**。此法已写入契约 §10。
+
+### 未被这条验收覆盖的欠账（不得因「六条全绿」而销账）
+
+1. **真实 SDK 构建与 HIL 未复跑**。本机无 MVS SDK（`/opt/MVS` 不存在）、无 Livox SDK2，
+   两驱动只给出 stub/mock 全绿的证据。`hal` → `adapted` 是**破坏性改名**，
+   两个已实机验证过的驱动必须重新编译并复验——这是裁决二 Consequences 第 3 条，
+   仍为**现场欠账**。
+2. **三个 MVS 码未收录**：`kNullPointer` / `kImageNotComplete` / `kImagePartMissing`。
+   本机无 SDK、历史无引用、外部错误码表亦无此三名，故**不收录、不臆造**，
+   真返回时走 `map_mvs_error` 默认分支 → `kSdkError`，`vendor_code` 仍按位保真
+   （见 `adapted/mvs_error.hpp` 头注释）。拿到确凿数值再补。
+3. **`exchange_ros` 消息类型映射仅最小实现且未冻结**：见上一条目的已确认遗留。
+4. **`src/binding.cpp` 被 `exchange_ipc` 与 `exchange_ros` 各自编译一份**：
+   同进程同时链接两个通道时会出现两张绑定表，「一 Device 一 Source」跨通道失效。
+   契约 §4 已注明届时须提为独立 target 或让 ros 依赖 ipc。
+5. **`clang-format` 本机 23.1.5 与 CI 钉的 18.1.8 不一致**，格式检查无法本地复现。
+
+### CI 中的一个真空洞（已补）
+
+`build-ros2` 作业 `colcon build` 未传 `-DDIESEL_PLATFORM_WITH_ROS=ON`，而 exchange 包的
+`ros` target 默认 `OFF`。结果是：**唯一有 ROS 环境的作业不编 ROS 代码，
+而编 ROS 代码的地方没有 ROS**——`ros_source.cpp` 与全部 `RosTimeTest` 在 CI 上零覆盖。
+已补 `ci.yml` 的 `build-ros2`（`01c29ed`）。`build-cmake` 的显式 `OFF` 保留不动，
+它是防 `rclcpp` 渗进无 ROS 作业的闸门，两处**不可互相「对齐」**。
+
+### 过程纠错三条（每条都改制了一条流程规则）
+
+**其一：核对「孤岛提交」必须看 diff，不能只看 `git log`。**
+接手时见到 `f40e13a` 挂在 `eba18ef` 上，即判定为「已完成的 t4 待合入」，并据此派了
+一整个合入任务。实测 `git diff --stat eba18ef f40e13a` = **0 文件 0 行**——它是空提交
+（前一任实现者因 REPL 层行过滤污染测量脚本，误用 `--allow-empty` 产生）。
+且主线相对它**领先** 14 文件 +102/−184，硬合会把厂商码上移回退。
+Rule: 判定一个提交「已含哪些改动」只能以 `git diff`/`git show` 为准，
+`git log --oneline` 只回答「有没有这个提交」，不回答「它有没有内容」。
+空壳分支（`refactor-hikvision-align`）与仅作指针的分支（`merge/t4`）已清理，
+删前均验证过「无独有提交」。
+
+**其二：grep 计数不能当作「改动是否干净」的判据。**
+验收 t12 时把 `grep -rn 'MV_E_' <驱动>` 的期望值设为 0，实际为 2 判 fail；
+复核后发现两处都是**注释里的业务举例**（「单次 `MV_E_ABNORMAL_IMAGE` 之类的偶发错误」
+「裸写 0 会被 MVS 判成 `MV_E_GC_RANGE`」），删掉才是损失。
+Rule: 以计数值设 gate 时，必须同时约定**哪些命中是允许的**；否则 gate 会逼实现者
+删掉本该保留的注释。
+
+**其三：地基类型必须唯一定义，不能「冻结在调用方」。**
+契约 §6.3 初稿把 `struct TimeInfo` 冻结在 `namespace exchange`，而实现侧合理地把它
+作为**基底概念**放在 `adapted`——两者一冲突，`exchange` 内就会出现与 `adapted` 同名
+不同物的第二个 struct，`exchange_ros` 内部原本就有一个本地版
+（`ros.hpp:33-40`，字段是 `time::Timestamp` 而非 §6.3 的 `TimeDomain`）。
+最终冻结为：`TimeInfo` / `TimeDomain` / `make_time_info` **唯一定义于 `adapted`**，
+`exchange` 只能引用，禁止另立 struct、禁止 `using` 别名伪装成包内类型。
+Rule: 一个类型若描述的是**驱动产出的帧**，它属于基底，不属于任何一条通道；
+把它冻结在通道里，等于要求每条通道各复制一份——正是本轮要消灭的重复。
+
+### 本轮有效但此前未成文的做法
+
+- **一人一 worktree**：此前并行时发生过「甲未提交、乙抢先提交、丙被迫落成增量」
+  （`69cf39e`/`9f63b38`/`5e612a3` 三个碎片提交即此事故的产物）。本轮改为每个实现者
+  从最新主线切独立 worktree、单提交、cherry-pick 回主线，未再发生归属争议。
+- **基线由队长亲跑**：地板数字不采信成员报告，队长在干净目录用同一脚本复跑，
+  且**只认用例名不认 CTest 序号**（序号会随用例增删漂移，实测已从 #306/#311 漂到 #315/#320）。
+- **查不到就说查不到**：三个 MVS 码的证据链（本机无 SDK、全历史无引用、
+  外部表无此三名）写进头注释而非填一个「大概对」的数值。
+
