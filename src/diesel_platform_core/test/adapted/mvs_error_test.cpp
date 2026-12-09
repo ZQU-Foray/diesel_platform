@@ -93,5 +93,28 @@ TEST(AdaptedMvsError, FailureKeepsEveryVendorCodeBitPattern) {
     }
 }
 
+/**
+ * @brief 全码保真：类内收录的每一个 `MV_E_*` 都要转回原始位模式，且映射结果自洽。
+ *
+ * 单独覆盖 0x8000_0000（`MV_E_HANDLE`，int32 下是 INT32_MIN）——符号位翻转最容易被
+ * 「负数转正数」类截断写错，而它恰好是 `mvs_error::kHandle`。
+ */
+TEST(AdaptedMvsError, EveryKnownCodeRoundTripsThroughInt32) {
+    constexpr std::uint32_t kAll[] = {
+        mvs_error::kHandle,       mvs_error::kSupport,       mvs_error::kBufOver,
+        mvs_error::kParameter,    mvs_error::kResource,      mvs_error::kNoData,
+        mvs_error::kNoEnoughBuf,  mvs_error::kAbnormalImage, mvs_error::kLoadLibrary,
+        mvs_error::kGcArgument,   mvs_error::kGcTimeout,     mvs_error::kNotImplemented,
+        mvs_error::kAccessDenied, mvs_error::kBusy,          mvs_error::kUdpRecvData,
+    };
+
+    for (const std::uint32_t code : kAll) {
+        const auto error = make_mvs_error(map_mvs_error(code), "mvs", code);
+        EXPECT_EQ(static_cast<std::uint32_t>(error.vendor_code), code) << code;
+        EXPECT_LT(error.vendor_code, 0) << code;
+        EXPECT_NE(error.code, ErrorCode::kOk) << code;
+    }
+}
+
 } // namespace
 } // namespace diesel::platform::adapted

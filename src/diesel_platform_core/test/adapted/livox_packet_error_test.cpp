@@ -69,5 +69,29 @@ TEST(AdaptedLivoxPacketError, MessagesAreNonEmpty) {
     EXPECT_FALSE(livox_unsupported_data_type(0x11U).message.empty());
 }
 
+/**
+ * @brief 无上下文字段的失败不得顺手塞一个 vendor_code。
+ *
+ * 与上移前的驱动内实现逐位一致：这几个分支只给错误码与文案，
+ * `vendor_code` 保持默认 0，drivers-reuse 对账时按此断言。
+ */
+TEST(AdaptedLivoxPacketError, ContextFreeFailuresLeaveVendorCodeZero) {
+    for (const Error& error :
+         {livox_short_packet(), livox_packet_exceeds_buffer(), livox_truncated_points(),
+          livox_payload_point_mismatch(), livox_invalid_imu_length()}) {
+        EXPECT_EQ(error.vendor_code, 0);
+        EXPECT_FALSE(error.ok());
+    }
+}
+
+/// @brief 上移后仍是逐分支可分类：同一失败在任何调用路径上给出同一个码。
+TEST(AdaptedLivoxPacketError, ClassificationIsStableAcrossCalls) {
+    const auto first = livox_output_too_small(0x0003U);
+    const auto second = livox_output_too_small(0x0003U);
+    EXPECT_EQ(first.code, second.code);
+    EXPECT_EQ(first.vendor_code, second.vendor_code);
+    EXPECT_EQ(static_cast<std::uint32_t>(first.vendor_code), 3U);
+}
+
 } // namespace
 } // namespace diesel::platform::adapted
