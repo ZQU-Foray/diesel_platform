@@ -3,9 +3,10 @@
 ## 任务列表
 
 - [x] 2026-11-14：将PR #6频率查询修复移植到最新Diesel命名基线，增加异常诊断及边界mock测试
-- [x] 2026-12-09：三层重构（Issue #17）契约冻结 → Exchange 包落地 → hal→adapted 改名与厂商码上移；
-      Lower Driver 侧（hikvision 跟进 + 两驱动复用 adapted）与文档 / CI 收尾进行中，见下方里程碑与 Agent State
+- [x] 2026-12-09：三层重构（Issue #17）契约冻结 → Exchange 包落地 → hal→adapted 改名与厂商码上移 →
+      Lower Driver 侧复用 → 文档 / CI 收尾 → §五 六条验收全部 pass（实机 HIL 与真实 SDK 构建仍为现场欠账）
 - [ ] 将本地修订提交并更新PR #6，重新触发远端CI（由用户操作）
+- [ ] 现场补两驱动的真实 SDK 构建与 HIL 复跑（改名后必须重验，见 decision.md 欠账第 1 条）
 
 - [x] 定义时间与时钟抽象（含 `use_sim_time` 语义）
 - [x] 搭参数系统骨架（schema + 校验 + 热加载）
@@ -392,22 +393,36 @@ Hikvision 88 / Livox 36」等）是**当时**的快照，保留原文以记录�
 
 ## 当前 Agent State
 
-M15_THREE_LAYER_CONTRACT_FROZEN + ADAPTED_RENAMED + EXCHANGE_IPC_ROS_DONE + VENDOR_CODES_IN_ADAPTED
-+ DOCS_CI_DONE + TIME_INFO_PENDING
-（分支 `refactor/three-layer-architecture`，HEAD `3e2e399`）
+M15_THREE_LAYER_DONE_SIGNED_OFF
+（分支 `refactor/three-layer-architecture`，HEAD `1f6b6e7`，工作树干净）
 
-- 已完成：契约冻结 `8e0915b`；`hal` → `adapted` 改名 `568be7f`；Exchange 包 `5f0862d` / `eba18ef` /
-  `4e60c27` / `4d85c66` / `bc0e1ca`；厂商码上移 `69cf39e` / `9f63b38` / `5e612a3`；Livox 驱动复用 `49f0e82`；
-  契约补 §6.3 与更正 `15503fe` / `f106c52`；落地实录 `a004953`；文档与 CI 收尾 `e8989b7` / `dd00902` / `ef2dc6e` / `3e2e399`；
-- 当前用例数（无 ROS、Release，口径见「测试计数口径」）：core 324（2 skipped）/ exchange 11 /
-  hikvision 108 / livox 59；无 ROS 构建下 `/opt/ros` 泄漏 0（构建产物与 install 导出里无 ROS 绝对路径）；
-- 进行中：§6.3 `time_info()` 的实现——基底 `TimeDomain` / `TimeInfo` 与 `sync` 映射（t15），
-  随后 `Source<FrameT>` 加纯虚、ipc/ros 各自实现、删除 `ros.hpp` 里同名本地 `TimeInfo`（t16）；
-  t15 完成后 core 计数会上升（新增 ≥9 条），t16 完成后 exchange 计数会上升，**地板只升不降**；
-- 卡点：两个驱动的实机 HIL 需在改名后重跑，本机无 MVS SDK 与 Livox SDK2，本轮只能给 stub/mock 证据；
-  CI 钉 clang-format 18.1.8 而本机为 23.1.5，格式检查无法本地复现；
-- 剩余：Issue #17 §五 六条验收逐条核验（`verifier` 待 t15/t16 完成后执行）；M13 设备网络自举的
-  实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机。
+- 状态：**Issue #17 §五 六条验收全部 pass**，由 `verifier` 在自建构建目录独立核验，
+  队长在干净目录逐条复跑。验收记录与欠账清单见 `decision.md` 的
+  「2026-12-09 三层重构收尾」条目。
+- 里程碑提交（自契约冻结起共 28 个提交，94 文件 +4186/−887）：
+  - 契约冻结 `8e0915b`；`hal` → `adapted` 改名 `568be7f`；
+  - Exchange 包 `5f0862d` / `eba18ef` / `4e60c27` / `4d85c66` / `bc0e1ca`；
+  - 厂商码上移 `69cf39e` / `9f63b38` / `5e612a3`；Livox 复用 `49f0e82`；Hikvision 复用 `9a6c482`；
+    三个查无实据的 MVS 码明确不收录、exchange 假码换真实值 `a0f061a`；
+  - 契约修正 `15503fe`（§6.3 `time_info()`）/ `f106c52`（`kHostReceive` 归独立域）/
+    `0dc4a5a`（`TimeInfo` 归属 frozen 为 `adapted` 基底）/ `6db0bd1`（四包基线）/
+    `943b5c4`（验收 #2 参照物）/ `a76cb06`（补记里程碑）；
+  - 基底与实现 `df10934`（`TimeDomain`/`TimeInfo`/`make_time_info`）/ `b548fa9`（`Source::time_info()`）；
+  - 文档与 CI `e8989b7` / `dd00902` / `ef2dc6e` / `3e2e399` / `01c29ed`（`build-ros2` 打开 `WITH_ROS`）；
+  - 留痕 `a004953` / `1f6b6e7`（收尾）。
+- 当前用例数（无 ROS、Release，口径见「测试计数口径」）：**core 333（2 skipped）/ exchange 21 /
+  hikvision 108 / livox 59**；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
+  `.diesel-layer` 自契约起未变。**地板只升不降**，2 个 skip 按用例名认、不按 CTest 序号认。
+- 未销账的欠账（不可因六条全绿而视为完成）：
+  1. 两个驱动的**真实 SDK 构建与 HIL 必须在现场复跑**——`hal` → `adapted` 是破坏性改名，
+     本机无 MVS SDK 与 Livox SDK2，本轮只有 stub/mock 证据；
+  2. 三个 MVS 码 `kNullPointer` / `kImageNotComplete` / `kImagePartMissing` 查无实据，未收录，
+     真返回时走默认分支 `kSdkError`（`vendor_code` 按位保真），拿到确凿数值再补；
+  3. `exchange_ros` 消息类型映射仅最小实现且未冻结；
+  4. `src/binding.cpp` 被 ipc 与 ros 各自编译一份，同进程双通道同时链接时绑定表不互通；
+  5. CI 钉 clang-format 18.1.8 而本机 23.1.5，格式检查无法本地复现。
+- 其它：M13 设备网络自举的实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机；
+  分支尚未 push，PR 待用户发起。
 
 ## Before Snapshot
 
