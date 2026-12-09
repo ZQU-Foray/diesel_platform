@@ -150,11 +150,17 @@ class Source {
 
 | 字段 | 冻结要求 |
 |---|---|
-| `stamp_domain` | 与 `FrameT::sync` 对应：`kPtp` → `kPtp`（绝对）、`kGpsPps` → `kGpsPps`（绝对）、`kDeviceCalibrated` / `kPps` / `kHostReceive` / `kNoSync` / `kUnknown` → `kDevice`（相对，单调不绝对） |
+| `stamp_domain` | 按 `FrameT::sync` 推导，**逐值**为：`kPtp` → `kPtp`（绝对）；`kGpsPps` → `kGpsPps`（绝对）；`kHostReceive` → **`kHostReceive`**；`kDeviceCalibrated` / `kPps` / `kNoSync` → `kDevice`（相对，单调不绝对）；`kUnknown` → `kUnknown` |
 | `receive_stamp_domain` | **恒为 `kSteady`**。`receive_stamp` 来自 `std::chrono::steady_clock`，**不得**与 `stamp` 相减，也不得进入 ROS `header` |
 | `sync` | 原样透传设备给出的 `TimestampSync`，**不推断、不升级** |
 | `stamp_is_absolute_epoch` | **仅当** `sync ∈ {kPtp, kGpsPps}` 时为 `true`；其余一律 `false`（与 §8「无同步帧 stamp 为零」一致） |
 | 未读到帧 | 返回 `{kUnknown, kSteady, kUnknown, false}`，不抛异常、不阻塞 |
+
+**`kHostReceive` 单列一句**：`sync = kHostReceive` 的帧，其 `stamp` 记录的是**主机收到该帧的时刻**，
+不是设备侧时间，也不保证与设备时间同一域。因此它映射到独立的 `kHostReceive` 域，
+**不得归入 `kDevice`**——归入 `kDevice` 会诱使调用方把主机时刻当成设备时刻做跨机对齐。
+`kPps` 不同：PPS 边沿来自设备侧的秒脉冲，`stamp` 仍是设备时间轴上的值，只是没有绝对纪元，
+故归 `kDevice` 并对 `stamp_is_absolute_epoch` 置 `false`。
 
 **时钟域枚举**（新增，落在 `adapted/time.hpp`，属基底概念）：
 
