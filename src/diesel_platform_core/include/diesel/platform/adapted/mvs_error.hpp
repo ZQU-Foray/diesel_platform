@@ -14,6 +14,13 @@ namespace diesel::platform::adapted {
  * 刻意不 include `MvErrorDefine.h`：厂商码到平台错误码的翻译属于 Adapted 层，
  * 必须能在没装 MVS SDK 的机器上验证。数值来源 `MvErrorDefine.h`（SDK V4.8.0.3），
  * 只收录驱动会遇到的码。
+ *
+ * 收录范围 = SDK 手册错误码表中确实存在的码。`MV_E_NULLPTR`、
+ * `MV_E_IMAGE_NOT_COMPLETE`、`MV_E_IMAGE_PART_MISSING` 在 `MvErrorDefine.h`
+ * （SDK V4.8.0.3）与手册错误码表中都查不到，既无定义也无数值，因此**不收录**：
+ * 不猜数值，也不给它们建常量。若 SDK 实际返回这类码，走 `map_mvs_error` 的
+ * 默认分支归一为 `kSdkError`，`vendor_code` 仍按位保存原始码，诊断不受影响。
+ * 将来拿到确凿数值时再补常量与映射，不得凭印象填。
  */
 namespace mvs_error {
 

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -166,16 +167,17 @@ TEST(IpcPassthroughTest, ErrorIsPassedThroughUnchanged) {
     auto source = make_source(camera);
     ASSERT_TRUE(source.ok()) << source.error().message;
 
-    // vendor_code 取 Hikvision MV_E_NODATA=0x80000106 的低 32 位值做样本，
-    // 任何非零值都能证明「未被清零」；此处用 0x00000106 保持 int32 正数。
-    camera->fail_next_read(
-        make_error(ErrorCode::kTimeout, "driver timed out", static_cast<std::int32_t>(0x106U)));
+    // vendor_code 取 Hikvision 真实码 MV_E_NODATA=0x80000007 做样本：
+    // 它超出 INT32_MAX，转 int32 后为负，能同时证明「未被清零」与「符号位保真」。
+    camera->fail_next_read(make_error(ErrorCode::kTimeout, "driver timed out",
+                                      static_cast<std::int32_t>(0x80000007U)));
 
     adapted::FrameLease<adapted::ImageFrame> lease;
     const Result<void> read = source.value()->read(lease, kReadTimeout);
     ASSERT_FALSE(read.ok());
     EXPECT_EQ(read.error().code, ErrorCode::kTimeout);
-    EXPECT_EQ(read.error().vendor_code, 0x106);
+    EXPECT_EQ(read.error().vendor_code, static_cast<std::int32_t>(0x80000007U));
+    EXPECT_EQ(static_cast<std::uint32_t>(read.error().vendor_code), 0x80000007U);
     EXPECT_EQ(read.error().message, "driver timed out");
     EXPECT_FALSE(lease);
 }
