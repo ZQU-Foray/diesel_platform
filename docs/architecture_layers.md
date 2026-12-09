@@ -127,26 +127,42 @@ Issue #17 §五 验收 #3 要求「`time_info()` 明示哪些字段来自哪个�
 此处冻结该接口的形状与语义；**两个通道都必须提供**。
 
 ```cpp
-namespace diesel::platform::exchange {
+namespace diesel::platform::adapted {
 
 /// 帧内各时间字段所属的时钟域，供调用方判断能否用于跨进程/跨机时间对齐。
+/// **唯一定义**；exchange 侧一律引用本类型，不得另立同名 struct。
 struct TimeInfo {
-    TimeDomain stamp_domain;          ///< FrameT::stamp 的时钟域
-    TimeDomain receive_stamp_domain;  ///< FrameT::receive_stamp 的时钟域
-    TimestampSync sync;               ///< 本帧同步状态，原样来自设备
-    bool stamp_is_absolute_epoch;     ///< stamp 是否可直接当作 Unix 纪元时间
+    TimeDomain stamp_domain = TimeDomain::kUnknown;        ///< FrameT::stamp 的时钟域
+    TimeDomain receive_stamp_domain = TimeDomain::kSteady; ///< FrameT::receive_stamp 的时钟域
+    TimestampSync sync = TimestampSync::kUnknown;          ///< 本帧同步状态，原样来自设备
+    bool stamp_is_absolute_epoch = false;                  ///< stamp 是否可直接当作 Unix 纪元时间
 };
+
+/// 由 sync 推出其余三个字段（§6.3 映射表的唯一实现）。
+constexpr TimeInfo make_time_info(TimestampSync sync) noexcept;
+}
+
+namespace diesel::platform::exchange {
 
 template <typename FrameT>
 class Source {
   public:
     virtual Result<void> read(FrameLease<FrameT>& out, time::Duration timeout) = 0;
     /// 返回本 Source 最近一帧的时钟域自述；未读到帧时返回默认值（见下表）。
-    virtual TimeInfo time_info() const = 0;
+    virtual adapted::TimeInfo time_info() const = 0;
     virtual ~Source() = default;
 };
 }
 ```
+
+**归属冻结**：`TimeInfo` / `TimeDomain` / `make_time_info` 属于**基底概念**（§5），
+物理落在 `exchange` 下方的 `adapted` 包里，唯一定义于
+`src/diesel_platform_core/include/diesel/platform/adapted/time_info.hpp`。
+`exchange_ipc` 与 `exchange_ros` **都只能引用** `adapted::TimeInfo`：
+不得在 `exchange` 命名空间里另定义一个同名 struct（会造成两个布局相似但不互通的结构），
+也不得用 `using` 别名把它伪装成本包类型。
+理由：`TimeInfo` 描述的是**驱动的帧**，不是通道的帧；把它放在 exchange 会让 ipc 与 ros 各自
+复制一份，正是本轮要消灭的重复。
 
 | 字段 | 冻结要求 |
 |---|---|
@@ -162,7 +178,7 @@ class Source {
 `kPps` 不同：PPS 边沿来自设备侧的秒脉冲，`stamp` 仍是设备时间轴上的值，只是没有绝对纪元，
 故归 `kDevice` 并对 `stamp_is_absolute_epoch` 置 `false`。
 
-**时钟域枚举**（新增，落在 `adapted/time.hpp`，属基底概念）：
+**时钟域枚举**（新增，落在 `adapted/time_info.hpp`，与本表的映射函数同文件，属基底概念）：
 
 ```cpp
 enum class TimeDomain { kUnknown, kSteady, kDevice, kPtp, kGpsPps, kHostReceive };
