@@ -83,8 +83,8 @@ class RosTimeTest : public ::testing::Test {
 
         auto ipc_source = make_source(camera);
         if (!ipc_source.ok()) {
-            return ::testing::AssertionFailure() << "make_source failed: "
-                                                 << ipc_source.error().message;
+            return ::testing::AssertionFailure()
+                   << "make_source failed: " << ipc_source.error().message;
         }
         adapted::FrameLease<adapted::ImageFrame> ipc_lease;
         const Result<void> ipc_read =
