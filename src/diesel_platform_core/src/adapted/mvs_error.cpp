@@ -1,8 +1,8 @@
-#include "mvs_error.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 
 #include <cstdio>
 
-namespace diesel::platform::driver::hikvision::detail {
+namespace diesel::platform::adapted {
 
 namespace {
 
@@ -63,4 +63,4 @@ Error mvs_failure(std::string_view context, std::uint32_t code) {
     return make_mvs_error(map_mvs_error(code), std::move(message), code);
 }
 
-} // namespace diesel::platform::driver::hikvision::detail
+} // namespace diesel::platform::adapted

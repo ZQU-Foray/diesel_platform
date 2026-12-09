@@ -41,6 +41,8 @@ set_target_properties(diesel_platform_core PROPERTIES EXPORT_NAME core)
 
 add_library(diesel_platform_adapted
     src/adapted/config_binder.cpp
+    src/adapted/livox_packet_error.cpp
+    src/adapted/mvs_error.cpp
 )
 add_library(diesel_platform::adapted ALIAS diesel_platform_adapted)
 set_target_properties(diesel_platform_adapted PROPERTIES EXPORT_NAME adapted)
@@ -148,6 +150,8 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/adapted/frame_pool_test.cpp
         test/adapted/config_binder_test.cpp
         test/adapted/fake_sensor_test.cpp
+        test/adapted/mvs_error_test.cpp
+        test/adapted/livox_packet_error_test.cpp
         test/net/net_types_test.cpp
         test/net/probe_test.cpp
         test/net/netlink_wire_test.cpp

@@ -6,14 +6,14 @@
 
 #include "diesel/platform/result/error.hpp"
 
-namespace diesel::platform::driver::hikvision::detail {
+namespace diesel::platform::adapted {
 
 /**
  * @brief MVS 错误码的本地副本。
  *
- * 刻意不 include `MvErrorDefine.h`：错误映射属于 core 层，mock 测试必须能在没装
- * SDK 的机器上验证它。数值来源 `MvErrorDefine.h`（SDK V4.8.0.3），只收录驱动会
- * 遇到的码。
+ * 刻意不 include `MvErrorDefine.h`：厂商码到平台错误码的翻译属于 Adapted 层，
+ * 必须能在没装 MVS SDK 的机器上验证。数值来源 `MvErrorDefine.h`（SDK V4.8.0.3），
+ * 只收录驱动会遇到的码。
  */
 namespace mvs_error {
 
@@ -36,9 +36,12 @@ inline constexpr std::uint32_t kUdpRecvData = 0x80000214U;    // MV_E_UDP_RECV_D
 } // namespace mvs_error
 
 /**
- * @brief MVS 原始错误码 → HAL 错误码。
+ * @brief MVS 原始错误码 → 平台错误码。
  *
  * 映射表见 `docs/driver_hikvision.md` §8；未列出的码一律 `kSdkError`。
+ *
+ * @param code MVS SDK 返回的原始码（`MV_E_*`）。
+ * @return 对应的平台错误码。
  */
 ErrorCode map_mvs_error(std::uint32_t code) noexcept;
 
@@ -46,6 +49,11 @@ ErrorCode map_mvs_error(std::uint32_t code) noexcept;
  * @brief 构造错误，`vendor_code` 按位保真保存 MVS 原始码。
  *
  * `MV_E_*` 都在 `0x8000_xxxx`，转 int32 会变成负数；诊断时按 uint32 打印。
+ *
+ * @param code 平台错误码。
+ * @param message 人类可读的描述。
+ * @param vendor_code MVS 原始码，按位模式保存，不做饱和或截断。
+ * @return 构造好的错误对象。
  */
 Error make_mvs_error(ErrorCode code, std::string message, std::uint32_t vendor_code);
 
@@ -53,7 +61,11 @@ Error make_mvs_error(ErrorCode code, std::string message, std::uint32_t vendor_c
  * @brief 便捷包装：由上下文与 MVS 原始码直接构造 `Error`。
  *
  * 消息形如 `"MV_CC_OpenDevice 失败: 0x80000214"`，错误码经 `map_mvs_error` 归一。
+ *
+ * @param context 出错的 SDK 调用名（如 `MV_CC_OpenDevice`）。
+ * @param code MVS SDK 返回的原始码。
+ * @return 构造好的错误对象。
  */
 Error mvs_failure(std::string_view context, std::uint32_t code);
 
-} // namespace diesel::platform::driver::hikvision::detail
+} // namespace diesel::platform::adapted
