@@ -289,13 +289,23 @@
 | Livox 驱动复用 | `49f0e82` | 删除 Livox 驱动内的本地映射，厂商码复用 `adapted` |
 | exchange_ros | `4d85c66` | `exchange_ros` 发布通道（`DIESEL_PLATFORM_WITH_ROS=ON`）+ 时间对照测试（§8 逐纳秒对照、未同步零戳、非零原始戳不发布） |
 | 格式收敛 | `bc0e1ca` | clang-format 收敛 ros 时间对照测试 |
+| 契约补 §6.3 | `15503fe` | 补 `Source<FrameT>::time_info()` 冻结语义（Issue #17 验收 #3 的载体：`TimeInfo` 四字段 + `TimeDomain` 枚举）；§10 验收基线由种子值 308 更正为 324 |
+| 契约更正 | `f106c52` | `kHostReceive` 的 `stamp_domain` 改为独立域（初版误归 `kDevice`）；补 `kPps` 仍归 `kDevice` 的理由 |
+| 落地实录 | `a004953` | decision.md 增「落地实录」条：`568be7f` 属旧团队成果、并发提交打断、`ros_time_test.cpp` 覆盖找回、队长两次归因失误、`header.stamp` 实现语义 |
+| tree / plan / README | `e8989b7` `dd00902` `ef2dc6e` | 词表删 `hal`、`link` 归 Lower Driver、`hal`→`adapted` 措辞全量替换 |
+| CI 加入 exchange | `3e2e399` | `build-cmake` 探测与构建段加入 `diesel_platform_exchange`（显式 `WITH_ROS=OFF`），位于 core install 之后、驱动循环之前 |
 
 - `exchange_ipc` 恒存在、纯 C++；`exchange_ros` 仅 `-DDIESEL_PLATFORM_WITH_ROS=ON`（默认 OFF），
   只有它能链接 `rclcpp` / `sensor_msgs`，且经 `ament_target_dependencies` 导出命名空间名（不写裸库名）；
 - 改名后 `time/` 目录与 `diesel::platform::time` 命名空间、`link` 的 target / 命名空间**均未动**；
-- **未完成**：hikvision 驱动跟进改名（其 mock / 配置映射测试仍在旧 `hal` 口径与旧错误码签名上）、
-  两个驱动的实机复验（改名后原 HIL 结论不再自动成立）、文档与 CI 收尾（tree / plan / README / ci.yml）、
+- **未完成**：hikvision 驱动的厂商码复用核验（本地映射是否仍有残留）、
+  §6.3 `time_info()` 的实现落地（基底 `TimeDomain` / `TimeInfo` → `Source` 纯虚 → ipc/ros 各自实现）、
+  两个驱动的实机复验（改名后原 HIL 结论不再自动成立）、
   Issue #17 §五 验收逐条核验（见「验收标准」）。
+
+> 注：hikvision 驱动**已完成**改名跟进（`568be7f` 一次搬完，`9f63b38` 续做厂商码上移）。
+> 上一版此处写的「hikvision 尚未跟进、该包构建失败」是 `t4` 期间的中途快照，
+> 已由 `hikvision-dev` 实测推翻：该包在 `f106c52` 上构建并 `108/108` 全绿。
 
 ## 测试计数口径
 
@@ -383,15 +393,20 @@ Hikvision 88 / Livox 36」等）是**当时**的快照，保留原文以记录�
 ## 当前 Agent State
 
 M15_THREE_LAYER_CONTRACT_FROZEN + ADAPTED_RENAMED + EXCHANGE_IPC_ROS_DONE + VENDOR_CODES_IN_ADAPTED
-+ HIKVISION_DRIVER_IN_PROGRESS（分支 `refactor/three-layer-architecture`，HEAD `bc0e1ca`）
++ DOCS_CI_DONE + TIME_INFO_PENDING
+（分支 `refactor/three-layer-architecture`，HEAD `3e2e399`）
 
 - 已完成：契约冻结 `8e0915b`；`hal` → `adapted` 改名 `568be7f`；Exchange 包 `5f0862d` / `eba18ef` /
   `4e60c27` / `4d85c66` / `bc0e1ca`；厂商码上移 `69cf39e` / `9f63b38` / `5e612a3`；Livox 驱动复用 `49f0e82`；
+  契约补 §6.3 与更正 `15503fe` / `f106c52`；落地实录 `a004953`；文档与 CI 收尾 `e8989b7` / `dd00902` / `ef2dc6e` / `3e2e399`；
 - 当前用例数（无 ROS、Release，口径见「测试计数口径」）：core 324（2 skipped）/ exchange 11 /
   hikvision 108 / livox 59；无 ROS 构建下 `/opt/ros` 泄漏 0（构建产物与 install 导出里无 ROS 绝对路径）；
-- 卡点：hikvision 驱动尚未跟进改名（自身测试目标仍在旧 `hal` / 旧错误码签名上，该包在本分支构建失败），
-  由驱动线负责；两个驱动的实机 HIL 需在改名后重跑，本轮只能给 stub/mock 证据；
-- 剩余：hikvision 合入、文档与 CI 收尾、Issue #17 §五 六条验收逐条核验；M13 设备网络自举的
+- 进行中：§6.3 `time_info()` 的实现——基底 `TimeDomain` / `TimeInfo` 与 `sync` 映射（t15），
+  随后 `Source<FrameT>` 加纯虚、ipc/ros 各自实现、删除 `ros.hpp` 里同名本地 `TimeInfo`（t16）；
+  t15 完成后 core 计数会上升（新增 ≥9 条），t16 完成后 exchange 计数会上升，**地板只升不降**；
+- 卡点：两个驱动的实机 HIL 需在改名后重跑，本机无 MVS SDK 与 Livox SDK2，本轮只能给 stub/mock 证据；
+  CI 钉 clang-format 18.1.8 而本机为 23.1.5，格式检查无法本地复现；
+- 剩余：Issue #17 §五 六条验收逐条核验（`verifier` 待 t15/t16 完成后执行）；M13 设备网络自举的
   实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机。
 
 ## Before Snapshot
