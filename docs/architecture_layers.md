@@ -121,6 +121,52 @@ class Source {
 `exchange_ipc` 交出的是 `FrameLease`，`data` / `points` 指针指向 `FramePool` 槽位缓冲，
 与直接调 `Device::read()` 得到的地址**相同**（gtest 断言 `lease->data == direct->data`）。
 
+### 6.3 `time_info()`：时钟域的自述（验收 #3 的载体）
+
+Issue #17 §五 验收 #3 要求「`time_info()` 明示哪些字段来自哪个时钟域、`sync` 取何值」。
+此处冻结该接口的形状与语义；**两个通道都必须提供**。
+
+```cpp
+namespace diesel::platform::exchange {
+
+/// 帧内各时间字段所属的时钟域，供调用方判断能否用于跨进程/跨机时间对齐。
+struct TimeInfo {
+    TimeDomain stamp_domain;          ///< FrameT::stamp 的时钟域
+    TimeDomain receive_stamp_domain;  ///< FrameT::receive_stamp 的时钟域
+    TimestampSync sync;               ///< 本帧同步状态，原样来自设备
+    bool stamp_is_absolute_epoch;     ///< stamp 是否可直接当作 Unix 纪元时间
+};
+
+template <typename FrameT>
+class Source {
+  public:
+    virtual Result<void> read(FrameLease<FrameT>& out, time::Duration timeout) = 0;
+    /// 返回本 Source 最近一帧的时钟域自述；未读到帧时返回默认值（见下表）。
+    virtual TimeInfo time_info() const = 0;
+    virtual ~Source() = default;
+};
+}
+```
+
+| 字段 | 冻结要求 |
+|---|---|
+| `stamp_domain` | 与 `FrameT::sync` 对应：`kPtp` → `kPtp`（绝对）、`kGpsPps` → `kGpsPps`（绝对）、`kDeviceCalibrated` / `kPps` / `kHostReceive` / `kNoSync` / `kUnknown` → `kDevice`（相对，单调不绝对） |
+| `receive_stamp_domain` | **恒为 `kSteady`**。`receive_stamp` 来自 `std::chrono::steady_clock`，**不得**与 `stamp` 相减，也不得进入 ROS `header` |
+| `sync` | 原样透传设备给出的 `TimestampSync`，**不推断、不升级** |
+| `stamp_is_absolute_epoch` | **仅当** `sync ∈ {kPtp, kGpsPps}` 时为 `true`；其余一律 `false`（与 §8「无同步帧 stamp 为零」一致） |
+| 未读到帧 | 返回 `{kUnknown, kSteady, kUnknown, false}`，不抛异常、不阻塞 |
+
+**时钟域枚举**（新增，落在 `adapted/time.hpp`，属基底概念）：
+
+```cpp
+enum class TimeDomain { kUnknown, kSteady, kDevice, kPtp, kGpsPps, kHostReceive };
+```
+
+**验收 #3 的证据形态**：上述四行每条至少一条 gtest 用例，用例名须能读出被验证的字段
+（如 `TimeInfoTest.PtpStampIsAbsoluteEpoch`、`TimeInfoTest.SteadyReceiveStampNeverEntersHeader`）；
+`exchange_ros` 侧另需一条断言 `header.stamp` 与 `time_info().stamp_is_absolute_epoch`
+自洽（`false` 时 `header.stamp` 必须为 0）。
+
 ## 7. `exchange_ros` 的冻结语义
 
 | 行为 | 冻结要求 |
@@ -164,8 +210,14 @@ class Source {
 | 5 | 可插拔可测 | verifier | 用一个非 SDK 的 Fake Lower Driver（假字节通道）验证「加新链路不改 Adapted / Exchange」 |
 | 6 | 不回归 | verifier | core / livox / hikvision 三包 ctest 计数与基线一致或增加；`.diesel-layer` 未变；grep 证明 `rclcpp` 未向下渗透 |
 
-**基线计数（2026-12-09，Release，无 ROS 环境）**：core 308（306 通过 / 2 自检 skip）·
-hikvision 108 · livox 59。
+**基线计数（2026-12-09，Release，无 ROS 环境）**：core **324**（322 通过 / 2 自检 skip：
+`#306 RoboLinkHostLink.HandshakeStatusControlAndTimeout`、
+`#311 RoboLinkHostLink.InvalidSnapshotReturnsFalseInsteadOfThrowing`）·
+hikvision 108 · livox 59；三包 ctest 日志中 `/opt/ros` 出现 0 次。
+
+> 种子基线为 core 308（契约冻结时）。厂商码上移带来 +11 条映射单测（`69cf39e`）、
+> 跨驱动对账 +3 条（`5e612a3`），故验收地板为 **核心 ≥ 324**。地板只升不降：
+> 任何一次改动使任一包计数低于此值即判验收 #6 fail。
 
 ## 11. 代价与已知风险
 
