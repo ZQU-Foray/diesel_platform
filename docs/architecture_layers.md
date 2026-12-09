@@ -226,7 +226,7 @@ enum class TimeDomain { kUnknown, kSteady, kDevice, kPtp, kGpsPps, kHostReceive 
 | # | 判据 | 谁给证据 | 合格标准 |
 |---|---|---|---|
 | 1 | 脱 ROS 构建 | verifier | 在 `env -u ROS_*` 且 `CMAKE_PREFIX_PATH` 不含 ROS 的 shell 里，`exchange_ipc` 及其依赖链 `cmake --build` + `ctest` 全绿，且 `ctest` 输出的用例数 > 0 |
-| 2 | 出口等价性 | exchange-dev 实现 + verifier 复跑 | Fake 设备经 `Source` 与直调 `read()` 逐字段相等：`sequence` / `sync` / `frame_id` / 载荷字节 / `stamp`；gtest 用例名可读 |
+| 2 | 出口等价性 | exchange-dev 实现 + verifier 复跑 | Fake 设备经 `Source` 与直调 `read()` 逐字段相等：`sequence` / `sync` / `frame_id` / 载荷字节 / `stamp`；gtest 用例名可读。**等价性的参照物是注入时已知的模板帧，不是「两次调用恰好一致」**——模板逐字段逐字节可比，后者只能证明两次调用相同，证明不了 `Source` 没加料 |
 | 3 | 时间语义不漂移 | 文档化断言 + verifier | 本文件 §8 表格每条都有 gtest 或原文输出 |
 | 4 | 单消费者契约 | exchange-dev | 第二个 `Source` 返回 `kInvalidArgument`，gtest 覆盖 |
 | 5 | 可插拔可测 | verifier | 用一个非 SDK 的 Fake Lower Driver（假字节通道）验证「加新链路不改 Adapted / Exchange」 |
