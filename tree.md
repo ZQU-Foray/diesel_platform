@@ -86,6 +86,7 @@
 │   │   │   ├── livox_api.hpp    SDK 函数表抽象
 │   │   │   ├── livox_api_real.cpp   SDK ON 时的真实实现
 │   │   │   ├── livox_api_stub.cpp   SDK OFF 时的 stub
+│   │   │   ├── livox_control_await.cpp/.hpp  token 匹配的应答注册表（Issue #11）
 │   │   │   ├── packet_parser.cpp/.hpp  36 字节头与点/IMU 解析
 │   │   │   ├── frame_assembler.cpp/.hpp  组帧与逐点时间
 │   │   │   └── config_json.cpp/.hpp  Livox 网络 JSON

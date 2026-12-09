@@ -69,6 +69,33 @@ Livox SDK2 的 `LivoxLidarSdkInit/Uninit` 是**进程级单例**，不能并发�
   再统一释放，避免回调在飞行时访问已释放内存；
 - 进程内只允许一个 `LivoxApi` 实现；混用真实/stub/mock 返回 `kNotSupported`。
 
+### 3.1 控制应答生命周期
+
+控制命令（`set_*` / `query_internal_info` / 复位 / 时间同步）的应答是**异步回调**，
+而命令由调用方线程等待。等待方的对象可能先于回调消失，SDK 又无法取消已发出的命令，
+因此应答的归属靠 **token 匹配**，而不是靠回调拿到谁的指针直达：
+
+- `AwaitRegistry` 持有 `token -> shared_ptr<State>`，`State` 堆分配，**永远不会因为等待方返回而
+  销毁**；等待方栈上的 `ControlWaiter` 只是一个句柄；
+- 交给 SDK 的 `client_data` 指向进程级静态槽位 `&slots[token]`，内容是 `(generation << 32) | token`。
+  回调只从中读一个整数，不解引用任何等待方对象；
+- **容量是「同时在途」而非「累计」**：`create()` 分配最小的空闲槽号，256 个槽是硬上限，
+  超过只会让那一条命令在**发命令之前**就报错（12 处入口都检查），不会让后续命令永久失效；
+- **槽位复用由代次号作纵深防御**：每个槽每复用一次代次加一。当前实现中 `sweep()` 只在没有
+  在途命令时回收、且只回收已有定论的条目，跨代迟到理论上不会产生；代次比对保证将来若放宽
+  回收策略（例如按时间回收）也不会误投。迟到回调读出的代次与当前 `State` 不一致时只记迟到；
+- `complete(token, generation, ...)` 幂等：同一条命令的第二次应答不覆盖第一次的结果，只记迟到；
+- 回收：`sweep()` **只在没有任何在途命令时**回收，且只回收「完成序号比最新完成序号早 64 条
+  以上」的条目；槽位将满时把保留窗口收缩到 8 条，保证命令不会因为诊断记录而注册失败。
+  因此稳态下同时只能有约 `256 - 64` 条命令未完成（逐条等待的调用模式不会触及这个上限）；
+  注意这里**没有任何顺序假设**：SDK 的 `CommandsHandle`
+  （`sdk_core/command_handler/general_command_handler.cpp:786-809`）遍历按 seq 排序的 map，
+  把所有各自到期的命令一次性收集再回调，`SendCommand` 也不在 `commands_mutex_` 之下
+  （`:744-745` 调用 `SendCommand`、`:772-778` 才是 `AddCommand` 加锁），**迟到通知可能乱序**。
+  安全来自「`State` 不因超时销毁 + 全部定论才回收」，代次比对是纵深防御，不是顺序假设。
+
+详见 [decision.md](../decision.md) 2026-12-07「Livox 异步控制应答的 awaiter 生命周期（Issue #11）」。
+
 ## 4. 包解析
 
 固定头 36 字节：
@@ -165,8 +192,13 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
 - `open()`：校验配置 → 初始化 SDK → 建立队列/帧池 → 注册 sink；
 - `start()`：等待 `InfoChange`（最长 5 s）→ 下发工作模式/点类型/扫描模式
   （5 次重试，间隔 100 ms）→ 启动解析线程。每条命令都走**两段式**：先看同步返回码，
-  再等雷达的异步应答（最长 800 ms，`kControlTimeout`）；SDK 状态失败或雷达业务码非 0
-  都算失败；重试时**只重发失败的那一条**；
+  再等雷达的异步应答（最长 1200 ms，`kControlTimeout`）；SDK 状态失败或雷达业务码非 0
+  都算失败；重试时**只重发失败的那一条**。超时窗口的取值有约束：SDK 给每条命令挂的超时是
+  1000 ms（`KDefaultTimeOut`，扫描粒度 50 ms），到期必定回调一次 `kLivoxLidarStatusTimeout`。
+  本仓窗口因此取 `1000 + 50 + 150 = 1200 ms`——**必须严格大于 SDK 窗口**，SDK 的这次通知才会
+  落在等待期内、被正确的 token 收下，翻译成 `kSdkError`（`vendor_code = -4`）。
+  若本仓先放弃（例如窗口被调小），该通知就成为**迟到应答**：它仍按 token 找到原命令，
+  只累加迟到计数，既不会崩溃，也不会被下一次重试（新 token）认领；
 - `stop()`：置 sink 非活跃、停止并 join 解析线程、flush 当前帧；
 - `close()`：幂等；释放队列/帧池，注销 sink，最后一个实例触发 SDK Uninit；
 - `recover()`：stop → 释放 → 按 100/200/400/800/1600 ms 退避重新 open/start；
@@ -180,7 +212,8 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
 | 缺少 serial/ip、非法参数、host_ip 不合法 | `kInvalidArgument` |
 | 未启用 SDK（stub） | `kSdkUnavailable` |
 | SDK init/命令失败 | `kSdkError`（`vendor_code` 保存 `livox_status`，雷达拒绝时保存业务码） |
-| 命令已发出但雷达无应答 | `kTimeout`（800 ms） |
+| 命令已发出但雷达无应答 | `kTimeout`（1200 ms，`kControlTimeout`） |
+| SDK 超时通知（`kLivoxLidarStatusTimeout` = -4） | `kSdkError`，`vendor_code = -4` |
 | 等待设备上线超时 | `kTimeout` |
 | 读取无数据 | `kTimeout` / `kNoData` |
 | 未 open/start | `kNotOpen` |
@@ -188,25 +221,46 @@ kClosed -> kOpening -> kOpen -> kStreaming -> kStopping -> kOpen -> kClosed
 
 ## 10. 测试
 
-两个测试可执行文件，合计 30 个用例：
+两个测试可执行文件，合计 59 个用例（ctest 按用例注册，也是 59）：
 
-- `diesel_platform_driver_livox_tests`（29 个，只链 core + mock，不需要 SDK/硬件）：
-  - `packet_parser_test`：头字段、高/低/球坐标转换、逐点时间、line、IMU、
+- `diesel_platform_driver_livox_tests`（58 个，只链 core + mock，不需要 SDK/硬件）：
+  - `packet_parser_test`（11）：头字段、高/低/球坐标转换、逐点时间、line、IMU、
     time_type 映射、handle 字节序、越界与双回波；
-  - `config_json_test`：端口、host_ip、文件权限、默认路径、`MID360` + `Mid360s`；
-  - `frame_assembler_test`：变帧发布、时间窗口切帧、空闲超时、NoSync 时间置零、
+  - `config_json_test`（5）：端口、host_ip、文件权限、默认路径、`MID360` + `Mid360s`；
+  - `frame_assembler_test`（6）：变帧发布、时间窗口切帧、空闲超时、NoSync 时间置零、
     溢出、槽位耗尽；
-  - `lidar_test`：完整生命周期、点云/IMU（含 g→m/s²）、统计、超时、
-    多 handle 路由、SDK handle 与 IP 预绑定不一致时的回退、恢复。
+  - `lidar_test`（12）：完整生命周期、点云/IMU（含 g→m/s²）、统计、超时、
+    多 handle 路由、SDK handle 与 IP 预绑定不一致时的回退、恢复、资源构造失败降级；
+  - `livox_control_test`（6 · `livox_api_test.cpp`）：stub 后端与其配置校验；
+  - `async_control_test`（5）：同步码/业务码成功与失败、负状态码（-4）保真、无应答超时；
+  - `control_await_test`（13）：Issue #11 回归。T1 超时前应答成功且不泄漏；T2 超时后迟到应答
+    只记迟到；**T3 上一条命令的迟到应答不改写下一条（新 token）的结果**；T4 SDK 超时通知
+    打到正确 token → `kSdkError(-4)`；T5 `abandon()`/`uninit()` 让等待方立即失败、迟到回调安全；
+    T6 query 应答体为空时拒绝；T7 三条用**等比缩小 25 倍**的假 SDK 线程跑全链路
+    （窗口 48 ms / SDK 40 ms / 轮询 2 ms / 重试 4 ms），分别验证「第一条迟到不影响第二条」、
+    「两条都不应答时报 `kSdkError(-4)`」、「本仓先超时则迟到通告不改结果」；
+    T8 两条验证**连续 300 条命令全部登记成功**且槽位复用时代次单调递增；
+    另有未知 token 只记迟到、`sweep()` 不回收在途条目两条契约用例。
 - `diesel_platform_driver_livox_backend_tests`（1 个）：
   - OFF 断言公共工厂 `open()` 返回 `kSdkUnavailable`；
   - ON 只验证真实后端能构造，不打开设备。
 
-验证记录：
+验证记录（2026-12-07，Issue #11 修复 + 返工后实测）：
 
-- 常规构建：30/30 通过（OFF 与 ON）；
-- ASan + UBSan：30/30 通过；
-- TSan：30/30 通过（mock 的 `uninit()` 模拟 SDK 等待回调归零）；
+- 常规构建（OFF）：`ctest` 59/59 通过；`-R "Livox|Backend|Control"` 25/25 通过；0 条 warning；
+- 常规构建（ON，`-DLIVOX_SDK2_ROOT=/home/ryanz/.local`）：59/59 通过，
+  `-Wall -Wextra -Wpedantic` 下 0 条 warning（`livox_api_real.cpp`、`livox_control_await.cpp`
+  均确认被重新编译）；
+- ASan + UBSan（OFF，独立 build 目录，`-fno-sanitize-recover=undefined`）：
+  `-R "Livox|Backend|Control"` 25/25 通过，0 条 sanitizer 报告；T3/T7/T8 连跑 3 轮亦 0 报告；
+  唯一例外是 `LidarTest.OpenReportsResourceConstructionFailureInsteadOfThrowing`：它故意把
+  `RLIMIT_AS` 压到 64 MiB 来触发分配失败，与 ASan 自己的 shadow memory 布局冲突，直接报
+  `ERROR: Failed to mmap` 中止进程。这是**ASan 与「故意压榨地址空间」类用例的已知冲突**，
+  与本次改动无关——同一条用例在常规 OFF 构建下通过。ON + ASan 组合未执行（预编译 SDK `.so`
+  在 LeakSanitizer 下报 leak 属预期），因此不作声明；
+- 独立对抗复核：复核方的 `adv_timing` 定时 harness 中驱动 800/1200 ms 窗口的各段全部通过；
+  该 harness 的 E 段断言的是旧缺陷（「400 条内必定耗尽」），修复后按预期变红；「连续命令
+  永不耗尽」由 `T8_ThreeHundredSequentialCommandsAllRegister` 单独覆盖；
 - `ldd`：core 测试不出现 Livox SDK；backend 测试在 ON 下链接 SDK；
 - 安装后下游 `find_package(diesel_platform_driver_livox)` 可链接
   `diesel_platform::driver_livox`；只有 ON 静态库才经 `find_dependency(LivoxSDK2)`
