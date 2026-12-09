@@ -1,0 +1,70 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string_view>
+#include <type_traits>
+
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
+#include "diesel/platform/result/result.hpp"
+#include "diesel/platform/time/duration.hpp"
+
+namespace diesel::platform::exchange {
+
+/**
+ * @brief Exchange 层「一帧字节」的读取契约（无 ROS）。
+ *
+ * `FrameT` 等价于 Adapted 帧的类型：`ImageFrame` / `PointCloudFrame` / `ImuSample`
+ * （`ImuSample` 不是帧，但其消费路径与点云同构，故一并支持）。
+ *
+ * 线程模型（引自 `docs/architecture_layers.md` §3、§6.1）：
+ * - 一个 `Source` 独占一个 `Device`，只允许**一个消费者线程**调用 `read()`；
+ * - `Source` 与 `Device` 一一对应：自带注册表（`make_source()`）构造的 `Source`
+ *   在构造期绑定设备，同一设备上的第二个 `Source` 构造失败；
+ * - 不在本类型上暴露 `open/close/recover` 等生命周期方法——设备生命周期不归
+ *   Exchange 层管（§2）。
+ *
+ * 语义：
+ * - `read()` 成功时交出设备给出的**同一个** `FrameLease`，不做任何拷贝；
+ * - `read()` 失败时原样透传设备的 `Error`（含 `vendor_code`），不重映射错误码；
+ * - 时间字段（`stamp` / `receive_stamp` / `device_time_ns` / `sync` /
+ *   `device_tick_frequency_hz` / `PointCloudFrame::base_time`）原样透传，不重写。
+ */
+template <typename FrameT> class Source {
+  public:
+    static_assert(
+        std::is_same_v<FrameT, adapted::ImageFrame> || std::is_same_v<FrameT, adapted::PointCloudFrame> ||
+            std::is_same_v<FrameT, adapted::ImuSample>,
+        "Source<FrameT> only supports adapted::ImageFrame / PointCloudFrame / ImuSample");
+
+    virtual ~Source() = default;
+
+    Source(const Source&) = delete;
+    Source& operator=(const Source&) = delete;
+    Source(Source&&) = delete;
+    Source& operator=(Source&&) = delete;
+
+    /**
+     * @brief 读取一帧。
+     * @param out 成功时写入帧租约；失败时保持调用前状态。
+     * @param timeout 超时；超时返回 `ErrorCode::kTimeout`。
+     * @return 成功时 `out` 持有设备给出的同一个租约；失败时原样透传设备错误。
+     */
+    virtual Result<void> read(adapted::FrameLease<FrameT>& out, time::Duration timeout) = 0;
+
+    /// @brief 本 Source 绑定的设备标识（单一实例的隐含名称，用于诊断日志）。
+    ///
+    /// 返回值与设备生命周期无关，可在 `Source` 析构后继续持有。
+    virtual std::string_view name() const noexcept = 0;
+
+  protected:
+    Source() = default;
+};
+
+/// @brief `Source::read()` 结果含「同一设备已被绑定」时的固定诊断子串。
+///
+/// 消费方按子串断言（§6.1），改动它等同于改动契约。
+inline constexpr std::string_view kDeviceAlreadyBoundMessage = "device already bound";
+
+} // namespace diesel::platform::exchange

@@ -1,0 +1,20 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(diesel_platform_core)
+
+# 构建期启用了 ros target：下游拿到的 exchange_ros 引用 rclcpp::rclcpp /
+# sensor_msgs::sensor_msgs 命名空间 target，必须在这里把命名依赖补齐，
+# 否则 include(Targets.cmake) 会因找不到 target 而直接失败。
+if(@DIESEL_EXCHANGE_HAS_ROS@)
+    find_dependency(rclcpp)
+    find_dependency(sensor_msgs)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/diesel_platform_exchangeTargets.cmake")
+
+# 已安装产物的能力：1=包含 exchange_ros，0=仅 exchange_ipc。
+set(DIESEL_EXCHANGE_HAS_ROS @DIESEL_EXCHANGE_HAS_ROS@)
+
+check_required_components(diesel_platform_exchange)
