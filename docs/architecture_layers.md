@@ -230,16 +230,27 @@ enum class TimeDomain { kUnknown, kSteady, kDevice, kPtp, kGpsPps, kHostReceive 
 | 3 | 时间语义不漂移 | 文档化断言 + verifier | 本文件 §8 表格每条都有 gtest 或原文输出 |
 | 4 | 单消费者契约 | exchange-dev | 第二个 `Source` 返回 `kInvalidArgument`，gtest 覆盖 |
 | 5 | 可插拔可测 | verifier | 用一个非 SDK 的 Fake Lower Driver（假字节通道）验证「加新链路不改 Adapted / Exchange」 |
-| 6 | 不回归 | verifier | core / livox / hikvision 三包 ctest 计数与基线一致或增加；`.diesel-layer` 未变；grep 证明 `rclcpp` 未向下渗透 |
+| 6 | 不回归 | verifier | core / exchange / livox / hikvision **四包** ctest 计数不低于基线（只升不降）；`.diesel-layer` 未变；grep 证明 `rclcpp` 未向下渗透 |
 
-**基线计数（2026-12-09，Release，无 ROS 环境）**：core **324**（322 通过 / 2 自检 skip：
-`#306 RoboLinkHostLink.HandshakeStatusControlAndTimeout`、
-`#311 RoboLinkHostLink.InvalidSnapshotReturnsFalseInsteadOfThrowing`）·
-hikvision 108 · livox 59；三包 ctest 日志中 `/opt/ros` 出现 0 次。
+**基线计数（2026-12-09，Release，无 ROS 环境）**：core **333**（331 通过 / 2 自检 skip）·
+exchange **21**（`WITH_ROS=OFF`）· hikvision 108 · livox 59；四包 ctest 日志中 `/opt/ros` 出现 0 次。
 
-> 种子基线为 core 308（契约冻结时）。厂商码上移带来 +11 条映射单测（`69cf39e`）、
-> 跨驱动对账 +3 条（`5e612a3`），故验收地板为 **核心 ≥ 324**。地板只升不降：
-> 任何一次改动使任一包计数低于此值即判验收 #6 fail。
+基线演进（地板只升不降，任何一次改动使任一包计数低于下表末行即判验收 #6 fail）：
+
+| 时点 | core | exchange | 来源 |
+|---|---|---|---|
+| 契约冻结（种子） | 308 | — | 合同签署时本机实跑 |
+| 厂商码上移后 | 324 | 11 | `69cf39e` +11 映射单测、`5e612a3` +3 对账 |
+| `time_info` 落地后 | 333 | 21 | `df10934` +9 `TimeInfoTest`、`b548fa9` +10 ipc/ros 用例 |
+
+> 2 个自检 skip 的用例**按名字**认，不按 CTest 序号认（序号随用例增删漂移）：
+> `RoboLinkHostLink.HandshakeStatusControlAndTimeout` 与
+> `RoboLinkHostLink.InvalidSnapshotReturnsFalseInsteadOfThrowing`。
+>
+> 基线验证的**方法**同样冻结：须在 `bwrap --dev-bind / / --tmpfs /opt/ros` 这类
+> **文件系统层面**遮蔽 `/opt/ros` 的环境里跑，而不仅是 `env -u` 剥离环境变量——
+> 剥离变量不等于机器上没有 ROS，只有遮蔽后仍全绿才证明得了「脱 ROS 构建」。
+> 结论表述必须同时写明「本机确有 `/opt/ros/humble`，此处只证明剥离后全绿且无泄漏」。
 
 ## 11. 代价与已知风险
 
