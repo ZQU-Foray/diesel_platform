@@ -12,13 +12,8 @@
 
 namespace diesel::platform::driver::hikvision::detail {
 
-// 厂商码到平台错误码的翻译在 Adapted 层（include/diesel/platform/adapted/mvs_error.hpp），
-// 这里只做名字引入，驱动侧调用点（mvs_error::kXxx / mvs_failure(...)）保持不变。
-using adapted::make_mvs_error;
-using adapted::map_mvs_error;
-using adapted::mvs_failure;
-
-// 命名空间不能 using 引入，用别名保持 mvs_error::kXxx 写法不变。
+// 厂商码到平台错误码的翻译在 Adapted 层（include/diesel/platform/adapted/mvs_error.hpp）。
+// 本文件只用码常量，用别名保持 mvs_error::kXxx 写法不变。
 namespace mvs_error = adapted::mvs_error;
 
 namespace {
