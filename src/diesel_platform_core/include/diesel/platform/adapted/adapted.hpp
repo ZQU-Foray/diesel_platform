@@ -12,4 +12,5 @@
 #include "diesel/platform/adapted/mvs_error.hpp"
 #include "diesel/platform/adapted/sensor_info.hpp"
 #include "diesel/platform/adapted/sensor_stats.hpp"
+#include "diesel/platform/adapted/time_info.hpp"
 #include "diesel/platform/adapted/types.hpp"

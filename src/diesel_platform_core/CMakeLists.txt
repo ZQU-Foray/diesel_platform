@@ -152,6 +152,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/adapted/fake_sensor_test.cpp
         test/adapted/mvs_error_test.cpp
         test/adapted/livox_packet_error_test.cpp
+        test/adapted/time_info_test.cpp
         test/net/net_types_test.cpp
         test/net/probe_test.cpp
         test/net/netlink_wire_test.cpp
