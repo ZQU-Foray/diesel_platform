@@ -3,10 +3,10 @@
 #include <string>
 #include <utility>
 
-#include "diesel/platform/hal/config_binder.hpp"
+#include "diesel/platform/adapted/config_binder.hpp"
 #include "diesel/platform/param/store.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 namespace {
 
 param::ParamSnapshot make_snapshot(const param::ParamSchema& schema,
@@ -416,4 +416,4 @@ TEST(ConfigBinderTest, BindCameraTuningRejectsWholeBatchOnNonLiveKey) {
 }
 
 } // namespace
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

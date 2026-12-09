@@ -9,11 +9,11 @@
 #include <string>
 #include <thread>
 
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/frame_lease.hpp"
-#include "diesel/platform/hal/frame_pool.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
+#include "diesel/platform/adapted/frame_pool.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 namespace {
 
 using ImagePool = FramePool<ImageFrame>;
@@ -320,4 +320,4 @@ TEST(FramePoolDeathTest, NonSharedOwnerTripsAssertion) {
 #endif
 
 } // namespace
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

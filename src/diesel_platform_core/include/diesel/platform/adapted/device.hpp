@@ -1,11 +1,11 @@
 #pragma once
 
-#include "diesel/platform/hal/sensor_info.hpp"
-#include "diesel/platform/hal/sensor_stats.hpp"
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/sensor_info.hpp"
+#include "diesel/platform/adapted/sensor_stats.hpp"
+#include "diesel/platform/adapted/types.hpp"
 #include "diesel/platform/result/result.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
  * @brief 设备生命周期接口。
@@ -31,4 +31,4 @@ class Device {
     virtual SensorStats stats() const noexcept = 0;
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

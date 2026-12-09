@@ -6,14 +6,14 @@
 #include <string>
 #include <utility>
 
-#include "diesel/platform/hal/camera.hpp"
-#include "diesel/platform/hal/frame_pool.hpp"
-#include "diesel/platform/hal/lidar.hpp"
+#include "diesel/platform/adapted/camera.hpp"
+#include "diesel/platform/adapted/frame_pool.hpp"
+#include "diesel/platform/adapted/lidar.hpp"
 
-namespace diesel::platform::hal::test {
+namespace diesel::platform::adapted::test {
 
 /**
- * @brief 测试用相机：实现 HAL 生命周期与读取契约，不需要 SDK/硬件。
+ * @brief 测试用相机：实现 Adapted 生命周期与读取契约，不需要 SDK/硬件。
  */
 class FakeCamera final : public Camera {
   public:
@@ -269,4 +269,4 @@ class FakeLidar final : public Lidar {
     std::optional<ImuSample> imu_;
 };
 
-} // namespace diesel::platform::hal::test
+} // namespace diesel::platform::adapted::test

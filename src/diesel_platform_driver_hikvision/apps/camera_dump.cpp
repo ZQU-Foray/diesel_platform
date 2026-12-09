@@ -7,9 +7,9 @@
 #include <memory>
 #include <string>
 
+#include "diesel/platform/adapted/camera.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
 #include "diesel/platform/driver/hikvision/camera.hpp"
-#include "diesel/platform/hal/camera.hpp"
-#include "diesel/platform/hal/frame_lease.hpp"
 #include "diesel/platform/result/error.hpp"
 #include "diesel/platform/time/duration.hpp"
 #include "viewer.hpp"
@@ -17,10 +17,10 @@
 namespace {
 
 using diesel::platform::ErrorCode;
-using diesel::platform::hal::Camera;
-using diesel::platform::hal::CameraConfig;
-using diesel::platform::hal::FrameLease;
-using diesel::platform::hal::ImageFrame;
+using diesel::platform::adapted::Camera;
+using diesel::platform::adapted::CameraConfig;
+using diesel::platform::adapted::FrameLease;
+using diesel::platform::adapted::ImageFrame;
 using diesel::platform::time::Duration;
 
 void print_usage(const char* program) {
@@ -84,8 +84,8 @@ void print_stats(const Camera& camera) {
     }
 }
 
-const char* sync_name(diesel::platform::hal::TimestampSync sync) {
-    return diesel::platform::hal::to_string(sync);
+const char* sync_name(diesel::platform::adapted::TimestampSync sync) {
+    return diesel::platform::adapted::to_string(sync);
 }
 
 /// @brief 预览窗口标题的刷新间隔（纳秒）。0.5 s 取「人眼能读清」与「不每帧调
@@ -209,11 +209,11 @@ int main(int argc, char** argv) {
             config.exposure_us = value;
             // 手动值落地时把自动曝光关掉，否则设备按自动曲线覆盖手动值，
             // 现场会看到「设了曝光但画面不变」。
-            config.exposure_auto = diesel::platform::hal::AutoMode::kOff;
+            config.exposure_auto = diesel::platform::adapted::AutoMode::kOff;
             continue;
         }
         if (option == "--exposure-auto") {
-            config.exposure_auto = diesel::platform::hal::AutoMode::kContinuous;
+            config.exposure_auto = diesel::platform::adapted::AutoMode::kContinuous;
             // 自动模式下不再下发手动曝光，清掉避免两套值互相矛盾。
             config.exposure_us.reset();
             continue;
@@ -226,16 +226,16 @@ int main(int argc, char** argv) {
                 return 2;
             }
             config.gain_db = value;
-            config.gain_auto = diesel::platform::hal::AutoMode::kOff;
+            config.gain_auto = diesel::platform::adapted::AutoMode::kOff;
             continue;
         }
         if (option == "--gain-auto") {
-            config.gain_auto = diesel::platform::hal::AutoMode::kContinuous;
+            config.gain_auto = diesel::platform::adapted::AutoMode::kContinuous;
             config.gain_db.reset();
             continue;
         }
         if (option == "--trigger-software") {
-            config.trigger.mode = diesel::platform::hal::TriggerMode::kSoftware;
+            config.trigger.mode = diesel::platform::adapted::TriggerMode::kSoftware;
             software_trigger = true;
             continue;
         }

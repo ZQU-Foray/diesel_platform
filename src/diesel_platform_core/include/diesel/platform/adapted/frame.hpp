@@ -4,15 +4,15 @@
 #include <cstdint>
 #include <string_view>
 
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/types.hpp"
 #include "diesel/platform/time/timestamp.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
  * @brief 一帧图像。
  *
- * `data` 指向 HAL 帧池中的预分配缓冲；生命周期由 `FrameLease` 保证。
+ * `data` 指向 Adapted 帧池中的预分配缓冲；生命周期由 `FrameLease` 保证。
  * `frame_id` 指向驱动配置中的字符串，驱动必须保证其生命周期长于帧。
  */
 struct ImageFrame {
@@ -86,4 +86,4 @@ struct ImuSample {
     std::string_view frame_id;
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

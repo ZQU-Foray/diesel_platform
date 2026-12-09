@@ -3,7 +3,7 @@
 #include <memory>
 #include <utility>
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
  * @brief 帧的 RAII 租约。
@@ -53,4 +53,4 @@ template <typename T> class FrameLease {
     std::shared_ptr<const T> frame_;
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

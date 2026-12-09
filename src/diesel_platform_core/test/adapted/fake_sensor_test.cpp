@@ -5,7 +5,7 @@
 #include "diesel/platform/time/duration.hpp"
 #include "fake_sensor.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 namespace {
 
 const time::Duration kTimeout = time::Duration::from_milliseconds(1);
@@ -113,4 +113,4 @@ TEST(FakeLidarTest, LifecycleAndIdempotentClose) {
 }
 
 } // namespace
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

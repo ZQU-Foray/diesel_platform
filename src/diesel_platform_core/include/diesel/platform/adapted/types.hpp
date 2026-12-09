@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /// @brief 设备生命周期状态。
 enum class DeviceState {
@@ -307,4 +307,4 @@ constexpr bool is_supported_pixel_format(PixelFormat format) noexcept {
     }
 }
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

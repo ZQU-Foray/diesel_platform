@@ -43,31 +43,31 @@ std::string to_ipv4(unsigned int address) {
  * 只映射 8 位 Mono/Bayer；其余一律返回 `kMono12`，由 `publish_frame()` 的
  * `is_supported_pixel_format()` 拒绝并计 `sdk_errors`——驱动不替调用方猜布局。
  */
-hal::PixelFormat to_pixel_format(MvGvspPixelType type) {
+adapted::PixelFormat to_pixel_format(MvGvspPixelType type) {
     switch (type) {
     case PixelType_Gvsp_Mono8:
-        return hal::PixelFormat::kMono8;
+        return adapted::PixelFormat::kMono8;
     case PixelType_Gvsp_BayerRG8:
-        return hal::PixelFormat::kBayerRG8;
+        return adapted::PixelFormat::kBayerRG8;
     case PixelType_Gvsp_BayerGR8:
-        return hal::PixelFormat::kBayerGR8;
+        return adapted::PixelFormat::kBayerGR8;
     case PixelType_Gvsp_BayerGB8:
-        return hal::PixelFormat::kBayerGB8;
+        return adapted::PixelFormat::kBayerGB8;
     case PixelType_Gvsp_BayerBG8:
-        return hal::PixelFormat::kBayerBG8;
+        return adapted::PixelFormat::kBayerBG8;
     default:
-        return hal::PixelFormat::kMono12;
+        return adapted::PixelFormat::kMono12;
     }
 }
 
 /// @brief HAL 传输层 → `MV_CC_EnumDevicesEx2` 的 `nTLayerType`（CameraParams.h:146/148）。
-unsigned int to_tlayer(hal::Transport transport) {
+unsigned int to_tlayer(adapted::Transport transport) {
     switch (transport) {
-    case hal::Transport::kGigE:
+    case adapted::Transport::kGigE:
         return MV_GIGE_DEVICE;
-    case hal::Transport::kUsb3:
+    case adapted::Transport::kUsb3:
         return MV_USB_DEVICE;
-    case hal::Transport::kAny:
+    case adapted::Transport::kAny:
     default:
         return MV_GIGE_DEVICE | MV_USB_DEVICE;
     }
@@ -78,7 +78,7 @@ DeviceDescriptor describe(const MV_CC_DEVICE_INFO& info, std::uint32_t index) {
     device.index = index;
     if (info.nTLayerType == MV_GIGE_DEVICE) {
         const MV_GIGE_DEVICE_INFO& gige = info.SpecialInfo.stGigEInfo;
-        device.transport = hal::Transport::kGigE;
+        device.transport = adapted::Transport::kGigE;
         device.model = copy_fixed(gige.chModelName, sizeof(gige.chModelName));
         device.serial = copy_fixed(gige.chSerialNumber, sizeof(gige.chSerialNumber));
         device.user_defined_name =
@@ -91,7 +91,7 @@ DeviceDescriptor describe(const MV_CC_DEVICE_INFO& info, std::uint32_t index) {
     }
     if (info.nTLayerType == MV_USB_DEVICE) {
         const MV_USB3_DEVICE_INFO& usb = info.SpecialInfo.stUsb3VInfo;
-        device.transport = hal::Transport::kUsb3;
+        device.transport = adapted::Transport::kUsb3;
         device.vendor_id = usb.idVendor;
         device.product_id = usb.idProduct;
         device.model = copy_fixed(usb.chModelName, sizeof(usb.chModelName));
@@ -176,7 +176,7 @@ void __stdcall exception_trampoline(unsigned int message_type, void* user) {
  */
 class RealMvsApi final : public MvsApi {
   public:
-    Result<std::vector<DeviceDescriptor>> enumerate(hal::Transport transport) override {
+    Result<std::vector<DeviceDescriptor>> enumerate(adapted::Transport transport) override {
         MV_CC_DEVICE_INFO_LIST list{};
         const int ret =
             MV_CC_EnumDevicesEx2(to_tlayer(transport), &list, nullptr, SortMethod_SerialNumber);
@@ -207,7 +207,7 @@ class RealMvsApi final : public MvsApi {
         std::optional<MV_CC_DEVICE_INFO> raw = find_cached(device);
         if (!raw.has_value()) {
             // 缓存未命中：重新枚举一次，避免因 IP 变化而永远绑不上设备。
-            const auto refreshed = enumerate(hal::Transport::kAny);
+            const auto refreshed = enumerate(adapted::Transport::kAny);
             if (!refreshed.ok()) {
                 return Result<void*>(refreshed.error());
             }

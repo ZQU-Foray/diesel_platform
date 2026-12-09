@@ -1,11 +1,11 @@
 #pragma once
 
-#include "diesel/platform/hal/device.hpp"
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/frame_lease.hpp"
+#include "diesel/platform/adapted/device.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
 #include "diesel/platform/time/duration.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
  * @brief 激光雷达抽象。
@@ -22,4 +22,4 @@ class Lidar : public Device {
     virtual Result<void> read_imu(ImuSample& out, time::Duration timeout) = 0;
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

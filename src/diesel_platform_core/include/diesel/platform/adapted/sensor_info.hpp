@@ -2,9 +2,9 @@
 
 #include <string>
 
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/types.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /// @brief 设备静态信息。
 struct SensorInfo {
@@ -18,4 +18,4 @@ struct SensorInfo {
     std::string frame_id;
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

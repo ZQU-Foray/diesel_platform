@@ -5,9 +5,9 @@
 #include <optional>
 #include <string>
 
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/types.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
  * @brief 设备选择条件。
@@ -72,7 +72,7 @@ struct CameraConfig {
     std::optional<double> gain_auto_upper_db;
     TriggerConfig trigger;
 
-    /// @brief HAL 帧槽数量。
+    /// @brief Adapted 帧槽数量。
     std::uint32_t buffer_count = 4;
     /// @brief MVS 内部图像节点数（`MV_CC_SetImageNodeNum`）。
     std::uint32_t sdk_node_count = 5;
@@ -173,7 +173,7 @@ struct LidarConfig {
     std::uint32_t max_packet_bytes = 1500;
     /// @brief 单帧最大点数。
     std::uint32_t point_buffer_capacity = 200000;
-    /// @brief HAL 点云帧槽数。
+    /// @brief Adapted 点云帧槽数。
     std::uint32_t frame_buffer_count = 3;
     /// @brief 非重复扫描的时间组帧窗口；10 Hz 点云建议 100 ms。
     ///
@@ -185,4 +185,4 @@ struct LidarConfig {
     std::string frame_id = "lidar";
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

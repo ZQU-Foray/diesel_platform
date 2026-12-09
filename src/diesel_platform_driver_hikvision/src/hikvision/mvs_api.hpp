@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/types.hpp"
 #include "diesel/platform/result/result.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
@@ -22,14 +22,14 @@ struct DeviceDescriptor {
     std::string user_defined_name;
     std::string model;
     std::string firmware;
-    hal::Transport transport = hal::Transport::kAny;
+    adapted::Transport transport = adapted::Transport::kAny;
     std::uint16_t vendor_id = 0;
     std::uint16_t product_id = 0;
     std::string ip_address;
     /**
      * @brief GigE 记录里的 `nNetExport`（导出网卡索引）；`-1` 表示非 GigE 或未知。
      *
-     * 与 `hal::CameraConfig::net_export` 同义：多网卡主机上 SDK 报告的取流网口。
+     * 与 `adapted::CameraConfig::net_export` 同义：多网卡主机上 SDK 报告的取流网口。
      * 只在 `camera.net_export` 有值时参与过滤，见 `camera.cpp` 的 `matches_net_export()`。
      */
     std::int64_t net_export = -1;
@@ -47,7 +47,7 @@ struct FrameInfoView {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t frame_length = 0;
-    hal::PixelFormat pixel_format = hal::PixelFormat::kMono8;
+    adapted::PixelFormat pixel_format = adapted::PixelFormat::kMono8;
     std::uint32_t frame_number = 0;
     std::uint32_t trigger_index = 0;
     std::uint32_t lost_packets = 0;
@@ -95,7 +95,7 @@ class MvsApi {
   public:
     virtual ~MvsApi() = default;
 
-    virtual Result<std::vector<DeviceDescriptor>> enumerate(hal::Transport transport) = 0;
+    virtual Result<std::vector<DeviceDescriptor>> enumerate(adapted::Transport transport) = 0;
 
     virtual Result<void*> create_handle(const DeviceDescriptor& device) = 0;
 
@@ -139,7 +139,7 @@ class MvsApi {
     /// @brief `MV_CC_GetOptimalPacketSize`，仅 GigE 有效。
     virtual Result<std::uint32_t> optimal_packet_size(void* handle) = 0;
 
-    /// @brief `MV_CC_TriggerSoftwareExecute`，对应 `hal::Camera::trigger()`。
+    /// @brief `MV_CC_TriggerSoftwareExecute`，对应 `adapted::Camera::trigger()`。
     virtual Result<void> trigger_software(void* handle) = 0;
 
     /// @brief `MV_CC_GetSDKVersion()`，用于诊断日志。

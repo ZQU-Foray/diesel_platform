@@ -4,7 +4,7 @@
 
 #include "diesel/platform/time/timestamp.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /// @brief 传感器运行统计快照。
 struct SensorStats {
@@ -23,4 +23,4 @@ struct SensorStats {
     time::Timestamp last_frame_receive_stamp;
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

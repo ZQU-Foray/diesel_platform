@@ -90,7 +90,7 @@ target_include_directories(diesel_hikvision_core_objects
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(diesel_hikvision_core_objects PUBLIC diesel_platform::hal
+target_link_libraries(diesel_hikvision_core_objects PUBLIC diesel_platform::adapted
                                                     diesel_platform::net)
 
 # 后端对象：真实 SDK 或 stub，二选一。
@@ -101,7 +101,7 @@ target_include_directories(diesel_hikvision_backend_objects
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(diesel_hikvision_backend_objects PUBLIC diesel_platform::hal)
+target_link_libraries(diesel_hikvision_backend_objects PUBLIC diesel_platform::adapted)
 if(DIESEL_BUILD_DRIVER_HIKVISION)
     target_link_libraries(diesel_hikvision_backend_objects PRIVATE MVS::MvCameraControl)
 endif()
@@ -131,7 +131,7 @@ target_include_directories(diesel_platform_driver_hikvision
 )
 
 target_link_libraries(diesel_platform_driver_hikvision
-    PUBLIC diesel_platform::hal diesel_platform::net
+    PUBLIC diesel_platform::adapted diesel_platform::net
     PRIVATE Threads::Threads
 )
 if(DIESEL_BUILD_DRIVER_HIKVISION)
@@ -163,7 +163,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
     target_link_libraries(diesel_platform_driver_hikvision_tests
         PRIVATE
             diesel_hikvision_core_objects
-            diesel_platform::hal
+            diesel_platform::adapted
             diesel_platform::net
             GTest::gtest_main
             Threads::Threads)

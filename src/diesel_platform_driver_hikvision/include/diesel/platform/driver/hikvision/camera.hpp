@@ -2,8 +2,8 @@
 
 #include <memory>
 
-#include "diesel/platform/hal/camera.hpp"
-#include "diesel/platform/hal/config.hpp"
+#include "diesel/platform/adapted/camera.hpp"
+#include "diesel/platform/adapted/config.hpp"
 #include "diesel/platform/result/result.hpp"
 
 namespace diesel::platform::driver::hikvision {
@@ -11,7 +11,7 @@ namespace diesel::platform::driver::hikvision {
 /**
  * @brief 创建一个 Hikvision MVS 相机。
  *
- * 返回的 `hal::Camera` 在 `open()` 时才枚举、建句柄、打开设备并下发配置，构造本身
+ * 返回的 `adapted::Camera` 在 `open()` 时才枚举、建句柄、打开设备并下发配置，构造本身
  * 不做任何 I/O。编译期未启用 MVS（`DIESEL_BUILD_DRIVER_HIKVISION=OFF`）时，所有
  * 操作返回 `ErrorCode::kSdkUnavailable`。
  *
@@ -24,6 +24,6 @@ namespace diesel::platform::driver::hikvision {
  *
  * @param config HAL 相机配置；`width` / `height` 为 0 表示沿用设备当前值。
  */
-Result<std::unique_ptr<hal::Camera>> make_camera(const hal::CameraConfig& config);
+Result<std::unique_ptr<adapted::Camera>> make_camera(const adapted::CameraConfig& config);
 
 } // namespace diesel::platform::driver::hikvision

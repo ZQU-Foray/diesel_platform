@@ -9,9 +9,9 @@
 #include <string>
 #include <vector>
 
+#include "diesel/platform/adapted/camera.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
 #include "diesel/platform/driver/hikvision/camera.hpp"
-#include "diesel/platform/hal/camera.hpp"
-#include "diesel/platform/hal/frame_lease.hpp"
 #include "diesel/platform/net/bootstrap.hpp"
 #include "diesel/platform/net/net_types.hpp"
 #include "diesel/platform/net/process.hpp"
@@ -23,10 +23,10 @@
 namespace {
 
 using diesel::platform::ErrorCode;
-using diesel::platform::hal::Camera;
-using diesel::platform::hal::CameraConfig;
-using diesel::platform::hal::FrameLease;
-using diesel::platform::hal::ImageFrame;
+using diesel::platform::adapted::Camera;
+using diesel::platform::adapted::CameraConfig;
+using diesel::platform::adapted::FrameLease;
+using diesel::platform::adapted::ImageFrame;
 using diesel::platform::time::Duration;
 
 /// @brief 退出码：2 用法 / 3 环境与网络 / 4 没挑到相机 / 5 打开或启动失败 / 6 没取到帧。
@@ -294,7 +294,7 @@ diesel::platform::Result<diesel::platform::driver::hikvision::detail::DeviceDesc
     }
     if (!options.ip.empty()) {
         const auto found = matches([&options](const auto& d) {
-            return d.transport == diesel::platform::hal::Transport::kGigE &&
+            return d.transport == diesel::platform::adapted::Transport::kGigE &&
                    d.ip_address == options.ip;
         });
         if (found.empty()) {
@@ -353,7 +353,7 @@ int bootstrap_network(const Options& options) {
     // 先试探一次：能看到相机就用它的 IP 推导主机地址；看不到也继续配网，配完再枚举。
     std::string device_ip;
     auto api = diesel::platform::driver::hikvision::detail::make_mvs_api();
-    const auto probe = api->enumerate(diesel::platform::hal::Transport::kGigE);
+    const auto probe = api->enumerate(diesel::platform::adapted::Transport::kGigE);
     if (probe.ok() && !probe.value().empty()) {
         device_ip = probe.value().front().ip_address;
     }
@@ -408,7 +408,7 @@ int bootstrap_network(const Options& options) {
 
 int run_usb3() {
     auto api = diesel::platform::driver::hikvision::detail::make_mvs_api();
-    const auto devices = api->enumerate(diesel::platform::hal::Transport::kUsb3);
+    const auto devices = api->enumerate(diesel::platform::adapted::Transport::kUsb3);
     if (!devices.ok()) {
         std::fprintf(stderr, "USB3 枚举失败: %s\n", devices.error().message.c_str());
     } else if (devices.value().empty()) {
@@ -425,7 +425,7 @@ int run_usb3() {
 
 int run_camera(const Options& options) {
     auto api = diesel::platform::driver::hikvision::detail::make_mvs_api();
-    const auto enumerated = api->enumerate(diesel::platform::hal::Transport::kGigE);
+    const auto enumerated = api->enumerate(diesel::platform::adapted::Transport::kGigE);
     if (!enumerated.ok()) {
         std::fprintf(stderr, "枚举相机失败: %s\n", enumerated.error().message.c_str());
         return kExitEnvironment;
@@ -438,7 +438,7 @@ int run_camera(const Options& options) {
     }
 
     CameraConfig config;
-    config.selector.transport = diesel::platform::hal::Transport::kGigE;
+    config.selector.transport = diesel::platform::adapted::Transport::kGigE;
     if (!options.serial.empty()) {
         config.selector.serial = options.serial;
     } else if (!options.name.empty()) {
@@ -532,7 +532,7 @@ int run_camera(const Options& options) {
         std::printf("帧 %llu: %ux%u stride=%u seq=%llu dev_no=%u sync=%s\n",
                     static_cast<unsigned long long>(received), frame.width, frame.height,
                     frame.stride, static_cast<unsigned long long>(frame.sequence),
-                    frame.device_frame_number, diesel::platform::hal::to_string(frame.sync));
+                    frame.device_frame_number, diesel::platform::adapted::to_string(frame.sync));
     }
 
     if (received > 1U && first_stamp_ns != 0 && last_stamp_ns > first_stamp_ns) {

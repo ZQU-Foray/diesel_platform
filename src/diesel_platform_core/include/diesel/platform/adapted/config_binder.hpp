@@ -5,16 +5,16 @@
 #include <string_view>
 #include <vector>
 
-#include "diesel/platform/hal/config.hpp"
+#include "diesel/platform/adapted/config.hpp"
 #include "diesel/platform/param/manager.hpp"
 #include "diesel/platform/param/schema.hpp"
 #include "diesel/platform/param/snapshot.hpp"
 #include "diesel/platform/result/result.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
- * @brief HAL 相机参数的 schema。
+ * @brief Adapted 相机参数的 schema。
  *
  * 供装配根用 `ParamManager` 加载 YAML；字段名与 `CameraConfig` 一一对应。
  * `ParamSpec::hot_reloadable` 的默认值是 `false`：只有能在运行期经
@@ -24,7 +24,7 @@ namespace diesel::platform::hal {
  */
 param::ParamSchema make_camera_param_schema();
 
-/// @brief HAL 激光雷达参数的 schema。
+/// @brief Adapted 激光雷达参数的 schema。
 param::ParamSchema make_lidar_param_schema();
 
 /**
@@ -68,4 +68,4 @@ Result<CameraTuning>
 bind_camera_tuning(const param::ParamSchema& schema,
                    const std::vector<param::ParamManager::ParamChange>& changes);
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

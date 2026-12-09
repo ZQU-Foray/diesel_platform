@@ -1,4 +1,4 @@
-#include "diesel/platform/hal/config_binder.hpp"
+#include "diesel/platform/adapted/config_binder.hpp"
 
 #include <cstdint>
 #include <initializer_list>
@@ -8,9 +8,9 @@
 #include <string_view>
 #include <utility>
 
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/types.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 namespace {
 
@@ -32,7 +32,7 @@ void allow(param::ParamSpec& spec, std::initializer_list<const char*> values) {
 void add(param::ParamSchema& schema, param::ParamSpec spec) {
     param::ParamResult result = schema.add(std::move(spec));
     if (!result.ok()) {
-        throw std::logic_error("invalid built-in HAL schema: " + result.to_string());
+        throw std::logic_error("invalid built-in adapted schema: " + result.to_string());
     }
 }
 
@@ -56,7 +56,7 @@ std::optional<Transport> parse_transport(std::string_view text) {
 /**
  * @brief 像素格式文本 → 枚举。
  *
- * 遍历 `hal::pixel_format_at()`（`types.hpp` 的枚举表）按 `hal::to_string()` 反查，
+ * 遍历 `adapted::pixel_format_at()`（`types.hpp` 的枚举表）按 `adapted::to_string()` 反查，
  * 因此配置键接受的取值集合恒等于 `PixelFormat` 枚举集合，不会与枚举漂移。
  */
 std::optional<PixelFormat> parse_pixel_format(std::string_view text) {
@@ -338,8 +338,7 @@ param::ParamSchema make_camera_param_schema() {
     param::ParamSpec exposure_auto =
         make_spec("camera.exposure_auto", param::ParamType::kString, param::ParamValue("off"));
     allow(exposure_auto, {"off", "once", "continuous"});
-    exposure_auto.description =
-        "曝光自动模式；非 off 时设备接管曝光，camera.exposure_us 不下发";
+    exposure_auto.description = "曝光自动模式；非 off 时设备接管曝光，camera.exposure_us 不下发";
     exposure_auto.hot_reloadable = true;
     add(schema, std::move(exposure_auto));
 
@@ -1006,4 +1005,4 @@ Result<LidarConfig> bind_lidar_config(const param::ParamSnapshot& snapshot) {
     return Result<LidarConfig>::success(std::move(config));
 }
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

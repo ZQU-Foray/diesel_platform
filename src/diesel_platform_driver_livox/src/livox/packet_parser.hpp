@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <string>
 
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/types.hpp"
 #include "diesel/platform/result/result.hpp"
 #include "livox/livox_api.hpp"
 
@@ -54,15 +54,15 @@ PacketKind packet_kind(std::uint8_t data_type) noexcept;
  * @param count 实际写入点数。
  */
 Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet, std::size_t size,
-                          std::uint8_t line_num, std::int64_t base_device_ns, hal::PointXYZITL* out,
-                          std::size_t capacity, std::size_t& count);
+                          std::uint8_t line_num, std::int64_t base_device_ns,
+                          adapted::PointXYZITL* out, std::size_t capacity, std::size_t& count);
 
 /// @brief 解析 IMU 载荷；只填 gyro/acc，其余字段由调用方补齐。
 Result<void> parse_imu(const PacketHeader& header, const std::uint8_t* packet, std::size_t size,
-                       hal::ImuSample& out);
+                       adapted::ImuSample& out);
 
 /// @brief `time_type` → HAL 同步状态。
-hal::TimestampSync sync_from_time_type(std::uint8_t time_type) noexcept;
+adapted::TimestampSync sync_from_time_type(std::uint8_t time_type) noexcept;
 
 /// @brief 机型默认线数：Mid-360/360s = 4，HAP = 6，其余 = 1。
 std::uint8_t default_line_num(std::uint8_t dev_type) noexcept;

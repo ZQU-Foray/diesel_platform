@@ -2,13 +2,13 @@
 
 #include <string>
 
-#include "diesel/platform/hal/config.hpp"
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/sensor_info.hpp"
-#include "diesel/platform/hal/sensor_stats.hpp"
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/config.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/sensor_info.hpp"
+#include "diesel/platform/adapted/sensor_stats.hpp"
+#include "diesel/platform/adapted/types.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 namespace {
 
 TEST(HalTypesTest, EnumNames) {
@@ -96,4 +96,4 @@ TEST(HalSensorTest, InfoAndStatsDefaults) {
 }
 
 } // namespace
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

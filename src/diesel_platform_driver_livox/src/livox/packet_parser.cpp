@@ -162,8 +162,8 @@ PacketKind packet_kind(std::uint8_t data_type) noexcept {
 }
 
 Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet, std::size_t size,
-                          std::uint8_t line_num, std::int64_t base_device_ns, hal::PointXYZITL* out,
-                          std::size_t capacity, std::size_t& count) {
+                          std::uint8_t line_num, std::int64_t base_device_ns,
+                          adapted::PointXYZITL* out, std::size_t capacity, std::size_t& count) {
     count = 0;
 
     if (packet == nullptr || out == nullptr) {
@@ -203,8 +203,8 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
             static_cast<std::int64_t>(index) * static_cast<std::int64_t>(header.time_interval) *
             kTimeIntervalToNanoseconds / static_cast<std::int64_t>(header.dot_num);
 
-        hal::PointXYZITL& point = out[index];
-        point = hal::PointXYZITL{};
+        adapted::PointXYZITL& point = out[index];
+        point = adapted::PointXYZITL{};
         point.time_offset_ns = static_cast<std::int32_t>(packet_offset_ns + intra_ns);
         point.line = static_cast<std::uint8_t>(index % lines);
 
@@ -254,7 +254,7 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
 }
 
 Result<void> parse_imu(const PacketHeader& header, const std::uint8_t* packet, std::size_t size,
-                       hal::ImuSample& out) {
+                       adapted::ImuSample& out) {
     if (packet == nullptr) {
         return invalid("Livox IMU 包指针为空");
     }
@@ -273,21 +273,21 @@ Result<void> parse_imu(const PacketHeader& header, const std::uint8_t* packet, s
     return Result<void>();
 }
 
-hal::TimestampSync sync_from_time_type(std::uint8_t time_type) noexcept {
+adapted::TimestampSync sync_from_time_type(std::uint8_t time_type) noexcept {
     switch (time_type) {
     case 0:
         // 设备开机时间，不保证 Unix 纪元。
-        return hal::TimestampSync::kNoSync;
+        return adapted::TimestampSync::kNoSync;
     case 1:
-        return hal::TimestampSync::kPtp;
+        return adapted::TimestampSync::kPtp;
     case 2:
-        return hal::TimestampSync::kGpsPps;
+        return adapted::TimestampSync::kGpsPps;
     case 3:
     case 4:
         // PPS：只有秒脉冲基准，不保证绝对纪元。
-        return hal::TimestampSync::kPps;
+        return adapted::TimestampSync::kPps;
     default:
-        return hal::TimestampSync::kUnknown;
+        return adapted::TimestampSync::kUnknown;
     }
 }
 
@@ -321,7 +321,7 @@ const char* model_name(std::uint8_t dev_type) noexcept {
 std::uint32_t ipv4_to_handle(const std::string& ip) noexcept {
     // SDK 的 handle 就是 sockaddr_in::sin_addr.s_addr 的原始数值；
     // 在小端机上它看起来是字节反序的，不能用 (a<<24)|... 手工拼接。
-    struct in_addr address {};
+    struct in_addr address{};
     if (inet_pton(AF_INET, ip.c_str(), &address) != 1) {
         return 0;
     }
@@ -332,7 +332,7 @@ std::string handle_to_ipv4(std::uint32_t handle) {
     if (handle == 0) {
         return {};
     }
-    struct in_addr address {};
+    struct in_addr address{};
     address.s_addr = handle;
     char buffer[INET_ADDRSTRLEN] = {};
     if (inet_ntop(AF_INET, &address, buffer, sizeof(buffer)) == nullptr) {

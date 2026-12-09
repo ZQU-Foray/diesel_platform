@@ -9,9 +9,9 @@
 #include <stdexcept>
 #include <utility>
 
-#include "diesel/platform/hal/frame_lease.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
  * @brief 固定容量帧池，带最新帧邮箱。
@@ -122,8 +122,8 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
           slots_(std::make_unique<Slot[]>(validate_slot_count(slot_count))) {
         for (std::size_t index = 0; index < slot_count_; ++index) {
             slots_[index].state.store(State::kFree, std::memory_order_relaxed);
-            slots_[index].payload = std::make_unique<std::uint8_t[]>(validate_payload_size(
-                payload_size));
+            slots_[index].payload =
+                std::make_unique<std::uint8_t[]>(validate_payload_size(payload_size));
         }
     }
 
@@ -222,8 +222,7 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
 
     static std::size_t validate_payload_size(std::size_t payload_size) {
         if (payload_size == 0) {
-            throw std::invalid_argument(
-                "FramePool payload_size must be greater than zero, got 0");
+            throw std::invalid_argument("FramePool payload_size must be greater than zero, got 0");
         }
         return payload_size;
     }
@@ -262,4 +261,4 @@ template <typename T> class FramePool : public std::enable_shared_from_this<Fram
     alignas(64) std::atomic<std::uint64_t> no_slot_{0};
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

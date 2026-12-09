@@ -4,18 +4,18 @@
 #include <string>
 #include <vector>
 
-#include "diesel/platform/hal/config.hpp"
-#include "diesel/platform/hal/device.hpp"
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/frame_lease.hpp"
+#include "diesel/platform/adapted/config.hpp"
+#include "diesel/platform/adapted/device.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
 #include "diesel/platform/time/duration.hpp"
 
-namespace diesel::platform::hal {
+namespace diesel::platform::adapted {
 
 /**
  * @brief 相机抽象。
  *
- * `read()` 返回的租约指向 HAL 帧池；调用方持有期间驱动不会覆盖该帧。
+ * `read()` 返回的租约指向 Adapted 帧池；调用方持有期间驱动不会覆盖该帧。
  * 每个相机只允许**一个消费者线程**调用 `read()`。
  *
  * 配置分三层入口，对应 `docs/camera_config.md` §4 的分级：
@@ -77,4 +77,4 @@ class Camera : public Device {
     }
 };
 
-} // namespace diesel::platform::hal
+} // namespace diesel::platform::adapted

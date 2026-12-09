@@ -7,8 +7,8 @@
 namespace diesel::platform::driver::hikvision {
 namespace {
 
-hal::CameraConfig make_config() {
-    hal::CameraConfig config;
+adapted::CameraConfig make_config() {
+    adapted::CameraConfig config;
     config.selector.serial = "DB0985207";
     config.width = 720;
     config.height = 540;
@@ -27,7 +27,7 @@ TEST(HikvisionBackend, PublicFactoryConstructsWithSdk) {
 
     ASSERT_TRUE(camera.ok()) << camera.error().message;
     ASSERT_NE(camera.value(), nullptr);
-    EXPECT_EQ(camera.value()->state(), hal::DeviceState::kClosed);
+    EXPECT_EQ(camera.value()->state(), adapted::DeviceState::kClosed);
 }
 #else
 /**
