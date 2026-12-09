@@ -12,9 +12,19 @@
 #include <vector>
 
 #include "hikvision/mvs_api.hpp"
-#include "hikvision/mvs_error.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
+
+// 厂商码到平台错误码的翻译在 Adapted 层（include/diesel/platform/adapted/mvs_error.hpp），
+// 这里只做名字引入，驱动侧调用点（mvs_error::kXxx / mvs_failure(...)）保持不变。
+using adapted::make_mvs_error;
+using adapted::map_mvs_error;
+using adapted::mvs_failure;
+
+// 命名空间不能 using 引入，用别名保持 mvs_error::kXxx 写法不变。
+namespace mvs_error = adapted::mvs_error;
+
 namespace {
 
 /// @brief 定长字符字段可能不带 `'\0'`，按容量截断后再构造字符串。
@@ -38,7 +48,7 @@ std::string to_ipv4(unsigned int address) {
 }
 
 /**
- * @brief MVS 像素格式 → HAL 像素格式。
+ * @brief MVS 像素格式 → Adapted 像素格式。
  *
  * 只映射 8 位 Mono/Bayer；其余一律返回 `kMono12`，由 `publish_frame()` 的
  * `is_supported_pixel_format()` 拒绝并计 `sdk_errors`——驱动不替调用方猜布局。
@@ -60,7 +70,7 @@ adapted::PixelFormat to_pixel_format(MvGvspPixelType type) {
     }
 }
 
-/// @brief HAL 传输层 → `MV_CC_EnumDevicesEx2` 的 `nTLayerType`（CameraParams.h:146/148）。
+/// @brief Adapted 传输层 → `MV_CC_EnumDevicesEx2` 的 `nTLayerType`（CameraParams.h:146/148）。
 unsigned int to_tlayer(adapted::Transport transport) {
     switch (transport) {
     case adapted::Transport::kGigE:
@@ -153,7 +163,7 @@ class RealFrameView final : public FrameView {
     FrameInfoView info_{};
 };
 
-/// @brief 把 HAL 回调桥接到 MVS 的 `__stdcall` 异常回调。
+/// @brief 把 Adapted 回调桥接到 MVS 的 `__stdcall` 异常回调。
 struct ExceptionBridge {
     ExceptionCallback callback = nullptr;
     void* user = nullptr;

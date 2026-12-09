@@ -15,9 +15,15 @@
 #include <vector>
 
 #include "hikvision/mvs_api.hpp"
-#include "hikvision/mvs_error.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 
 namespace diesel::platform::driver::hikvision::test {
+
+// 厂商码翻译已上移到 Adapted 层，mock 也直接用它构造错误。
+namespace mvs_error = adapted::mvs_error;
+using adapted::make_mvs_error;
+using adapted::map_mvs_error;
+using adapted::mvs_failure;
 
 /// @brief 一次节点写入的记录。
 struct NodeWrite {
@@ -211,7 +217,7 @@ class MockMvsApi final : public detail::MvsApi {
         enumerate_calls.fetch_add(1);
         record("enumerate");
         if (enumerate_error != 0) {
-            return detail::mvs_failure("MV_CC_EnumDevicesEx2", enumerate_error);
+            return adapted::mvs_failure("MV_CC_EnumDevicesEx2", enumerate_error);
         }
         std::lock_guard<std::mutex> lock(mutex_);
         return Result<std::vector<detail::DeviceDescriptor>>(devices);
@@ -222,7 +228,7 @@ class MockMvsApi final : public detail::MvsApi {
         create_calls.fetch_add(1);
         record("create_handle");
         if (create_error != 0) {
-            return Result<void*>(detail::mvs_failure("MV_CC_CreateHandle", create_error));
+            return Result<void*>(adapted::mvs_failure("MV_CC_CreateHandle", create_error));
         }
         return Result<void*>(static_cast<void*>(&handle_storage_));
     }
@@ -238,7 +244,7 @@ class MockMvsApi final : public detail::MvsApi {
         open_calls.fetch_add(1);
         record("open_device");
         if (open_error != 0) {
-            return Result<void>(detail::mvs_failure("MV_CC_OpenDevice", open_error));
+            return Result<void>(adapted::mvs_failure("MV_CC_OpenDevice", open_error));
         }
         return Result<void>();
     }
@@ -248,7 +254,7 @@ class MockMvsApi final : public detail::MvsApi {
         close_calls.fetch_add(1);
         record("close_device");
         if (close_error != 0) {
-            return Result<void>(detail::mvs_failure("MV_CC_CloseDevice", close_error));
+            return Result<void>(adapted::mvs_failure("MV_CC_CloseDevice", close_error));
         }
         return Result<void>();
     }
@@ -349,7 +355,7 @@ class MockMvsApi final : public detail::MvsApi {
         start_grabbing_calls.fetch_add(1);
         record("start_grabbing");
         if (start_grabbing_error != 0) {
-            return Result<void>(detail::mvs_failure("MV_CC_StartGrabbing", start_grabbing_error));
+            return Result<void>(adapted::mvs_failure("MV_CC_StartGrabbing", start_grabbing_error));
         }
         return Result<void>();
     }
@@ -359,7 +365,7 @@ class MockMvsApi final : public detail::MvsApi {
         stop_grabbing_calls.fetch_add(1);
         record("stop_grabbing");
         if (stop_grabbing_error != 0) {
-            return Result<void>(detail::mvs_failure("MV_CC_StopGrabbing", stop_grabbing_error));
+            return Result<void>(adapted::mvs_failure("MV_CC_StopGrabbing", stop_grabbing_error));
         }
         return Result<void>();
     }
@@ -378,7 +384,7 @@ class MockMvsApi final : public detail::MvsApi {
         }
         if (frame_error != 0) {
             return Result<std::unique_ptr<detail::FrameView>>(
-                detail::mvs_failure("MV_CC_GetImageBuffer", frame_error));
+                adapted::mvs_failure("MV_CC_GetImageBuffer", frame_error));
         }
         // 模拟真实 SDK 的阻塞等待，避免测试里的取流线程空转。
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -397,7 +403,7 @@ class MockMvsApi final : public detail::MvsApi {
         static_cast<void>(handle);
         if (optimal_packet_error != 0) {
             return Result<std::uint32_t>(
-                detail::mvs_failure("MV_CC_GetOptimalPacketSize", optimal_packet_error));
+                adapted::mvs_failure("MV_CC_GetOptimalPacketSize", optimal_packet_error));
         }
         return Result<std::uint32_t>(optimal_packet_size_value);
     }
@@ -407,7 +413,8 @@ class MockMvsApi final : public detail::MvsApi {
         trigger_calls.fetch_add(1);
         record("trigger_software");
         if (trigger_error != 0) {
-            return Result<void>(detail::mvs_failure("MV_CC_TriggerSoftwareExecute", trigger_error));
+            return Result<void>(
+                adapted::mvs_failure("MV_CC_TriggerSoftwareExecute", trigger_error));
         }
         return Result<void>();
     }
@@ -443,9 +450,9 @@ class MockMvsApi final : public detail::MvsApi {
         if (it == node_kinds.end() || it->second == kind) {
             return std::nullopt;
         }
-        return detail::mvs_failure("节点 " + std::string(node_name) + " 的真实类型是 " +
+        return adapted::mvs_failure("节点 " + std::string(node_name) + " 的真实类型是 " +
                                        it->second + "，不能按 " + std::string(kind) + " 写入",
-                                   detail::mvs_error::kGcArgument);
+                                   adapted::mvs_error::kGcArgument);
     }
 
     std::optional<Error> check_failing(std::string_view node_name) const {
@@ -454,7 +461,7 @@ class MockMvsApi final : public detail::MvsApi {
         if (it == failing_nodes.end()) {
             return std::nullopt;
         }
-        return detail::mvs_failure("节点 " + std::string(node_name), it->second);
+        return adapted::mvs_failure("节点 " + std::string(node_name), it->second);
     }
 
     mutable std::mutex mutex_;

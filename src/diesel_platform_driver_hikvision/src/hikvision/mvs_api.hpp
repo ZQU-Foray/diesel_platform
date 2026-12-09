@@ -14,7 +14,7 @@ namespace diesel::platform::driver::hikvision::detail {
 /**
  * @brief 枚举得到的相机描述。
  *
- * 只含 HAL 已定义的字段，不含任何 MVS 类型；`mvs_api_real.cpp` 负责从
+ * 只含 Adapted 已定义的字段，不含任何 MVS 类型；`mvs_api_real.cpp` 负责从
  * `MV_CC_DEVICE_INFO` 填充。
  */
 struct DeviceDescriptor {
@@ -88,7 +88,7 @@ using ExceptionCallback = void (*)(void* user, std::uint32_t code);
 /**
  * @brief MVS 的最小可用子集。
  *
- * 所有方法的错误码都已经是 HAL `Error`；`vendor_code` 保留 MVS 原始错误码的
+ * 所有方法的错误码都已经是 Adapted `Error`；`vendor_code` 保留 MVS 原始错误码的
  * 位模式，便于现场按 uint32 打印对照。
  */
 class MvsApi {

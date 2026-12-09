@@ -491,8 +491,8 @@ TEST(HikvisionConfigMapping, PtpDisabledWritesNothing) {
 TEST(HikvisionConfigMapping, OptionalNodeFailuresAreCountedNotFatal) {
     MappingFixture fixture;
     fixture.api.failing_nodes.emplace(std::string(node::kPacketSize),
-                                      detail::mvs_error::kAccessDenied);
-    fixture.api.failing_nodes.emplace(std::string(node::kPtpEnable), detail::mvs_error::kSupport);
+                                      adapted::mvs_error::kAccessDenied);
+    fixture.api.failing_nodes.emplace(std::string(node::kPtpEnable), adapted::mvs_error::kSupport);
 
     adapted::CameraConfig config;
     config.width = 720;
@@ -509,7 +509,7 @@ TEST(HikvisionConfigMapping, OptionalNodeFailuresAreCountedNotFatal) {
 /// @brief 语义相关的节点写失败必须让 open 整体失败。
 TEST(HikvisionConfigMapping, RequiredNodeFailureAborts) {
     MappingFixture fixture;
-    fixture.api.failing_nodes.emplace(std::string(node::kWidth), detail::mvs_error::kAccessDenied);
+    fixture.api.failing_nodes.emplace(std::string(node::kWidth), adapted::mvs_error::kAccessDenied);
 
     adapted::CameraConfig config;
     config.width = 720;
@@ -622,15 +622,15 @@ TEST(HikvisionConfigMapping, QueryPtpSlaveRequiresExactStatus) {
 /// @brief PTP 节点不存在时不报错，只是视为非 Slave。
 TEST(HikvisionConfigMapping, QueryPtpSlaveToleratesMissingNode) {
     test::MockMvsApi api;
-    api.failing_nodes.emplace(std::string(node::kPtpStatus), detail::mvs_error::kSupport);
+    api.failing_nodes.emplace(std::string(node::kPtpStatus), adapted::mvs_error::kSupport);
     EXPECT_FALSE(detail::query_ptp_slave(api, nullptr));
 }
 
 /// @brief tick 频率读不到或非正数都归零，时间换算据此降级。
 TEST(HikvisionConfigMapping, QueryTickFrequencyRejectsNonPositive) {
     test::MockMvsApi api;
-    api.failing_nodes[std::string(node::kGevTimestampTickFrequency)] = detail::mvs_error::kSupport;
-    api.failing_nodes[std::string(node::kTimestampTickFrequency)] = detail::mvs_error::kSupport;
+    api.failing_nodes[std::string(node::kGevTimestampTickFrequency)] = adapted::mvs_error::kSupport;
+    api.failing_nodes[std::string(node::kTimestampTickFrequency)] = adapted::mvs_error::kSupport;
     api.int_values[std::string(node::kDeviceTicksFrequency)] = 0;
     EXPECT_EQ(detail::query_tick_frequency(api, nullptr), 0U);
 
@@ -648,9 +648,9 @@ TEST(HikvisionConfigMapping, TickFrequencyPrefersGigEThenGenericThenLegacy) {
     api.int_values[std::string(node::kDeviceTicksFrequency)] = 80'000'000;
     detail::TickFrequencyDiagnostics report;
     EXPECT_EQ(detail::query_tick_frequency(api, nullptr, &report), 100'000'000U);
-    api.failing_nodes[std::string(node::kGevTimestampTickFrequency)] = detail::mvs_error::kSupport;
+    api.failing_nodes[std::string(node::kGevTimestampTickFrequency)] = adapted::mvs_error::kSupport;
     EXPECT_EQ(detail::query_tick_frequency(api, nullptr, &report), 90'000'000U);
-    api.failing_nodes[std::string(node::kTimestampTickFrequency)] = detail::mvs_error::kSupport;
+    api.failing_nodes[std::string(node::kTimestampTickFrequency)] = adapted::mvs_error::kSupport;
     EXPECT_EQ(detail::query_tick_frequency(api, nullptr, &report), 80'000'000U);
     EXPECT_EQ(report.read_errors, 0U);
     EXPECT_EQ(report.invalid_values, 0U);
@@ -679,8 +679,8 @@ TEST(HikvisionConfigMapping, TickFrequencyAcceptsUint32UpperBound) {
 }
 
 TEST(HikvisionConfigMapping, TickFrequencyRecordsErrorsEvenWhenFallbackSucceeds) {
-    for (const auto code : {detail::mvs_error::kAccessDenied, detail::mvs_error::kBusy,
-                            detail::mvs_error::kGcTimeout}) {
+    for (const auto code : {adapted::mvs_error::kAccessDenied, adapted::mvs_error::kBusy,
+                            adapted::mvs_error::kGcTimeout}) {
         test::MockMvsApi api;
         api.failing_nodes[std::string(node::kGevTimestampTickFrequency)] = code;
         api.int_values[std::string(node::kTimestampTickFrequency)] = 80'000'000;
@@ -695,7 +695,7 @@ TEST(HikvisionConfigMapping, TickFrequencyAllUnsupportedIsNotAnSdkFailure) {
     test::MockMvsApi api;
     for (auto name : {node::kGevTimestampTickFrequency, node::kTimestampTickFrequency,
                       node::kDeviceTicksFrequency}) {
-        api.failing_nodes[std::string(name)] = detail::mvs_error::kSupport;
+        api.failing_nodes[std::string(name)] = adapted::mvs_error::kSupport;
     }
     detail::TickFrequencyDiagnostics report{9, 9, 9};
     EXPECT_EQ(detail::query_tick_frequency(api, nullptr, &report), 0U);
@@ -708,12 +708,12 @@ TEST(HikvisionConfigMapping, TickFrequencyAllReadFailuresRemainVisible) {
     test::MockMvsApi api;
     for (auto name : {node::kGevTimestampTickFrequency, node::kTimestampTickFrequency,
                       node::kDeviceTicksFrequency}) {
-        api.failing_nodes[std::string(name)] = detail::mvs_error::kGcTimeout;
+        api.failing_nodes[std::string(name)] = adapted::mvs_error::kGcTimeout;
     }
     detail::TickFrequencyDiagnostics report;
     EXPECT_EQ(detail::query_tick_frequency(api, nullptr, &report), 0U);
     EXPECT_EQ(report.read_errors, 3U);
-    EXPECT_EQ(static_cast<std::uint32_t>(report.last_vendor_code), detail::mvs_error::kGcTimeout);
+    EXPECT_EQ(static_cast<std::uint32_t>(report.last_vendor_code), adapted::mvs_error::kGcTimeout);
 }
 
 } // namespace

@@ -15,14 +15,14 @@ namespace diesel::platform::driver::hikvision {
  * 不做任何 I/O。编译期未启用 MVS（`DIESEL_BUILD_DRIVER_HIKVISION=OFF`）时，所有
  * 操作返回 `ErrorCode::kSdkUnavailable`。
  *
- * 设备选择遵循 HAL 约定，**不会**默认取第一个设备：
+ * 设备选择遵循 Adapted 约定，**不会**默认取第一个设备：
  * - `selector.serial` 精确匹配；
  * - `selector.user_defined_name` 要求唯一；
  * - `selector.model` 命中多个时必须再给 `serial`，或用 `index` 显式指定；
  * - `selector.ip_address` 只适用于 GigE；
  * - 全空返回 `kInvalidArgument`。
  *
- * @param config HAL 相机配置；`width` / `height` 为 0 表示沿用设备当前值。
+ * @param config Adapted 相机配置；`width` / `height` 为 0 表示沿用设备当前值。
  */
 Result<std::unique_ptr<adapted::Camera>> make_camera(const adapted::CameraConfig& config);
 

@@ -10,10 +10,19 @@
 #include "diesel/platform/adapted/types.hpp"
 #include "diesel/platform/result/error.hpp"
 #include "diesel/platform/time/clock.hpp"
-#include "mvs_error.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 #include "mvs_nodes.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
+
+// 厂商码到平台错误码的翻译在 Adapted 层（include/diesel/platform/adapted/mvs_error.hpp），
+// 这里只做名字引入，驱动侧调用点（mvs_error::kXxx / mvs_failure(...)）保持不变。
+using adapted::make_mvs_error;
+using adapted::map_mvs_error;
+using adapted::mvs_failure;
+
+// 命名空间不能 using 引入，用别名保持 mvs_error::kXxx 写法不变。
+namespace mvs_error = adapted::mvs_error;
 
 namespace {
 
@@ -112,7 +121,7 @@ bool matches_net_export(const DeviceDescriptor& device, std::int64_t wanted) {
 }
 
 /**
- * @brief HAL 设备选择规则的实现。
+ * @brief Adapted 设备选择规则的实现。
  *
  * 优先级：`serial` > `user_defined_name` > `(model + index)` > `ip_address`。
  * 任何一步出现多候选都返回 `kDeviceAmbiguous`，绝不默认取第 0 个。
@@ -202,7 +211,7 @@ Result<DeviceDescriptor> select_device(const std::vector<DeviceDescriptor>& devi
     }
     // 多台同型号：`index` 默认值是 0，无法区分「用户没写 index」与「用户要第 0 台」。
     // 因此只有显式给了非 0 index 才认，否则一律要求调用方补 serial 或显式 index——
-    // 默认取第 0 台正是 HAL 明令禁止的行为。
+    // 默认取第 0 台正是 Adapted 明令禁止的行为。
     if (selector.index == 0) {
         return Result<DeviceDescriptor>(
             make_error(ErrorCode::kDeviceAmbiguous,
@@ -865,7 +874,7 @@ std::vector<std::string> CameraImpl::supported_keys() const {
     // 与 core 的 `make_camera_param_schema()` 键空间逐项相等（42 项），
     // 见 `docs/camera_config.md` §3.8/§5.2；返回空会让配置期跳过逐键校验。
     // 每一项在 open()/apply() 里都有消费点：CameraConfig 静态字段、CameraTuning
-    // 运行期字段、HAL 帧池（buffer_count / pool_memory_limit_bytes）、
+    // 运行期字段、Adapted 帧池（buffer_count / pool_memory_limit_bytes）、
     // MV_CC_SetImageNodeNum（sdk_node_count）、枚举阶段的 nNetExport 过滤（net_export）。
     return {
         "camera.serial",

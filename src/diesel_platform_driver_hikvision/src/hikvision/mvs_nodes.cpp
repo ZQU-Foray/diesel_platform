@@ -8,9 +8,18 @@
 
 #include "diesel/platform/adapted/config.hpp"
 #include "diesel/platform/result/error.hpp"
-#include "mvs_error.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
+
+// 厂商码到平台错误码的翻译在 Adapted 层（include/diesel/platform/adapted/mvs_error.hpp），
+// 这里只做名字引入，驱动侧调用点（mvs_error::kXxx / mvs_failure(...)）保持不变。
+using adapted::make_mvs_error;
+using adapted::map_mvs_error;
+using adapted::mvs_failure;
+
+// 命名空间不能 using 引入，用别名保持 mvs_error::kXxx 写法不变。
+namespace mvs_error = adapted::mvs_error;
 
 namespace {
 
@@ -34,7 +43,7 @@ Result<void> set_optional_float(MvsApi& api, void* handle, std::string_view node
 /**
  * @brief 写 `LineDebouncerTime`；该节点在 MVS/GenICam 是 **Integer**，单位 µs。
  *
- * HAL 侧 `TriggerConfig::debounce_us` / `CameraTuning::trigger_debounce_us` 已经是微秒，
+ * Adapted 侧 `TriggerConfig::debounce_us` / `CameraTuning::trigger_debounce_us` 已经是微秒，
  * 与节点单位一致，因此只做取整、不做比例换算。整数节点没有小数位，
  * 用 `llround`（就近取整，远离零）而不是截断，避免 0.6 µs 被静默写成 0。
  */
@@ -441,7 +450,7 @@ TimestampConfig make_timestamp_config(const adapted::CameraConfig& config, bool 
     return result;
 }
 
-/// @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
+/// @brief Adapted 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
 std::string_view to_mvs_pixel_format(adapted::PixelFormat format) noexcept {
     switch (format) {
     case adapted::PixelFormat::kMono8:

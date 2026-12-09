@@ -76,7 +76,7 @@ Result<void> apply_config(MvsApi& api, void* handle, const adapted::CameraConfig
 Result<void> apply_tuning(MvsApi& api, void* handle, const adapted::CameraTuning& tuning);
 
 /**
- * @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
+ * @brief Adapted 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
  *
  * 映射域必须恰好等于 `adapted::is_supported_pixel_format()` 为 true 的集合——前者是
  * 「能写进设备」，后者是「取流链路能解释」。两侧不一致时 `open()` 会写出帧池

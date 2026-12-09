@@ -11,8 +11,9 @@ namespace {
 /**
  * @brief `docs/driver_hikvision.md` §8 的映射表逐项验证。
  *
- * 这些码决定了上层看到的是「超时」还是「断链」还是「参数错」，错一个就会导致
- * 状态机走错分支（例如把 `MV_E_NODATA` 当致命错误会让相机每 100 ms 掉线一次）。
+ * 这些码决定了上层看到的是「超时」还是「断链」还是「参数错」，
+ * 错一个就会导致状态机走错分支（例如把 `MV_E_NODATA` 当致命错误，
+ * 会让相机每 100 ms 掉线一次）。
  */
 TEST(AdaptedMvsError, MapsDocumentedCodes) {
     EXPECT_EQ(map_mvs_error(mvs_error::kNoData), ErrorCode::kNoData);
@@ -45,7 +46,8 @@ TEST(AdaptedMvsError, UnknownCodeBecomesSdkError) {
 /**
  * @brief `vendor_code` 按位保真，诊断时才能回查 SDK 手册。
  *
- * `MV_E_*` 都 ≥ 0x8000_0000，int32 下为负值；这里断言转回 uint32 后与原始码一致。
+ * `MV_E_*` 都 ≥ 0x8000_0000，int32 下为负值；
+ * 这里断言转回 uint32 后与原始码一致。
  */
 TEST(AdaptedMvsError, VendorCodeKeepsBitPattern) {
     const auto error =
@@ -79,9 +81,8 @@ TEST(AdaptedMvsError, FailureWithZeroCodeIsStillFailure) {
  */
 TEST(AdaptedMvsError, FailureKeepsEveryVendorCodeBitPattern) {
     constexpr std::uint32_t kCodes[] = {
-        mvs_error::kHandle,   mvs_error::kSupport,      mvs_error::kBufOver,
-        mvs_error::kGcArgument, mvs_error::kGcTimeout,  mvs_error::kUdpRecvData,
-        0x80009999U,
+        mvs_error::kHandle,    mvs_error::kSupport,     mvs_error::kBufOver, mvs_error::kGcArgument,
+        mvs_error::kGcTimeout, mvs_error::kUdpRecvData, 0x80009999U,
     };
 
     for (const std::uint32_t code : kCodes) {

@@ -173,7 +173,7 @@ int main(int argc, char** argv) {
             const char* text = next("--timeout-ms");
             std::uint32_t value = 0;
             if (text == nullptr || !parse_unsigned(text, value) || value == 0) {
-                // 0 会让 read() 立即超时（HAL 语义是 timeout <= 0 直接返回），没有意义。
+                // 0 会让 read() 立即超时（Adapted 语义是 timeout <= 0 直接返回），没有意义。
                 std::fprintf(stderr, "--timeout-ms 需要一个正整数\n");
                 return 2;
             }

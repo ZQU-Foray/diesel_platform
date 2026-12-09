@@ -23,12 +23,9 @@ TEST(AdaptedLivoxPacketError, PacketKindClassification) {
     EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeImu), LivoxPacketKind::kImu);
     EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeCartesianHigh),
               LivoxPacketKind::kPointCloud);
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeCartesianLow),
-              LivoxPacketKind::kPointCloud);
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeSpherical),
-              LivoxPacketKind::kPointCloud);
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeDualEcho),
-              LivoxPacketKind::kUnsupported);
+    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeCartesianLow), LivoxPacketKind::kPointCloud);
+    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeSpherical), LivoxPacketKind::kPointCloud);
+    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeDualEcho), LivoxPacketKind::kUnsupported);
     EXPECT_EQ(livox_packet_kind(0xFFu), LivoxPacketKind::kUnsupported);
 }
 

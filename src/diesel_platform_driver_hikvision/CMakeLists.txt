@@ -30,7 +30,6 @@ set(DIESEL_HIKVISION_CORE_SOURCES
     src/hikvision/camera.cpp
     src/hikvision/camera_bootstrap.cpp
     src/hikvision/camera_factory.cpp
-    src/hikvision/mvs_error.cpp
     src/hikvision/mvs_nodes.cpp
     src/hikvision/timestamp.cpp
 )

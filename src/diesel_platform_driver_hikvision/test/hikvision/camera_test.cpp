@@ -14,7 +14,7 @@
 #include "diesel/platform/result/error.hpp"
 #include "diesel/platform/time/duration.hpp"
 #include "hikvision/camera_impl.hpp"
-#include "hikvision/mvs_error.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 #include "hikvision/mvs_nodes.hpp"
 #include "mock_mvs_api.hpp"
 
@@ -134,13 +134,13 @@ struct Harness {
 TEST(HikvisionCamera, TickFrequencyDiagnosticSurvivesOpenAndClearsOnReopen) {
     Harness harness;
     harness.api->failing_nodes[std::string(node::kGevTimestampTickFrequency)] =
-        detail::mvs_error::kGcTimeout;
+        adapted::mvs_error::kGcTimeout;
     harness.api->int_values[std::string(node::kTimestampTickFrequency)] = 100'000'000;
     harness.open_ok();
     ASSERT_NE(harness.camera, nullptr);
     EXPECT_EQ(harness.camera->stats().sdk_errors, 1U);
     EXPECT_EQ(static_cast<std::uint32_t>(harness.camera->stats().last_error_vendor_code),
-              detail::mvs_error::kGcTimeout);
+              adapted::mvs_error::kGcTimeout);
     ASSERT_TRUE(harness.camera->close().ok());
     harness.api->failing_nodes.erase(std::string(node::kGevTimestampTickFrequency));
     harness.api->int_values[std::string(node::kGevTimestampTickFrequency)] = 100'000'000;
@@ -149,7 +149,7 @@ TEST(HikvisionCamera, TickFrequencyDiagnosticSurvivesOpenAndClearsOnReopen) {
     EXPECT_EQ(harness.camera->stats().last_error_vendor_code, 0);
 }
 
-/// @brief 空 selector 不得默认取第 0 台（HAL 明令禁止）。
+/// @brief 空 selector 不得默认取第 0 台（Adapted 明令禁止）。
 TEST(HikvisionCamera, OpenRejectsEmptySelector) {
     Harness harness;
     harness.config.selector = adapted::DeviceSelector{};
@@ -391,7 +391,7 @@ TEST(HikvisionCamera, CloseDestroysHandle) {
 TEST(HikvisionCamera, CloseDestroysHandleEvenWhenCloseFails) {
     Harness harness;
     harness.open_ok();
-    harness.api->close_error = detail::mvs_error::kHandle;
+    harness.api->close_error = adapted::mvs_error::kHandle;
 
     const auto status = harness.camera->close();
 
@@ -440,7 +440,7 @@ TEST(HikvisionCamera, RecoverReopensAndRestreams) {
     Harness harness;
     harness.stream_ok();
 
-    harness.api->fire_exception(detail::mvs_error::kUdpRecvData);
+    harness.api->fire_exception(adapted::mvs_error::kUdpRecvData);
     ASSERT_TRUE(wait_for_state(*harness.camera, adapted::DeviceState::kError));
 
     const auto status = harness.camera->recover();
@@ -607,7 +607,7 @@ TEST(HikvisionCamera, ApplyFailureKeepsVendorCode) {
     Harness harness;
     harness.open_ok();
     harness.api->failing_nodes.emplace(std::string(node::kExposureTime),
-                                       detail::mvs_error::kAccessDenied);
+                                       adapted::mvs_error::kAccessDenied);
 
     adapted::CameraTuning tuning;
     tuning.exposure_us = std::optional<double>(1234.0);
@@ -616,7 +616,7 @@ TEST(HikvisionCamera, ApplyFailureKeepsVendorCode) {
     ASSERT_FALSE(status.ok());
     EXPECT_EQ(status.error().code, ErrorCode::kPermissionDenied);
     EXPECT_EQ(static_cast<std::uint32_t>(harness.camera->stats().last_error_vendor_code),
-              detail::mvs_error::kAccessDenied);
+              adapted::mvs_error::kAccessDenied);
 }
 
 /// @brief 非软触发模式下 trigger() 返回 `kNotSupported`。
@@ -668,18 +668,18 @@ TEST(HikvisionCamera, ExceptionCallbackMarksError) {
     Harness harness;
     harness.stream_ok();
 
-    harness.api->fire_exception(detail::mvs_error::kUdpRecvData);
+    harness.api->fire_exception(adapted::mvs_error::kUdpRecvData);
 
     EXPECT_TRUE(wait_for_state(*harness.camera, adapted::DeviceState::kError));
     EXPECT_GE(harness.camera->stats().sdk_errors, 1U);
     EXPECT_EQ(static_cast<std::uint32_t>(harness.camera->stats().last_error_vendor_code),
-              detail::mvs_error::kUdpRecvData);
+              adapted::mvs_error::kUdpRecvData);
 }
 
 /// @brief 连续 5 次取帧失败就判定链路已坏，不等上层超时。
 TEST(HikvisionCamera, ConsecutiveGrabErrorsMarkError) {
     Harness harness;
-    harness.api->frame_error = detail::mvs_error::kUdpRecvData;
+    harness.api->frame_error = adapted::mvs_error::kUdpRecvData;
     // 不用 stream_ok()：它要求 start() 返回时状态恰好是 kStreaming，而本用例的取流线程
     // 不阻塞（mock 直接返回错误），可能抢在 start() 返回前就把状态推进到 kError。
     harness.open_ok();
@@ -695,7 +695,7 @@ TEST(HikvisionCamera, ConsecutiveGrabErrorsMarkError) {
 TEST(HikvisionCamera, StartDoesNotOverwriteEarlyGrabFailure) {
     for (int attempt = 0; attempt < 200; ++attempt) {
         Harness harness;
-        harness.api->frame_error = detail::mvs_error::kUdpRecvData;
+        harness.api->frame_error = adapted::mvs_error::kUdpRecvData;
         harness.open_ok();
         const auto status = harness.camera->start();
         ASSERT_TRUE(status.ok()) << status.error().message;
@@ -762,7 +762,7 @@ TEST(HikvisionCamera, ReconnectsCountsEveryReopen) {
     EXPECT_EQ(harness.camera->stats().reconnects, 1U) << "显式 close()+open() 计一次重开";
 
     ASSERT_TRUE(harness.camera->start().ok());
-    harness.api->fire_exception(detail::mvs_error::kUdpRecvData);
+    harness.api->fire_exception(adapted::mvs_error::kUdpRecvData);
     ASSERT_TRUE(wait_for_state(*harness.camera, adapted::DeviceState::kError));
     const auto recovered = harness.camera->recover();
     ASSERT_TRUE(recovered.ok()) << recovered.error().message;
@@ -809,7 +809,7 @@ TEST(HikvisionCamera, SequenceIsMonotonicAcrossRecover) {
     ASSERT_EQ(first->sequence, 1U);
     first = adapted::FrameLease<adapted::ImageFrame>{};
 
-    harness.api->fire_exception(detail::mvs_error::kUdpRecvData);
+    harness.api->fire_exception(adapted::mvs_error::kUdpRecvData);
     ASSERT_TRUE(wait_for_state(*harness.camera, adapted::DeviceState::kError));
     const auto recovered = harness.camera->recover();
     ASSERT_TRUE(recovered.ok()) << recovered.error().message;
