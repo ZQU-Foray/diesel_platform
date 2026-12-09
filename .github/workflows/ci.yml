@@ -40,8 +40,15 @@ jobs:
     with:
       ros2-build-run: |
         source /opt/ros/humble/setup.bash
+        # DIESEL_PLATFORM_WITH_ROS=ON 必须在这里打开：本作业是整个 workflow 中
+        # 唯一有 ROS 2 环境的作业。exchange 包的 ros target 默认 OFF（见
+        # src/diesel_platform_exchange/CMakeLists.txt 的 option 默认值），若不显式
+        # 打开，则 ros_source.cpp 与 RosTimeTest 在 CI 上零覆盖 —— 有 ROS 的地方
+        # 不编 ROS 代码，编 ROS 代码的地方没有 ROS。cxx-cmake 作业相反，那里显式
+        # OFF 是防止 rclcpp 渗进无 ROS 作业的闸门，两处不要互相「对齐」。
         colcon build --symlink-install --cmake-args \
           -DCMAKE_BUILD_TYPE=Release \
+          -DDIESEL_PLATFORM_WITH_ROS=ON \
           -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
           -DDIESEL_BUILD_DRIVER_LIVOX=OFF
 
