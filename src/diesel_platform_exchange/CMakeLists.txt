@@ -87,6 +87,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/fake_device.hpp
         test/source_contract_test.cpp
         test/ipc_passthrough_test.cpp
+        test/time_info_test.cpp
     )
     target_include_directories(diesel_platform_exchange_ipc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
     target_link_libraries(diesel_platform_exchange_ipc_tests

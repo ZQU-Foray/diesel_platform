@@ -12,6 +12,7 @@
 #include "diesel/platform/adapted/camera.hpp"
 #include "diesel/platform/adapted/frame.hpp"
 #include "diesel/platform/adapted/frame_lease.hpp"
+#include "diesel/platform/adapted/time_info.hpp"
 #include "diesel/platform/exchange/source.hpp"
 #include "rclcpp/logger.hpp"
 #include "rclcpp/node.hpp"
@@ -22,22 +23,6 @@
 #include "sensor_msgs/msg/point_cloud2.hpp"
 
 namespace diesel::platform::exchange {
-
-/**
- * @brief 一帧在 ROS 侧的旁路诊断信息（不进 `header`）。
- *
- * `receive_stamp` 属于 `kSteady` 时钟域，ROS 的 `header.stamp` 只能是
- * `RCL_SYSTEM_TIME`；把前者塞进 `header` 会制造混域时间戳，因此两者在此分开携带
- * （契约 §8：`receive_stamp` 不进 header）。
- */
-struct TimeInfo {
-    /// @brief 原始 `stamp`（与 `header.stamp` 同源同值；未同步帧为零）。
-    time::Timestamp stamp;
-    /// @brief 原始 `receive_stamp`（`kSteady` 域，不得与 `stamp` 相减）。
-    time::Timestamp receive_stamp;
-    /// @brief 原始 `TimestampSync` 枚举（不进消息）。
-    adapted::TimestampSync sync = adapted::TimestampSync::kUnknown;
-};
 
 /**
  * @brief `exchange_ros` 的发布通道。
@@ -81,9 +66,18 @@ class RosSource : public Source<adapted::ImageFrame> {
         return name_;
     }
 
-    /// @brief 最近一次成功发布所对应帧的旁路诊断信息。
-    const TimeInfo& time_info() const noexcept {
-        return time_info_;
+    /**
+     * @brief 最近一次成功发布的帧的时钟域自述（契约 §6.3）。
+     *
+     * 与 `exchange_ipc` 返回同一类型 `adapted::TimeInfo`（基底唯一定义），
+     * 由该帧的 `sync` 经 `adapted::make_time_info()` 推导；未发布过帧时返回默认值
+     * `{kUnknown, kSteady, kUnknown, false}`。
+     *
+     * 与 `header.stamp` 自洽：`stamp_is_absolute_epoch == false` 的帧，
+     * `header.stamp` 必为零（§7 不允许把非绝对时间当 Unix 纪元发布）。
+     */
+    adapted::TimeInfo time_info() const override {
+        return adapted::make_time_info(sync_.load(std::memory_order_relaxed));
     }
 
     /// @brief 因同步状态不受支持而把 `header.stamp` 置零的次数。
@@ -111,7 +105,8 @@ class RosSource : public Source<adapted::ImageFrame> {
     std::string topic_;
     std::string name_;
     std::shared_ptr<adapted::Camera> device_;
-    TimeInfo time_info_;
+    /// @brief 最近一帧的同步状态；从未发布帧时保持 `kUnknown`（§6.3 未读到帧行）。
+    std::atomic<adapted::TimestampSync> sync_{adapted::TimestampSync::kUnknown};
     std::atomic<std::uint64_t> zeroed_stamp_count_{0};
 };
 

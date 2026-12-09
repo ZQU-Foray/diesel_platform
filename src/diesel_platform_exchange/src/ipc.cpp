@@ -1,5 +1,6 @@
 #include "diesel/platform/exchange/ipc.hpp"
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -39,17 +40,33 @@ template <typename FrameT, typename DeviceT> class PassthroughSource final : pub
 
     Result<void> read(adapted::FrameLease<FrameT>& out, time::Duration timeout) override {
         // §6.1：不做任何拷贝、不重写时间字段、不重映射错误——原样返回设备的结果。
-        return device_->read(out, timeout);
+        Result<void> result = device_->read(out, timeout);
+        if (result.ok() && out) {
+            // 只为 time_info() 记住同步状态；帧本身仍原样交付。
+            sync_.store(out->sync, std::memory_order_relaxed);
+        }
+        return result;
     }
 
     std::string_view name() const noexcept override {
         return name_;
     }
 
+    /// @brief 由最近一次成功 `read()` 的帧 `sync` 推导（§6.3）。
+    ///
+    /// 只存一个 `TimestampSync`（四字节枚举），单消费者线程写、任意线程可读；
+    /// `sync_` 用原子量避免 `read()` 线程与诊断线程之间的数据竞争，
+    /// 本函数只做一次原子读 + 一次 constexpr 纯函数映射，不加锁、不阻塞。
+    adapted::TimeInfo time_info() const override {
+        return adapted::make_time_info(sync_.load(std::memory_order_relaxed));
+    }
+
   private:
     BindingGuard binding_;
     std::shared_ptr<DeviceT> device_;
     std::string name_;
+    /// @brief 最近一帧的同步状态；从未读到帧时保持 `kUnknown`（§6.3 未读到帧行）。
+    std::atomic<adapted::TimestampSync> sync_{adapted::TimestampSync::kUnknown};
 };
 
 /// @brief 先占位、再构造 Source；构造失败时由 `BindingGuard` 解绑。

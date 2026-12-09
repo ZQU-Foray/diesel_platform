@@ -240,8 +240,14 @@ TEST_F(RosTimeTest, HeaderFieldsAndTimeInfo) {
     EXPECT_EQ(message.step, 8U);
     EXPECT_EQ(message.encoding, "mono8");
     EXPECT_EQ(message.data.size(), test::FakeCamera::payload_size());
-    EXPECT_EQ(ros_source.value()->time_info().receive_stamp.nanoseconds_since_epoch(), 99);
-    EXPECT_EQ(ros_source.value()->time_info().sync, adapted::TimestampSync::kPtp);
+    // §6.3：ros 侧返回 adapted::TimeInfo（与 ipc 同一类型），sync 原样透传。
+    const adapted::TimeInfo info = ros_source.value()->time_info();
+    EXPECT_EQ(info.sync, adapted::TimestampSync::kPtp);
+    EXPECT_EQ(info.stamp_domain, adapted::TimeDomain::kPtp);
+    EXPECT_EQ(info.receive_stamp_domain, adapted::TimeDomain::kSteady);
+    EXPECT_TRUE(info.stamp_is_absolute_epoch);
+    // §6.3 x §7 自洽：绝对帧的 header.stamp 必须等于原始 stamp，而不是 0。
+    EXPECT_EQ(stamp_ns(message.header.stamp), static_cast<std::uint64_t>(kPtpStampNanoseconds));
     EXPECT_EQ(ros_source.value()->zeroed_stamp_count(), 0U);
 }
 
@@ -276,6 +282,46 @@ TEST(RosStampConversionTest, ZeroAndUnsupportedSyncMapToZero) {
                   .nanoseconds(),
               static_cast<std::uint64_t>(kPtpStampNanoseconds));
     EXPECT_FALSE(zeroed);
+}
+
+/// @brief §6.3 × §7 自洽：对全部 7 种 sync，`header.stamp` 非零当且仅当
+///        `time_info().stamp_is_absolute_epoch` 为真。这是「不得把非绝对时间当 Unix
+///        纪元发布」的机器可检形态。
+TEST(RosStampConversionTest, HeaderStampNonZeroIffStampIsAbsoluteEpoch) {
+    const adapted::TimestampSync all_syncs[] = {
+        adapted::TimestampSync::kUnknown,     adapted::TimestampSync::kNoSync,
+        adapted::TimestampSync::kHostReceive, adapted::TimestampSync::kDeviceCalibrated,
+        adapted::TimestampSync::kPps,         adapted::TimestampSync::kPtp,
+        adapted::TimestampSync::kGpsPps};
+    const time::Timestamp non_zero = time::Timestamp::from_nanoseconds(kPtpStampNanoseconds);
+    for (const adapted::TimestampSync sync : all_syncs) {
+        const adapted::TimeInfo info = adapted::make_time_info(sync);
+        bool zeroed = false;
+        const rclcpp::Time header = to_ros_stamp(non_zero, sync, zeroed);
+        const bool header_is_zero = header.nanoseconds() == 0U;
+        EXPECT_EQ(!header_is_zero, info.stamp_is_absolute_epoch)
+            << "sync=" << static_cast<int>(sync);
+        EXPECT_EQ(header_is_zero, zeroed) << "sync=" << static_cast<int>(sync);
+        if (info.stamp_is_absolute_epoch) {
+            EXPECT_EQ(header.nanoseconds(), static_cast<std::uint64_t>(kPtpStampNanoseconds))
+                << "absolute frames must be published to the nanosecond";
+        }
+    }
+}
+
+/// @brief §6.3：从未发布过帧的 RosSource 返回默认 TimeInfo。
+TEST_F(RosTimeTest, TimeInfoDefaultsBeforeFirstFrame) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+    auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+
+    const adapted::TimeInfo info = ros_source.value()->time_info();
+    EXPECT_EQ(info.stamp_domain, adapted::TimeDomain::kUnknown);
+    EXPECT_EQ(info.receive_stamp_domain, adapted::TimeDomain::kSteady);
+    EXPECT_EQ(info.sync, adapted::TimestampSync::kUnknown);
+    EXPECT_FALSE(info.stamp_is_absolute_epoch);
 }
 
 } // namespace

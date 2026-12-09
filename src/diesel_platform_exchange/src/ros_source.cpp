@@ -15,25 +15,6 @@
 namespace diesel::platform::exchange {
 namespace {
 
-/// @brief 是否携带绝对（可映射到 Unix 纪元）时间。
-///
-/// 只有 PTP 与 GPS+PPS 两种同步状态意味着 `stamp` 已经是绝对 UTC 时间；
-/// 其余状态（含 `kDeviceCalibrated`：设备时间单调但不绝对）不可当 Unix 纪元用。
-constexpr bool carries_absolute_time(adapted::TimestampSync sync) noexcept {
-    switch (sync) {
-    case adapted::TimestampSync::kPtp:
-    case adapted::TimestampSync::kGpsPps:
-        return true;
-    case adapted::TimestampSync::kUnknown:
-    case adapted::TimestampSync::kNoSync:
-    case adapted::TimestampSync::kHostReceive:
-    case adapted::TimestampSync::kDeviceCalibrated:
-    case adapted::TimestampSync::kPps:
-        return false;
-    }
-    return false;
-}
-
 /// @brief Adapted 像素格式 → `sensor_msgs::image_encodings` 名（§7 未冻结项）。
 ///
 /// 只映射首期驱动（海康 MVS / Livox）产出的 8 位格式；其余格式返回空串，由调用方
@@ -70,7 +51,10 @@ std::string_view encoding_of(adapted::PixelFormat format) noexcept {
 } // namespace
 
 rclcpp::Time to_ros_stamp(time::Timestamp frame_stamp, adapted::TimestampSync sync, bool& zeroed) {
-    if (!carries_absolute_time(sync) || frame_stamp.nanoseconds_since_epoch() == 0) {
+    // 「能不能当 Unix 纪元用」不在本层另写一份映射：直接取 §6.3 的唯一推导结果，
+    // 从而保证 header.stamp 与 time_info().stamp_is_absolute_epoch 永远自洽。
+    const adapted::TimeInfo info = adapted::make_time_info(sync);
+    if (!info.stamp_is_absolute_epoch || frame_stamp.nanoseconds_since_epoch() == 0) {
         zeroed = true;
         return rclcpp::Time(0);
     }
@@ -100,9 +84,8 @@ Result<void> RosSource::read(adapted::FrameLease<adapted::ImageFrame>& out,
 }
 
 void RosSource::publish_frame(const adapted::ImageFrame& frame) {
-    time_info_.stamp = frame.stamp;
-    time_info_.receive_stamp = frame.receive_stamp;
-    time_info_.sync = frame.sync;
+    // time_info() 只记同步状态，域与绝对性由 adapted::make_time_info() 唯一推导。
+    sync_.store(frame.sync, std::memory_order_relaxed);
 
     bool zeroed = false;
     sensor_msgs::msg::Image message = to_image_msg(frame, zeroed);

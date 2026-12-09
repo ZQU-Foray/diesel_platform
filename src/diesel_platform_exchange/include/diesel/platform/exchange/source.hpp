@@ -9,6 +9,7 @@
 #include "diesel/platform/adapted/device.hpp"
 #include "diesel/platform/adapted/frame.hpp"
 #include "diesel/platform/adapted/frame_lease.hpp"
+#include "diesel/platform/adapted/time_info.hpp"
 #include "diesel/platform/result/result.hpp"
 #include "diesel/platform/time/duration.hpp"
 
@@ -59,6 +60,24 @@ template <typename FrameT> class Source {
     ///
     /// 返回值与设备生命周期无关，可在 `Source` 析构后继续持有。
     virtual std::string_view name() const noexcept = 0;
+
+    /**
+     * @brief 最近一帧的时钟域自述（契约 §6.3）。
+     *
+     * 返回类型是 **`adapted::TimeInfo`**：`TimeInfo` / `TimeDomain` / `make_time_info`
+     * 属于基底概念，唯一定义于 `adapted/time_info.hpp`；Exchange 层不得另定义同名
+     * 结构，也不得用 `using` 别名伪装成自己的类型。
+     *
+     * 语义（§6.3 四行，实现方必须用 `adapted::make_time_info(sync)` 推导，不得重写映射）：
+     * - `stamp_domain`：由最近一帧的 `sync` 逐值映射；`kHostReceive` 单列，不归 `kDevice`；
+     * - `receive_stamp_domain`：恒 `kSteady`（`receive_stamp` 永不进 ROS `header`）；
+     * - `sync`：原样透传，不推断、不升级；
+     * - `stamp_is_absolute_epoch`：仅 `sync ∈ {kPtp, kGpsPps}` 为 true。
+     *
+     * 未读到任何帧时返回默认值 `{kUnknown, kSteady, kUnknown, false}`：
+     * 不抛异常、不阻塞、不等待下一帧。
+     */
+    virtual adapted::TimeInfo time_info() const = 0;
 
   protected:
     Source() = default;
