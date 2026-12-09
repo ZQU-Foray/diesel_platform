@@ -22,7 +22,8 @@ namespace diesel::platform::exchange {
  * @note Source 析构即解绑，同一设备可再次 `make_source()`。
  * @note 返回值只表示「绑定成功」，不改变设备状态。
  */
-Result<std::unique_ptr<Source<adapted::ImageFrame>>> make_source(std::shared_ptr<adapted::Camera> device);
+Result<std::unique_ptr<Source<adapted::ImageFrame>>>
+make_source(std::shared_ptr<adapted::Camera> device);
 
 /**
  * @brief 为激光雷达创建一个进程内直通 `Source`（`exchange_ipc`）。
@@ -34,7 +35,7 @@ Result<std::unique_ptr<Source<adapted::ImageFrame>>> make_source(std::shared_ptr
  * @return 成功时返回独占设备读权限的 `Source<adapted::PointCloudFrame>`；
  *         失败语义同相机重载（`kInvalidArgument` + `device already bound`）。
  */
-Result<std::unique_ptr<Source<adapted::PointCloudFrame>>> make_source(
-    std::shared_ptr<adapted::Lidar> device);
+Result<std::unique_ptr<Source<adapted::PointCloudFrame>>>
+make_source(std::shared_ptr<adapted::Lidar> device);
 
 } // namespace diesel::platform::exchange

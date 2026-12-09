@@ -30,8 +30,8 @@ class FakeCamera final : public adapted::Camera {
     static constexpr std::size_t kPayloadSize = 64;
 
     FakeCamera()
-        : pool_(std::make_shared<adapted::FramePool<adapted::ImageFrame>>(kSlotCount,
-                                                                          kPayloadSize)) {
+        : pool_(
+              std::make_shared<adapted::FramePool<adapted::ImageFrame>>(kSlotCount, kPayloadSize)) {
         info_.vendor = "fake";
         info_.model = "fake-camera";
         info_.serial = "FAKE-CAM-0001";

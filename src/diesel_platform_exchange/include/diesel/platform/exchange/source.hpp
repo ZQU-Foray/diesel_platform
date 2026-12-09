@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
+#include "diesel/platform/adapted/device.hpp"
 #include "diesel/platform/adapted/frame.hpp"
 #include "diesel/platform/adapted/frame_lease.hpp"
 #include "diesel/platform/result/result.hpp"
@@ -33,10 +35,10 @@ namespace diesel::platform::exchange {
  */
 template <typename FrameT> class Source {
   public:
-    static_assert(
-        std::is_same_v<FrameT, adapted::ImageFrame> || std::is_same_v<FrameT, adapted::PointCloudFrame> ||
-            std::is_same_v<FrameT, adapted::ImuSample>,
-        "Source<FrameT> only supports adapted::ImageFrame / PointCloudFrame / ImuSample");
+    static_assert(std::is_same_v<FrameT, adapted::ImageFrame> ||
+                      std::is_same_v<FrameT, adapted::PointCloudFrame> ||
+                      std::is_same_v<FrameT, adapted::ImuSample>,
+                  "Source<FrameT> only supports adapted::ImageFrame / PointCloudFrame / ImuSample");
 
     virtual ~Source() = default;
 
@@ -62,9 +64,33 @@ template <typename FrameT> class Source {
     Source() = default;
 };
 
-/// @brief `Source::read()` 结果含「同一设备已被绑定」时的固定诊断子串。
+/// @brief 「同一设备已被绑定」时的固定诊断子串（§6.1）。
 ///
-/// 消费方按子串断言（§6.1），改动它等同于改动契约。
+/// 两个通道（ipc / ros）的 `make_*` 失败时，`Error::message` 都包含它；
+/// 消费方按子串断言，改动它等同于改动契约。
 inline constexpr std::string_view kDeviceAlreadyBoundMessage = "device already bound";
+
+namespace detail {
+
+/**
+ * @brief 把设备登记进进程级绑定表；已被占用时返回 `kInvalidArgument`。
+ *
+ * 仅供本包的 `make_source()` / `make_ros_source()` 使用：两个通道必须共享同一张表，
+ * 否则同一设备可以被 ipc 与 ros 各绑一次，违背「一 Device 一消费者线程」。
+ *
+ * @param device 设备地址（唯一键）。
+ * @param name 设备诊断名（进错误信息）。
+ * @param keep_alive 设备强引用，延长到 `unbind_device()` 为止。
+ */
+Result<void> bind_device(const void* device, std::string name,
+                         std::shared_ptr<const void> keep_alive);
+
+/// @brief 解除绑定；未绑定也安全。
+void unbind_device(const void* device) noexcept;
+
+/// @brief 设备诊断名：优先序列号，回退 frame_id，最后回退静态类型名。
+std::string describe_device(const adapted::Device& device);
+
+} // namespace detail
 
 } // namespace diesel::platform::exchange

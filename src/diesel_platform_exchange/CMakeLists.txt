@@ -22,6 +22,7 @@ find_package(diesel_platform_core REQUIRED)
 # 异常路径与编译期开关（-D_GLIBCXX_ASSERTIONS 等）必须与下游主程序一致，
 # 静态链接能规避「库与主程序各带一份 libstdc++ 异常 ABI」的分裂问题。
 add_library(diesel_platform_exchange_ipc STATIC
+    src/binding.cpp
     src/ipc.cpp
 )
 add_library(diesel_platform::exchange_ipc ALIAS diesel_platform_exchange_ipc)
@@ -48,7 +49,11 @@ if(DIESEL_PLATFORM_WITH_ROS)
     find_package(rclcpp REQUIRED)
     find_package(sensor_msgs REQUIRED)
 
+    # binding.cpp 编进两个 target 而不是让 ros 依赖 ipc：两个通道共用同一张设备
+    # 绑定表（见 src/binding.cpp 注释），但下游只想要 ros 时不该被拉入 ipc。
+    # 同一进程只链接其中一个 target，绑定表因此只有一份。
     add_library(diesel_platform_exchange_ros STATIC
+        src/binding.cpp
         src/ros_source.cpp
     )
     add_library(diesel_platform::exchange_ros ALIAS diesel_platform_exchange_ros)
@@ -58,6 +63,7 @@ if(DIESEL_PLATFORM_WITH_ROS)
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
+    # ros 不依赖 ipc：绑定表见上方 binding.cpp 的注释。
     target_link_libraries(diesel_platform_exchange_ros PUBLIC diesel_platform::adapted)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(diesel_platform_exchange_ros PRIVATE -Wall -Wextra -Wpedantic)
@@ -99,8 +105,10 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         )
         target_include_directories(diesel_platform_exchange_ros_tests
             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
+        # 测试自身同时链接 ipc 与 ros：§8 的时间对照要拿 ipc lease 与 header.stamp
+        # 比对。这只是测试可执行文件的依赖，两个库之间不互相依赖。
         target_link_libraries(diesel_platform_exchange_ros_tests
-            PRIVATE diesel_platform_exchange_ros GTest::gtest_main
+            PRIVATE diesel_platform_exchange_ros diesel_platform_exchange_ipc GTest::gtest_main
         )
         ament_target_dependencies(diesel_platform_exchange_ros_tests PUBLIC rclcpp sensor_msgs)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
