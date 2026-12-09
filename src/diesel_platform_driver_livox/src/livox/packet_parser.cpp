@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "diesel/platform/adapted/livox_packet_error.hpp"
+
 namespace diesel::platform::driver::livox::detail {
 namespace {
 
@@ -30,24 +32,13 @@ constexpr std::size_t kOffsetDataType = 10;
 constexpr std::size_t kOffsetTimeType = 11;
 constexpr std::size_t kOffsetTimestamp = 28;
 
-// 数据类型（Livox 通信协议 / LivoxLidarPointDataType）。
-constexpr std::uint8_t kDataTypeImu = 0x00;
-constexpr std::uint8_t kDataTypeCartesianHigh = 0x01;
-constexpr std::uint8_t kDataTypeCartesianLow = 0x02;
-constexpr std::uint8_t kDataTypeSpherical = 0x03;
-constexpr std::uint8_t kDataTypeDualEcho = 0x11;
+// 数据类型与各点类型的线上字节数来自 Adapted 层：厂商码翻译在那边，字节解析在这里。
 
 // 机型 ID（LivoxLidarDeviceType）。
 constexpr std::uint8_t kDeviceMid360 = 9;
 constexpr std::uint8_t kDeviceIndustrialHap = 10;
 constexpr std::uint8_t kDeviceHap = 15;
 constexpr std::uint8_t kDeviceMid360s = 35;
-
-// 各点类型的线上字节数（packed）。
-constexpr std::size_t kHighPointBytes = 14;
-constexpr std::size_t kLowPointBytes = 8;
-constexpr std::size_t kSphericalPointBytes = 10;
-constexpr std::size_t kImuBytes = 24;
 
 #pragma pack(push, 1)
 struct HighPoint {
@@ -84,10 +75,10 @@ struct ImuPayload {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(HighPoint) == kHighPointBytes, "Livox 高精度点布局必须为 packed");
-static_assert(sizeof(LowPoint) == kLowPointBytes, "Livox 低精度点布局必须为 packed");
-static_assert(sizeof(SphericalPoint) == kSphericalPointBytes, "Livox 球坐标点布局必须为 packed");
-static_assert(sizeof(ImuPayload) == kImuBytes, "Livox IMU 载荷必须为 24 字节");
+static_assert(sizeof(HighPoint) == adapted::livox_packet::kHighPointBytes, "Livox 高精度点布局必须为 packed");
+static_assert(sizeof(LowPoint) == adapted::livox_packet::kLowPointBytes, "Livox 低精度点布局必须为 packed");
+static_assert(sizeof(SphericalPoint) == adapted::livox_packet::kSphericalPointBytes, "Livox 球坐标点布局必须为 packed");
+static_assert(sizeof(ImuPayload) == adapted::livox_packet::kImuBytes, "Livox IMU 载荷必须为 24 字节");
 
 std::uint16_t read_u16(const std::uint8_t* data) noexcept {
     return static_cast<std::uint16_t>(data[0]) |
@@ -106,6 +97,9 @@ Error invalid(const char* message) {
     return make_error(ErrorCode::kInvalidArgument, message);
 }
 
+// Adapted 层的厂商码翻译入口；解析器只做字节布局。
+using adapted::livox_packet::point_size;
+
 } // namespace
 
 Result<PacketHeader> parse_header(const std::uint8_t* data, std::size_t size) {
@@ -113,7 +107,7 @@ Result<PacketHeader> parse_header(const std::uint8_t* data, std::size_t size) {
         return invalid("Livox 包头指针为空");
     }
     if (size < kPacketHeaderBytes) {
-        return make_error(ErrorCode::kFrameTooLarge, "Livox 包长度小于固定头部");
+        return adapted::livox_short_packet();
     }
 
     PacketHeader header;
@@ -128,37 +122,13 @@ Result<PacketHeader> parse_header(const std::uint8_t* data, std::size_t size) {
     header.timestamp_ns = read_u64(data + kOffsetTimestamp);
 
     if (header.length < kPacketHeaderBytes) {
-        return make_error(ErrorCode::kInvalidArgument, "Livox 包头 length 字段非法",
-                          static_cast<std::int32_t>(header.length));
+        return adapted::livox_invalid_header_length(header.length);
     }
     if (header.length > size) {
-        return make_error(ErrorCode::kFrameTooLarge, "Livox 包长度超过回调缓冲");
+        return adapted::livox_packet_exceeds_buffer();
     }
 
     return Result<PacketHeader>(header);
-}
-
-std::size_t point_size(std::uint8_t data_type) noexcept {
-    switch (data_type) {
-    case kDataTypeCartesianHigh:
-        return kHighPointBytes;
-    case kDataTypeCartesianLow:
-        return kLowPointBytes;
-    case kDataTypeSpherical:
-        return kSphericalPointBytes;
-    default:
-        return 0;
-    }
-}
-
-PacketKind packet_kind(std::uint8_t data_type) noexcept {
-    if (data_type == kDataTypeImu) {
-        return PacketKind::kImu;
-    }
-    if (point_size(data_type) != 0) {
-        return PacketKind::kPointCloud;
-    }
-    return PacketKind::kUnsupported;
 }
 
 Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet, std::size_t size,
@@ -170,23 +140,21 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
         return invalid("Livox 点云输出缓冲为空");
     }
     if (header.length > size) {
-        return make_error(ErrorCode::kFrameTooLarge, "Livox 点云包被截断");
+        return adapted::livox_truncated_points();
     }
     if (header.dot_num > capacity) {
-        return make_error(ErrorCode::kQueueFull, "Livox 点云输出缓冲不足",
-                          static_cast<std::int32_t>(header.dot_num));
+        return adapted::livox_output_too_small(header.dot_num);
     }
 
     const std::size_t stride = point_size(header.data_type);
     if (stride == 0) {
-        return make_error(ErrorCode::kUnsupportedFormat, "不支持的 Livox 点数据类型",
-                          static_cast<std::int32_t>(header.data_type));
+        return adapted::livox_unsupported_data_type(header.data_type);
     }
 
     const std::size_t payload_bytes = header.length - kPacketHeaderBytes;
     const std::size_t required = static_cast<std::size_t>(header.dot_num) * stride;
     if (payload_bytes < required) {
-        return make_error(ErrorCode::kInvalidArgument, "Livox 点云载荷长度与点数不匹配");
+        return adapted::livox_payload_point_mismatch();
     }
     if (header.dot_num == 0) {
         return Result<void>();
@@ -210,7 +178,7 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
 
         const std::uint8_t* raw = payload + index * stride;
         switch (header.data_type) {
-        case kDataTypeCartesianHigh: {
+        case adapted::livox_packet::kDataTypeCartesianHigh: {
             HighPoint value{};
             std::memcpy(&value, raw, sizeof(value));
             point.x = static_cast<float>(value.x) * static_cast<float>(kMillimetersToMeters);
@@ -220,7 +188,7 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
             point.tag = value.tag;
             break;
         }
-        case kDataTypeCartesianLow: {
+        case adapted::livox_packet::kDataTypeCartesianLow: {
             LowPoint value{};
             std::memcpy(&value, raw, sizeof(value));
             point.x = static_cast<float>(value.x) * static_cast<float>(kCentimetersToMeters);
@@ -230,7 +198,7 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
             point.tag = value.tag;
             break;
         }
-        case kDataTypeSpherical: {
+        case adapted::livox_packet::kDataTypeSpherical: {
             SphericalPoint value{};
             std::memcpy(&value, raw, sizeof(value));
             const double depth = static_cast<double>(value.depth) * kMillimetersToMeters;
@@ -244,8 +212,7 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
             break;
         }
         default:
-            return make_error(ErrorCode::kUnsupportedFormat, "不支持的 Livox 点数据类型",
-                              static_cast<std::int32_t>(header.data_type));
+            return adapted::livox_unsupported_data_type(header.data_type);
         }
     }
 
@@ -258,8 +225,8 @@ Result<void> parse_imu(const PacketHeader& header, const std::uint8_t* packet, s
     if (packet == nullptr) {
         return invalid("Livox IMU 包指针为空");
     }
-    if (header.length > size || header.length < kPacketHeaderBytes + kImuBytes) {
-        return make_error(ErrorCode::kInvalidArgument, "Livox IMU 包长度非法");
+    if (header.length > size || header.length < kPacketHeaderBytes + adapted::livox_packet::kImuBytes) {
+        return adapted::livox_invalid_imu_length();
     }
 
     ImuPayload value{};

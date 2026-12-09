@@ -11,13 +11,6 @@
 
 namespace diesel::platform::driver::livox::detail {
 
-/// @brief Livox Ethernet 包类型。
-enum class PacketKind {
-    kUnsupported,
-    kImu,
-    kPointCloud,
-};
-
 /// @brief 固定 36 字节头部；字段偏移见 Livox 通信协议。
 struct PacketHeader {
     std::uint8_t version = 0;
@@ -36,14 +29,8 @@ struct PacketHeader {
 /// @brief 解析固定头部；失败返回 `kInvalidArgument` 或 `kFrameTooLarge`。
 Result<PacketHeader> parse_header(const std::uint8_t* data, std::size_t size);
 
-/// @brief 返回点类型对应的字节数；未知类型返回 0。
-std::size_t point_size(std::uint8_t data_type) noexcept;
-
-/// @brief 包类型判定：0x00 为 IMU，0x01/0x02/0x03 为点云。
-PacketKind packet_kind(std::uint8_t data_type) noexcept;
-
 /**
- * @brief 解析点云载荷到 HAL 点结构。
+ * @brief 解析点云载荷到 Adapted 点结构。
  * @param header 已解析的头部。
  * @param packet 完整包（含 36 字节头）。
  * @param size 包长度，必须不小于 `header.length`。
@@ -61,7 +48,7 @@ Result<void> parse_points(const PacketHeader& header, const std::uint8_t* packet
 Result<void> parse_imu(const PacketHeader& header, const std::uint8_t* packet, std::size_t size,
                        adapted::ImuSample& out);
 
-/// @brief `time_type` → HAL 同步状态。
+/// @brief `time_type` → Adapted 同步状态。
 adapted::TimestampSync sync_from_time_type(std::uint8_t time_type) noexcept;
 
 /// @brief 机型默认线数：Mid-360/360s = 4，HAP = 6，其余 = 1。
