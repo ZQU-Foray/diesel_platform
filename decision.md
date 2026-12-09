@@ -1196,3 +1196,108 @@ Rejected（本条整体）:
 - Livox SDK 回调返回码（区别于包解析错误）本轮未上移，仍由驱动转发；
 - 「设备无关的字节流/帧读写接口」本期没有新增独立接口文件，接口位由 `link` 的目标形态体现；
 - 两个驱动的真实 SDK 构建 + HIL 必须在现场复跑（见裁决二 Consequences 第 3 条）。
+
+---
+
+## 2026-12-09 三层重构落地实录：提交归属、并发事故与两处人工判断失误
+
+Context: 三层重构的**实现阶段**（非契约阶段）在 `refactor/three-layer-architecture`
+分支上由六个并行实现者完成。过程中出现三次写入冲突、一次提交被抢、一次文件被并发覆盖，
+以及队长本人的两次判断失误。本条记录这些事实，使后来人看 `git log` 时不会把
+旧团队的成果误记作本轮的产出，也不会把已被证伪的解释当成结论。
+
+### 留痕一：`568be7f` 是旧团队成果，不是本轮产出
+
+Decision: `568be7f refactor(layering): hal 包更名为 adapted 包`（62 files changed,
++680/−679）由**本项目重构之前的既有工作**产生，不是本轮任何任务线的产物。
+
+Reason（须留痕的事实）:
+- 该提交一次性把 core 改名与两个驱动的全部 `include` / 命名空间搬完，横跨三个包；
+- 与 AGENTS.md「按逻辑单元小步提交」相反，但**已成事实、不回改历史**（改写公共分支
+  历史在本仓属破坏性操作），故记录归属而不重写；
+- 本轮 `t2`（Core 改名）、`t3`（Livox 对齐）、`t4`（Hikvision 对齐）三条任务线在接触
+  代码时，改名主体已经存在，成员报告的「完成」多为**接手并核实**，非新增产出。
+
+Consequences:
+- `git log --author` 无法区分本轮与旧团队（同一 `user.name`），归属只能靠本条留痕；
+- 评审该提交时，应把它当作「一个已合并的大改名」，而不是本轮的一次小步提交。
+
+### 留痕二：`69cf39e` / `9f63b38` 的拆分是被并发提交打断的结果
+
+Decision: 厂商码上移原本是单一逻辑单元，实际落成 `69cf39e` + `9f63b38` + `5e612a3`
+三个提交，**不是设计如此**，而是工作副本在未提交期间被另一个实现者提交（`49f0e82`、
+`69cf39e`）后只能落成增量的结果。
+
+Reason: 六个实现者共享同一工作区与同一分支，路径级「写域互斥」只是约定、不是锁。
+`src/diesel_platform_driver_livox/src/livox/packet_parser.*`、
+`src/diesel_platform_core/include/diesel/platform/adapted/mvs_error.hpp` 同时落在两条线的
+写域里。
+
+Consequences:
+- 本次之后，并行实现**必须一人一个 git worktree**；共享工作区的并行方式在本仓被禁止；
+- 审查这三个提交时，应按「一个逻辑单元的碎片」合并理解，不要按单提交语义解读。
+
+### 留痕三：`ros_time_test.cpp` 曾被并发覆盖后找回
+
+Decision: `src/diesel_platform_exchange/test/ros_time_test.cpp` 在并行期间被另一变体
+编辑，`exchange-dev` 以自己的旧副本**未先读文件即覆盖**（不安全写）；事后从该变体
+留存的副本找回原文，最终内容无丢失，`4d85c66` 中的版本是双方意图的合成版。
+
+Reason: 与留痕二同根——共享工作区。覆盖前不读文件是操作错误，但实施者主动交代了
+事故与找回过程，故记录事实而非追责。
+
+Consequences:
+- 该文件当前的对照测试同时验证「ipc 与 ros 两条通道绑定的设备是同一台」，由
+  `RosTimeTest.BindingIsSharedWithIpcs` 覆盖；测试可执行文件同时链接两个库，
+  两库之间无依赖。
+
+### 留痕四：队长两次判断失误（本仓惯例：错误同样入档）
+
+Decision: 本轮队长（Lead）有两次判断失误，均已在协作对话中更正，此处留档以免
+后来人拿错误结论当依据。
+
+1. **「`build_all.sh` 把 exchange 测试混入 core 计数」——错误。**
+   查 `core-ctest.log` 后确认 321 条全部是 core 自身用例（`ConfigResolverTest` 27、
+   `ConfigBinderTest` 21、`SetupTest` 16、`RoboLinkCodec` 16、`NetlinkWireTest` 16 等），
+   无一条 exchange 测试混入。当时的「321 = 308 + 13」算式吻合是巧合，不是因果。
+2. **同一错误被重复一次。** 成员报告「那 13 条是 `exchange_ros` 测试」后，
+   队长一度采纳该解释；该解释同样错误（13 条实为 `69cf39e` 的映射单测）。
+   双方均在同一个方向犯错：**看到算式吻合就当成因果**。
+
+Reason（入档理由）: 与「破坏性接口变更留痕」同理——一个被证伪的归因若只存在于对话里，
+后来人仍会从 `git log` 与旧日志里重新推出同样的错误结论。
+
+Consequences:
+- 本轮验收基线以**队长亲手在干净目录跑出的数字**为准：core 324（2 skipped）/
+  livox 59 / hikvision 108，`/opt/ros` 在 ctest 日志中出现 0 次；
+- 成员报告的计数一律视为线索，须由队长复跑确认后才进入 `plan.md`。
+
+### 留痕五：`header.stamp` 的实现语义（补充裁决，细化 2026-12-09 条 §8）
+
+Decision: `exchange_ros` 写 `header.stamp` 时，**只有** `TimestampSync::kPtp` 与
+`TimestampSync::kGpsPps` 做绝对时间换算；`kUnknown` / `kNoSync` / `kHostReceive` /
+`kDeviceCalibrated` / `kPps` 一律写 `0`，并记录一次 debug 日志。
+
+Reason: 2026-12-09 条 §8 第 1 行（`rclcpp::Time(stamp.ns, RCL_SYSTEM_TIME)`）与第 4 行
+（「无同步帧 stamp 为零」）若对所有帧生效则自相矛盾——设备时间单调但不绝对，
+按 Unix 纪元解释会跳到未来或过去。本条按第 4 行的意图收紧第 1 行的适用范围。
+
+Alternatives:
+- `kPps` 也按绝对处理：`kPps` 只提供秒级脉冲沿，无法给出绝对时刻，反而更糟。
+
+Rejected:
+- 对无同步帧取 `now()` 填充：伪造时间，且与 §8「不取 now()」直接冲突。
+
+### 已知局限（本条）
+
+- `src/diesel_platform_exchange/src/binding.cpp` 由 `exchange_ipc` 与 `exchange_ros`
+  **各自编译一份**，两库之间无依赖（下游可只装一个通道）。代价：同一进程同时链接
+  两库时存在两张绑定表，「一 Device 一 Source」的约束在跨通道时失效。发布 1.0 前
+  若出现「一个进程要同时用两个通道」的需求，应把绑定表提出为第三个 target 或让
+  ros 依赖 ipc，届时需改契约 §4 与 §7；
+- `exchange_ros` 的消息类型映射（`Image` 编码名 / `PointCloud2` `fields` / `Imu` 协方差）
+  只做了最小实现：`Mono10/12` 归 `mono16`，10/12 位 Bayer 与 `YUV422` 退化 `mono8`，
+  32 位 Bayer 编码位序按 `sensor_msgs/image_encodings.hpp` 注释映射（RGGB，非 Bayer 记法；
+  原文如此，实现者已按头文件注释取证）。以上均**未冻结**；
+- `.gitignore` 本轮追加了 `.dsh-tmp/`（本地构建/安装/日志目录），属构建产物约定，
+  与 DSH 本地工具链绑定，换工具链时应复核。
