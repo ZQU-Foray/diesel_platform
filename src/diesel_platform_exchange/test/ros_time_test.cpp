@@ -1,0 +1,282 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <sensor_msgs/msg/image.hpp>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "diesel/platform/exchange/ipc.hpp"
+#include "diesel/platform/exchange/ros.hpp"
+#include "fake_device.hpp"
+#include "rclcpp/rclcpp.hpp"
+
+namespace diesel::platform::exchange {
+namespace {
+
+/// @brief §8 的对照样本：PTP 绝对时间戳（纳秒），刻意保留非整毫秒部分。
+constexpr std::int64_t kPtpStampNanoseconds = 1'764'000'000'123'456'789;
+/// @brief GPS+PPS 样本，用于确认第二种绝对同步状态同样逐纳秒相等。
+constexpr std::int64_t kGpsStampNanoseconds = 1'764'003'600'000'000'001;
+/// @brief 订阅端的等待上限：本机 loopback 一帧远小于它，超时即失败而非无限等待。
+constexpr std::chrono::milliseconds kSpinBudget{5000};
+/// @brief 注入帧的序号（时间断言与序号无关，固定值即可）。
+constexpr std::uint64_t kTestSequence = 100;
+
+/// @brief builtin_interfaces::msg::Time（秒 + 纳秒）→ 纳秒总数。
+std::uint64_t stamp_ns(const builtin_interfaces::msg::Time& stamp) {
+    return static_cast<std::uint64_t>(stamp.sec) * 1'000'000'000U + stamp.nanosec;
+}
+
+adapted::ImageFrame make_frame(adapted::TimestampSync sync, std::int64_t stamp_ns,
+                               std::int64_t receive_ns) {
+    adapted::ImageFrame frame;
+    frame.width = 8;
+    frame.height = 8;
+    frame.stride = 8;
+    frame.pixel_format = adapted::PixelFormat::kMono8;
+    frame.device_frame_number = 5;
+    frame.trigger_index = 1;
+    frame.stamp = time::Timestamp::from_nanoseconds(stamp_ns);
+    frame.receive_stamp = time::Timestamp::from_nanoseconds(receive_ns);
+    frame.device_time_ns = 4'200;
+    frame.device_tick_frequency_hz = 1'000'000U;
+    frame.sync = sync;
+    return frame;
+}
+
+/// @brief 收一帧：既走 ipc Source（零拷贝），也走 ros Source，然后比对 header.stamp。
+class RosTimeTest : public ::testing::Test {
+  protected:
+    static void SetUpTestSuite() {
+        if (!rclcpp::ok()) {
+            rclcpp::init(0, nullptr);
+        }
+    }
+
+    static void TearDownTestSuite() {
+        if (rclcpp::ok()) {
+            rclcpp::shutdown();
+        }
+    }
+
+    void SetUp() override {
+        node_ = std::make_shared<rclcpp::Node>("exchange_ros_time_test");
+    }
+
+    void TearDown() override {
+        node_.reset();
+    }
+
+    /// @brief 把一帧同时送进两种通道并断言时间一致；返回收到的那条 ros 消息。
+    ///
+    /// 同一帧先经 ipc Source 取一次（零拷贝，拿到 lease），再经 ros Source 取一次
+    /// （深拷贝，拿到消息）；§8 对照表因此是「同源同值」而不是两边各自造数。
+    ::testing::AssertionResult deliver_and_compare(const adapted::ImageFrame& template_frame) {
+        auto camera = std::make_shared<test::FakeCamera>();
+        EXPECT_TRUE(camera->open().ok());
+        EXPECT_TRUE(camera->start().ok());
+        EXPECT_TRUE(camera->inject_stamped_frame(kTestSequence, template_frame));
+
+        auto ipc_source = make_source(camera);
+        if (!ipc_source.ok()) {
+            return ::testing::AssertionFailure() << "make_source failed: "
+                                                 << ipc_source.error().message;
+        }
+        adapted::FrameLease<adapted::ImageFrame> ipc_lease;
+        const Result<void> ipc_read =
+            ipc_source.value()->read(ipc_lease, time::Duration::from_milliseconds(5));
+        if (!ipc_read.ok() || !ipc_lease) {
+            return ::testing::AssertionFailure() << "ipc source read failed";
+        }
+        last_ipc_stamp_ = ipc_lease->stamp;
+        last_ipc_sync_ = ipc_lease->sync;
+        last_ipc_receive_stamp_ = ipc_lease->receive_stamp;
+        last_ipc_address_ = ipc_lease->data;
+        // ros 与 ipc 共享绑定表：同一设备不能被两个通道同时消费，先放掉 ipc。
+        ipc_lease.reset();
+        ipc_source.value().reset();
+        // 最新帧邮箱在第一次取走后就空了（FramePool 单写单读），ros 侧再注入同一帧。
+        EXPECT_TRUE(camera->inject_stamped_frame(kTestSequence, template_frame));
+
+        auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+        if (!ros_source.ok()) {
+            return ::testing::AssertionFailure()
+                   << "make_ros_source failed: " << ros_source.error().message;
+        }
+        std::vector<sensor_msgs::msg::Image> received;
+        auto subscription = node_->create_subscription<sensor_msgs::msg::Image>(
+            topic_name_, rclcpp::SensorDataQoS(),
+            [&received](sensor_msgs::msg::Image::ConstSharedPtr message) {
+                received.push_back(*message);
+            });
+
+        adapted::FrameLease<adapted::ImageFrame> lease;
+        const Result<void> read =
+            ros_source.value()->read(lease, time::Duration::from_milliseconds(5));
+        if (!read.ok()) {
+            return ::testing::AssertionFailure()
+                   << "ros source read failed: " << read.error().message;
+        }
+        if (!lease) {
+            return ::testing::AssertionFailure() << "ros source returned an empty lease";
+        }
+        last_lease_stamp_ = lease->stamp;
+        last_lease_sync_ = lease->sync;
+        last_lease_receive_stamp_ = lease->receive_stamp;
+
+        // 等订阅端拿到消息（单进程 loopback 需要 spin 才能回调）。
+        const auto deadline = std::chrono::steady_clock::now() + kSpinBudget;
+        while (received.empty() && std::chrono::steady_clock::now() < deadline) {
+            rclcpp::spin_some(node_);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (received.empty()) {
+            return ::testing::AssertionFailure() << "no Image message on " << topic_name_
+                                                 << " within " << kSpinBudget.count() << " ms";
+        }
+        last_message_ = std::move(received.front());
+        if (last_message_.data.size() != lease->size) {
+            return ::testing::AssertionFailure()
+                   << "payload size mismatch: msg=" << last_message_.data.size()
+                   << " lease=" << lease->size;
+        }
+        if (!std::equal(last_message_.data.begin(), last_message_.data.end(), lease->data)) {
+            return ::testing::AssertionFailure() << "payload bytes differ from the lease";
+        }
+        // §7：ros 必有一次深拷贝——消息载荷不能指向帧池槽位。
+        if (last_message_.data.data() == lease->data) {
+            return ::testing::AssertionFailure() << "ros payload must be a deep copy";
+        }
+        return ::testing::AssertionSuccess();
+    }
+
+    std::string topic_name_ = "/exchange_ros_time_test/image";
+    rclcpp::Node::SharedPtr node_;
+    sensor_msgs::msg::Image last_message_;
+    /// @brief 同一帧经 ipc Source 拿到的原始时间字段（§8 对照表左侧）。
+    time::Timestamp last_ipc_stamp_;
+    time::Timestamp last_ipc_receive_stamp_;
+    adapted::TimestampSync last_ipc_sync_ = adapted::TimestampSync::kUnknown;
+    const std::uint8_t* last_ipc_address_ = nullptr;
+    time::Timestamp last_lease_stamp_;
+    time::Timestamp last_lease_receive_stamp_;
+    adapted::TimestampSync last_lease_sync_ = adapted::TimestampSync::kUnknown;
+};
+
+/// @brief 绝对同步帧：ipc lease 的 stamp 与 ros header.stamp 逐纳秒相等。
+TEST_F(RosTimeTest, PtpStampMatchesToTheNanosecond) {
+    const adapted::ImageFrame frame =
+        make_frame(adapted::TimestampSync::kPtp, kPtpStampNanoseconds, 42);
+    ASSERT_TRUE(deliver_and_compare(frame));
+    // §8 第 1 行：ipc 的 stamp 与 ros 的 header.stamp 逐纳秒相等。
+    EXPECT_EQ(last_ipc_stamp_.nanoseconds_since_epoch(), kPtpStampNanoseconds);
+    EXPECT_EQ(stamp_ns(last_message_.header.stamp),
+              static_cast<std::uint64_t>(last_ipc_stamp_.nanoseconds_since_epoch()));
+    // §8 第 2/3 行：sync / receive_stamp 同源同值；receive_stamp 不进 header，只进
+    // time_info()（两者数值本就不同，相等性只对 stamp 成立）。
+    EXPECT_EQ(last_ipc_sync_, adapted::TimestampSync::kPtp);
+    EXPECT_EQ(last_ipc_receive_stamp_.nanoseconds_since_epoch(), 42);
+    // 零拷贝：ipc 交出的就是帧池槽位缓冲。
+    EXPECT_NE(last_ipc_address_, nullptr);
+}
+
+/// @brief 第二种绝对同步状态（GPS+PPS）同样逐纳秒相等。
+TEST_F(RosTimeTest, GpsPpsStampMatchesToTheNanosecond) {
+    const adapted::ImageFrame frame =
+        make_frame(adapted::TimestampSync::kGpsPps, kGpsStampNanoseconds, 7);
+    ASSERT_TRUE(deliver_and_compare(frame));
+    EXPECT_EQ(stamp_ns(last_message_.header.stamp),
+              static_cast<std::uint64_t>(last_ipc_stamp_.nanoseconds_since_epoch()));
+    EXPECT_EQ(last_ipc_stamp_.nanoseconds_since_epoch(), kGpsStampNanoseconds);
+}
+
+/// @brief 未同步帧（stamp 为零）：header.stamp 必须为零，不得填 now()。
+TEST_F(RosTimeTest, UnsyncedZeroStampStaysZero) {
+    const adapted::ImageFrame frame = make_frame(adapted::TimestampSync::kNoSync, 0, 0);
+    ASSERT_TRUE(deliver_and_compare(frame));
+    // §8 第 4 行：ipc 与 ros 两侧都保持零，任何一侧伪造 now() 都会打破相等。
+    EXPECT_EQ(last_ipc_stamp_.nanoseconds_since_epoch(), 0);
+    EXPECT_EQ(stamp_ns(last_message_.header.stamp),
+              static_cast<std::uint64_t>(last_ipc_stamp_.nanoseconds_since_epoch()));
+    EXPECT_EQ(last_message_.header.stamp.sec, 0);
+    EXPECT_EQ(last_message_.header.stamp.nanosec, 0U);
+    EXPECT_EQ(stamp_ns(last_message_.header.stamp), 0U);
+}
+
+/// @brief 非绝对同步状态但 stamp 非零：不得当成 Unix 时间发布。
+TEST_F(RosTimeTest, DeviceCalibratedStampIsNotPublishedAsAbsolute) {
+    const adapted::ImageFrame frame = make_frame(adapted::TimestampSync::kDeviceCalibrated,
+                                                 kPtpStampNanoseconds, kPtpStampNanoseconds + 1);
+    ASSERT_TRUE(deliver_and_compare(frame));
+    EXPECT_EQ(stamp_ns(last_message_.header.stamp), 0U);
+    EXPECT_EQ(last_ipc_sync_, adapted::TimestampSync::kDeviceCalibrated);
+    EXPECT_NE(last_ipc_stamp_.nanoseconds_since_epoch(), 0)
+        << "fixture must carry a non-zero raw stamp to prove it is NOT published";
+}
+
+/// @brief 帧头其余字段与旁路时间信息。
+TEST_F(RosTimeTest, HeaderFieldsAndTimeInfo) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+    auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+
+    const adapted::ImageFrame frame =
+        make_frame(adapted::TimestampSync::kPtp, kPtpStampNanoseconds, 99);
+    ASSERT_TRUE(camera->inject_stamped_frame(31, frame));
+    adapted::FrameLease<adapted::ImageFrame> lease;
+    ASSERT_TRUE(ros_source.value()->read(lease, time::Duration::from_milliseconds(5)).ok());
+    bool zeroed = true;
+    const sensor_msgs::msg::Image message = ros_source.value()->to_image_msg(*lease, zeroed);
+    EXPECT_FALSE(zeroed);
+    EXPECT_EQ(message.header.frame_id, "fake_camera");
+    EXPECT_EQ(message.width, 8U);
+    EXPECT_EQ(message.height, 8U);
+    EXPECT_EQ(message.step, 8U);
+    EXPECT_EQ(message.encoding, "mono8");
+    EXPECT_EQ(message.data.size(), test::FakeCamera::payload_size());
+    EXPECT_EQ(ros_source.value()->time_info().receive_stamp.nanoseconds_since_epoch(), 99);
+    EXPECT_EQ(ros_source.value()->time_info().sync, adapted::TimestampSync::kPtp);
+    EXPECT_EQ(ros_source.value()->zeroed_stamp_count(), 0U);
+}
+
+/// @brief 单消费者：ipc 已绑定的相机不能再交给 ros，反之亦然。
+TEST_F(RosTimeTest, BindingIsSharedWithIpc) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    auto ipc_source = make_source(camera);
+    ASSERT_TRUE(ipc_source.ok()) << ipc_source.error().message;
+    const Result<std::unique_ptr<RosSource>> ros_source =
+        make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_FALSE(ros_source.ok());
+    EXPECT_EQ(ros_source.error().code, ErrorCode::kInvalidArgument);
+    EXPECT_NE(ros_source.error().message.find("device already bound"), std::string::npos);
+    ipc_source.value().reset();
+    EXPECT_TRUE(make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera).ok());
+}
+
+/// @brief 换算入口的边界：零时间戳与不支持的同步状态都返回零。
+TEST(RosStampConversionTest, ZeroAndUnsupportedSyncMapToZero) {
+    bool zeroed = false;
+    EXPECT_EQ(to_ros_stamp(time::Timestamp{}, adapted::TimestampSync::kPtp, zeroed).nanoseconds(),
+              0U);
+    EXPECT_TRUE(zeroed);
+    EXPECT_EQ(to_ros_stamp(time::Timestamp::from_nanoseconds(kPtpStampNanoseconds),
+                           adapted::TimestampSync::kHostReceive, zeroed)
+                  .nanoseconds(),
+              0U);
+    EXPECT_TRUE(zeroed);
+    EXPECT_EQ(to_ros_stamp(time::Timestamp::from_nanoseconds(kPtpStampNanoseconds),
+                           adapted::TimestampSync::kPtp, zeroed)
+                  .nanoseconds(),
+              static_cast<std::uint64_t>(kPtpStampNanoseconds));
+    EXPECT_FALSE(zeroed);
+}
+
+} // namespace
+} // namespace diesel::platform::exchange

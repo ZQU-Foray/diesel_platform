@@ -1,0 +1,143 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+// 公共头直接引用 ROS 消息与日志类型，因此 exchange_ros 的消费者必须通过
+// `find_package(diesel_platform_exchange)` 拿到 rclcpp / sensor_msgs 的命名依赖。
+#include "diesel/platform/adapted/camera.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/frame_lease.hpp"
+#include "diesel/platform/exchange/source.hpp"
+#include "rclcpp/logger.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/publisher.hpp"
+#include "rclcpp/qos.hpp"
+#include "rclcpp/time.hpp"
+#include "sensor_msgs/msg/image.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
+
+namespace diesel::platform::exchange {
+
+/**
+ * @brief 一帧在 ROS 侧的旁路诊断信息（不进 `header`）。
+ *
+ * `receive_stamp` 属于 `kSteady` 时钟域，ROS 的 `header.stamp` 只能是
+ * `RCL_SYSTEM_TIME`；把前者塞进 `header` 会制造混域时间戳，因此两者在此分开携带
+ * （契约 §8：`receive_stamp` 不进 header）。
+ */
+struct TimeInfo {
+    /// @brief 原始 `stamp`（与 `header.stamp` 同源同值；未同步帧为零）。
+    time::Timestamp stamp;
+    /// @brief 原始 `receive_stamp`（`kSteady` 域，不得与 `stamp` 相减）。
+    time::Timestamp receive_stamp;
+    /// @brief 原始 `TimestampSync` 枚举（不进消息）。
+    adapted::TimestampSync sync = adapted::TimestampSync::kUnknown;
+};
+
+/**
+ * @brief `exchange_ros` 的发布通道。
+ *
+ * 与 `exchange_ipc` 共用 `Source` 契约，但交付物是一条 ROS 消息：
+ * - **必有一次深拷贝**：帧池槽位 → 消息载荷；本节不允许零拷贝（契约 §7）；
+ * - 时间只写 `header.stamp`，且**只接受绝对同步帧**：`sync ∈ {kPtp, kGpsPps}`
+ *   时取 `rclcpp::Time(stamp.ns, RCL_SYSTEM_TIME)`；其余同步状态（含 `stamp` 为零的
+ *   未同步帧）一律写 0，并在日志里记录一次；
+ * - 换算方向：`time::Timestamp`（纳秒计数）→ `rclcpp::Time`，前者视为
+ *   `kSystemWall`（Unix 纪元）纳秒；`kSteady` 域的 `receive_stamp` **不参与**换算，
+ *   只进 `time_info()`。
+ */
+class RosSource : public Source<adapted::ImageFrame> {
+  public:
+    /**
+     * @brief 构造发布通道。
+     *
+     * @param node 发布者宿主节点；必须比本对象活得久（`RosSource` 析构后发布者才释放）。
+     * @param topic 发布话题名（`sensor_msgs/msg/Image`）。
+     * @param qos 发布 QoS；常用 `rclcpp::SensorDataQoS()`（BestEffort + KeepLast(5)，
+     *            与 `sensor_msgs` 的传感器面约定一致）。
+     * @param device 帧来源；`make_ros_source()` 已保证非空且未被其它 Source 绑定。
+     */
+    RosSource(rclcpp::Node& node, std::string topic, const rclcpp::QoS& qos,
+              std::shared_ptr<adapted::Camera> device);
+
+    /**
+     * @brief 读取一帧并发布。
+     *
+     * `out` 拿到设备给出的同一租约（与 ipc 一致，不做第二份拷贝）；消息载荷由本方法
+     * 从该租约深拷贝一次。发布完成后 `out` 保留租约，调用方按帧池规则尽快释放。
+     *
+     * @param out 成功时写入帧租约。
+     * @param timeout 透传给 `Camera::read()`；超时返回 `ErrorCode::kTimeout`。
+     */
+    Result<void> read(adapted::FrameLease<adapted::ImageFrame>& out,
+                      time::Duration timeout) override;
+
+    std::string_view name() const noexcept override {
+        return name_;
+    }
+
+    /// @brief 最近一次成功发布所对应帧的旁路诊断信息。
+    const TimeInfo& time_info() const noexcept {
+        return time_info_;
+    }
+
+    /// @brief 因同步状态不受支持而把 `header.stamp` 置零的次数。
+    std::uint64_t zeroed_stamp_count() const noexcept {
+        return zeroed_stamp_count_.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief 把一帧转换为 `sensor_msgs::msg::Image`（深拷贝载荷）。
+     *
+     * 编码名只映射首期驱动保证的 8 位 Mono/Bayer；其余格式按 mono8 声明并在
+     * `debug` 日志里告警一次——载荷字节原样拷贝，不做格式转换。
+     *
+     * @param frame 源帧（帧池槽位视图）。
+     * @param zeroed_stamp 输出：本次是否因同步状态不受支持而把 stamp 置零。
+     */
+    sensor_msgs::msg::Image to_image_msg(const adapted::ImageFrame& frame,
+                                         bool& zeroed_stamp) const;
+
+  private:
+    void publish_frame(const adapted::ImageFrame& frame);
+
+    rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_;
+    rclcpp::Logger logger_;
+    std::string topic_;
+    std::string name_;
+    std::shared_ptr<adapted::Camera> device_;
+    TimeInfo time_info_;
+    std::atomic<std::uint64_t> zeroed_stamp_count_{0};
+};
+
+/**
+ * @brief 为相机创建 ROS 发布通道（`exchange_ros`）。
+ *
+ * @param node 发布者宿主节点，生命周期须覆盖返回的 `RosSource`。
+ * @param topic 发布话题名。
+ * @param qos 发布 QoS。
+ * @param device 相机；已由其它 Source 绑定时返回 `kInvalidArgument`，
+ *               message 含 `device already bound`（与 ipc 共享同一张绑定表）。
+ */
+Result<std::unique_ptr<RosSource>> make_ros_source(rclcpp::Node& node, const std::string& topic,
+                                                   const rclcpp::QoS& qos,
+                                                   std::shared_ptr<adapted::Camera> device);
+
+/**
+ * @brief 时间换算的唯一入口：`stamp` → ROS header 时间（契约 §7 / §8）。
+ *
+ * @param frame_stamp 帧的 `stamp`（`kSystemWall` 纳秒；未同步帧为零）。
+ * @param sync 帧的同步状态。
+ * @param zeroed 输出：是否因同步状态不受支持而返回零。
+ * @return 绝对同步帧返回 `rclcpp::Time(ns, RCL_SYSTEM_TIME)`；否则返回 `rclcpp::Time(0)`。
+ *
+ * @note 本函数**不读** `now()`：无绝对时间的帧在 ROS 侧就是零时间戳，不得伪造。
+ */
+rclcpp::Time to_ros_stamp(time::Timestamp frame_stamp, adapted::TimestampSync sync, bool& zeroed);
+
+} // namespace diesel::platform::exchange
