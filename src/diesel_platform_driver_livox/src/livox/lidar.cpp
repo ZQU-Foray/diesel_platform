@@ -6,6 +6,7 @@
 #include <system_error>
 #include <utility>
 
+#include "diesel/platform/adapted/livox_packet_error.hpp"
 #include "diesel/platform/time/clock.hpp"
 #include "livox/lidar_factory.hpp"
 #include "livox/lidar_impl.hpp"
@@ -27,13 +28,8 @@ constexpr float kStandardGravity = 9.80665F;
 
 // SDK 工作模式（LivoxLidarWorkMode）。
 constexpr std::uint8_t kWorkModeNormal = 0x01;
-// 点数据类型（LivoxLidarPointDataType）。
-constexpr std::uint8_t kDataTypeImu = 0x00;
-constexpr std::uint8_t kDataTypeHigh = 0x01;
-constexpr std::uint8_t kDataTypeLow = 0x02;
-constexpr std::uint8_t kDataTypeSpherical = 0x03;
-// 双回波在 SDK v1.3.1 公共头中未定义结构，按协议值下发，解析侧显式拒绝。
-constexpr std::uint8_t kDataTypeDualEcho = 0x11;
+// 点数据类型（LivoxLidarPointDataType）不在这里重定义：厂商码的唯一来源是
+// Adapted 层的 `adapted::livox_packet::kDataType*`，下发与解析共用同一组值。
 // 扫描模式（LivoxLidarScanPattern）。
 constexpr std::uint8_t kScanPatternNonRepetitive = 0x00;
 constexpr std::uint8_t kScanPatternRepetitive = 0x01;
@@ -550,7 +546,7 @@ void LidarImpl::handle_packet(const PacketSlot& slot, FrameAssembler& assembler)
         return;
     }
 
-    if (header.value().data_type == kDataTypeImu) {
+    if (header.value().data_type == adapted::livox_packet::kDataTypeImu) {
         if (!config_.imu_enabled) {
             return;
         }
@@ -632,17 +628,20 @@ void LidarImpl::release_resources_locked() noexcept {
 }
 
 std::uint8_t LidarImpl::data_type_value() const noexcept {
+    namespace lp = adapted::livox_packet;
+    // 双回波在 SDK v1.3.1 公共头中未定义结构，按协议值下发，解析侧显式拒绝。
+
     switch (config_.data_type) {
     case adapted::LidarConfig::PointDataType::kHigh:
-        return kDataTypeHigh;
+        return lp::kDataTypeCartesianHigh;
     case adapted::LidarConfig::PointDataType::kLow:
-        return kDataTypeLow;
+        return lp::kDataTypeCartesianLow;
     case adapted::LidarConfig::PointDataType::kSpherical:
-        return kDataTypeSpherical;
+        return lp::kDataTypeSpherical;
     case adapted::LidarConfig::PointDataType::kDualEcho:
-        return kDataTypeDualEcho;
+        return lp::kDataTypeDualEcho;
     }
-    return kDataTypeHigh;
+    return lp::kDataTypeCartesianHigh;
 }
 
 std::uint8_t LidarImpl::scan_pattern_value() const noexcept {

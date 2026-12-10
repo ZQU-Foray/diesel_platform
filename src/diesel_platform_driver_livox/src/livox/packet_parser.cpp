@@ -21,7 +21,7 @@ constexpr double kCentimetersToMeters = 0.01;
 // `time_interval` 的单位是 0.1 µs。
 constexpr std::int64_t kTimeIntervalToNanoseconds = 100;
 
-// 协议固定偏移（字节）。
+// 协议固定偏移（字节）；偏移 28 起是 8 字节时间戳（28 + 8 = 36 = kPacketHeaderBytes）。
 constexpr std::size_t kOffsetVersion = 0;
 constexpr std::size_t kOffsetLength = 1;
 constexpr std::size_t kOffsetTimeInterval = 3;
@@ -79,6 +79,13 @@ static_assert(sizeof(HighPoint) == adapted::livox_packet::kHighPointBytes, "Livo
 static_assert(sizeof(LowPoint) == adapted::livox_packet::kLowPointBytes, "Livox 低精度点布局必须为 packed");
 static_assert(sizeof(SphericalPoint) == adapted::livox_packet::kSphericalPointBytes, "Livox 球坐标点布局必须为 packed");
 static_assert(sizeof(ImuPayload) == adapted::livox_packet::kImuBytes, "Livox IMU 载荷必须为 24 字节");
+
+// 固定头部长度全仓只有 Adapted 层一份（`livox_packet::kPacketHeaderBytes`）；
+// `livox_api.hpp` 的 `kPacketHeaderBytes` 只是转引，这里再校验时间戳落在头部末尾。
+static_assert(kPacketHeaderBytes == adapted::livox_packet::kPacketHeaderBytes,
+              "驱动侧头部长度必须来自 Adapted 层");
+static_assert(kOffsetTimestamp + sizeof(std::uint64_t) == kPacketHeaderBytes,
+              "固定头部 36 B = 偏移 28 起的 8 字节时间戳结尾");
 
 std::uint16_t read_u16(const std::uint8_t* data) noexcept {
     return static_cast<std::uint16_t>(data[0]) |

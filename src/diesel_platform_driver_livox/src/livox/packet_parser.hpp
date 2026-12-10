@@ -12,6 +12,8 @@
 namespace diesel::platform::driver::livox::detail {
 
 /// @brief 固定 36 字节头部；字段偏移见 Livox 通信协议。
+/// 头部长度统一用 `livox_api.hpp` 的 `kPacketHeaderBytes`（转引自 Adapted 层），
+/// 本头文件不再重复定义。
 struct PacketHeader {
     std::uint8_t version = 0;
     std::uint16_t length = 0;
