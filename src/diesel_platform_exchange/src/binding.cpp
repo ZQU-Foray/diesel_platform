@@ -3,6 +3,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <typeinfo>
 #include <utility>
@@ -60,13 +61,29 @@ class BindingRegistry {
     }
 
     /// @brief 丢弃 `device` 的条目；未绑定也安全。
+    ///
+    /// 条目（含 `keep_alive`）只在锁内被**摘出**，锁释放后才析构：即使该条目持有设备
+    /// 最后一份强引用，`~Device`（join 取流线程、关 SDK 句柄等阻塞操作）也不会在
+    /// `mutex_` 持锁期间执行。这是本接口自带的保证，与调用方是否持有 `BindingGuard`、
+    /// 是否遵守「先解绑、再放强引用」的顺序**无关**——`unbind_device()` 是公开接口，
+    /// 直接调用同样安全；另一线程此时的 `bind()` / `is_bound()` 只会在锁外与阻塞式
+    /// 析构并行，而不会被它卡住。
     void unbind(const void* device) noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
-        // 注意：设备若在这里被销毁，`~Device`（含取流线程 join）会在锁内执行。
-        // 本包的 Source 不会走到这条路径：解绑前守卫与 `Source::device_` 各持一份
-        // 设备强引用，最后一份在 `Source` 析构流程的锁外释放（见 binding.hpp）。
-        // `unbind_device()` 作为内部接口保留「不带强引用」的原始语义，供诊断/测试用。
-        entries_.erase(device);
+        std::optional<Binding> removed;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto it = entries_.find(device);
+            if (it == entries_.end()) {
+                return;
+            }
+            // 只做不抛的移动（`std::string` / `std::shared_ptr` 的移动均 noexcept），
+            // 把可能触发 `~Device` 的那次共享指针析构推迟到 `mutex_` 之外。
+            removed.emplace(std::move(it->second));
+            // 被移动后的条目只剩空字符串与空 shared_ptr，销毁它不会碰到设备。
+            entries_.erase(it);
+        }
+        // `removed` 在此（互斥锁外）析构；若它是设备的最后一份强引用，`~Device` 也在
+        // 锁外执行。
     }
 
     /// @brief 只读查询：该键是否仍被占用。
@@ -109,8 +126,10 @@ void BindingGuard::release() noexcept {
         return;
     }
     bound_ = false;
-    // 先让注册表丢掉条目：本对象此刻仍持有 `keep_alive_`，所以这里**不可能**触发
-    // 设备析构——`~Device` 的取流线程 join 不会发生在绑定表互斥锁内。
+    // 先让注册表丢掉条目。锁内析构的安全性已由 `unbind_device()` 自带保证（条目在
+    // 锁外析构）；这里保持「先解绑、后放强引用」是为了让设备在解绑之后才回收：
+    // 本对象那份 `keep_alive_` 在整个解绑期间保持设备存活，`~Device` 不会夹在解绑与
+    // `Source::device_` 释放之间被提前触发。
     unbind_device(key_);
     // 最后才放掉本对象那份份额。`Source::device_` 更晚析构，因此解绑时设备必然
     // 存活，设备在解绑之后、锁外回收。
