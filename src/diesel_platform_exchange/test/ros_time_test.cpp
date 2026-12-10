@@ -7,6 +7,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "diesel/platform/exchange/binding.hpp"
@@ -378,6 +379,38 @@ TEST_F(RosTimeTest, RosSourceUnbindsForIpcAfterDestruction) {
     ASSERT_TRUE(ipc_source.ok()) << ipc_source.error().message;
     ipc_source.value().reset();
     EXPECT_TRUE(make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera).ok());
+}
+
+/// @brief P0-2（评审 hxsdds）：构造函数私有——单消费者契约不能被绕过。
+///
+/// 这条用例是**编译期**断言而非运行期断言：若 `RosSource` 的构造函数重新变成
+/// public，下面这行 `HasPublicCtor` 会变 `true`，静态断言立即编译失败，CI 直接红。
+/// 之所以用 static_assert 而不是「试着构造一下」，是因为绕过工厂的后果不是某个
+/// 返回值不对，而是同一台设备被两个 Source 并发持有——没有运行期信号可断言。
+TEST_F(RosTimeTest, RosSourceConstructorIsNotPublic) {
+    static_assert(!std::is_constructible_v<RosSource, rclcpp::Node&, std::string,
+                                           const rclcpp::QoS&, std::shared_ptr<adapted::Camera>>,
+                  "RosSource 构造函数必须私有：公开即可绕过 make_ros_source() 的绑定登记，"
+                  "同一 Camera 会被两个 Source 并发持有，单消费者契约静默失效");
+    SUCCEED();
+}
+
+/// @brief P0-2 的行为面：唯一入口 `make_ros_source()` 仍然独占设备。
+TEST_F(RosTimeTest, FactoryIsTheOnlyWayToBind) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+
+    auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+
+    // 工厂建出的 Source 已登记绑定点，因此 ipc 侧必须看到同一个占用。
+    auto ipc_source = make_source(camera);
+    EXPECT_FALSE(ipc_source.ok()) << "cameras bound through the factory must be exclusive";
+    EXPECT_NE(bound_error_message(camera), std::string());
+
+    ros_source.value().reset();
+    EXPECT_TRUE(make_source(camera).ok()) << "destruction must release the binding";
 }
 
 /// @brief P0：设备只在「绑定期 + 调用方持有」都结束后才析构。

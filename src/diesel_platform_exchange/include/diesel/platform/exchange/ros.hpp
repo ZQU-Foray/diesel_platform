@@ -25,6 +25,11 @@ namespace diesel::platform::exchange {
 
 class RosSource;
 
+/// @brief 前向声明：`RosSource` 的私有构造函数把本工厂列为 friend（定义见本文件末尾）。
+Result<std::unique_ptr<RosSource>> make_ros_source(rclcpp::Node& node, const std::string& topic,
+                                                   const rclcpp::QoS& qos,
+                                                   std::shared_ptr<adapted::Camera> device);
+
 namespace detail {
 
 /**
@@ -52,18 +57,6 @@ Result<void> bind_ros_source(RosSource& source, const std::string& name);
  */
 class RosSource : public Source<adapted::ImageFrame> {
   public:
-    /**
-     * @brief 构造发布通道。
-     *
-     * @param node 发布者宿主节点；必须比本对象活得久（`RosSource` 析构后发布者才释放）。
-     * @param topic 发布话题名（`sensor_msgs/msg/Image`）。
-     * @param qos 发布 QoS；常用 `rclcpp::SensorDataQoS()`（BestEffort + KeepLast(5)，
-     *            与 `sensor_msgs` 的传感器面约定一致）。
-     * @param device 帧来源；`make_ros_source()` 已保证非空且未被其它 Source 绑定。
-     */
-    RosSource(rclcpp::Node& node, std::string topic, const rclcpp::QoS& qos,
-              std::shared_ptr<adapted::Camera> device);
-
     /**
      * @brief 析构即解绑：释放设备读权限并把设备强引用交还绑定表。
      *
@@ -122,8 +115,31 @@ class RosSource : public Source<adapted::ImageFrame> {
                                          bool& zeroed_stamp) const;
 
   private:
+    /**
+     * @brief 构造发布通道。**私有**——唯一入口是 `make_ros_source()`。
+     *
+     * 单消费者契约由绑定表保证，而绑定表只在 `make_ros_source()` 里登记。构造函数
+     * 一旦公开，调用方就能绕开工厂直接构造，同一 `Camera` 于是可以同时被一个
+     * `RosSource` 和一个 ipc `Source` 持有、两边并发 `read()`——契约静默失效。
+     * 因此这里用 `private` 收口，与 ipc 侧把 `PassthroughSource` 关在 `.cpp` 匿名
+     * 命名空间里是同一套做法。
+     *
+     * @param node 发布者宿主节点；必须比本对象活得久（`RosSource` 析构后发布者才释放）。
+     * @param topic 发布话题名（`sensor_msgs/msg/Image`）。
+     * @param qos 发布 QoS；常用 `rclcpp::SensorDataQoS()`（BestEffort + KeepLast(5)，
+     *            与 `sensor_msgs` 的传感器面约定一致）。
+     * @param device 帧来源；`make_ros_source()` 已保证非空且未被其它 Source 绑定。
+     */
+    RosSource(rclcpp::Node& node, std::string topic, const rclcpp::QoS& qos,
+              std::shared_ptr<adapted::Camera> device);
+
     /// @brief 只给 `detail::bind_ros_source()` 登记绑定条目。
     friend Result<void> detail::bind_ros_source(RosSource& source, const std::string& name);
+    /// @brief 唯一构造入口：工厂需要拿到私有构造函数（见类注释）。
+    friend Result<std::unique_ptr<RosSource>> make_ros_source(rclcpp::Node& node,
+                                                              const std::string& topic,
+                                                              const rclcpp::QoS& qos,
+                                                              std::shared_ptr<adapted::Camera>);
 
     void publish_frame(const adapted::ImageFrame& frame);
 

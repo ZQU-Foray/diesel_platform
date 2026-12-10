@@ -174,7 +174,10 @@ Result<std::unique_ptr<RosSource>> make_ros_source(rclcpp::Node& node, const std
     // 没有碰过绑定表，不需要 catch-rethrow 之后再手工解绑。
     std::unique_ptr<RosSource> source;
     try {
-        source = std::make_unique<RosSource>(node, topic, qos, std::move(device));
+        // 不能用 `make_unique`：它在 `std::unique_ptr` 的实现里执行 `new T(...)`，
+        // 访问权属于标准库模板而非本工厂函数，friend 授权不生效。这里直接 `new`，
+        // 构造发生在工厂的上下文里，friend 才有效。
+        source = std::unique_ptr<RosSource>(new RosSource(node, topic, qos, std::move(device)));
     } catch (const std::exception& error) {
         return SourceResult::failure(construction_failure(name, error.what()));
     } catch (...) {
