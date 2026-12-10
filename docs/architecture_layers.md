@@ -109,7 +109,7 @@ class Source {
 
 | 行为 | 冻结要求 |
 |---|---|
-| 解绑守卫的归属 | 绑定/解绑由 `detail::BindingGuard`（`exchange/binding.hpp`，包内公共头）承担：`ipc` 与 `ros` 的实现对象各持一个**成员**守卫，守卫最后声明因而最先析构，解绑发生在 `RosSource` 析构内、发布者与设备引用释放之前；两个通道共用同一份实现，禁止在派生类里另写一遍解绑逻辑 |
+| 解绑守卫的归属 | 绑定/解绑由 `detail::BindingGuard`（`exchange/binding.hpp`，包内公共头）承担：`ipc` 与 `ros` 的实现对象各持一个**成员**守卫，守卫声明在所有需解绑释放的强引用成员之后（先解绑、后放强引用）。注册表锁内不会析构设备，这一点来自 `release()` 的两步次序——先 `unbind_device()` 再 `keep_alive_.reset()`，解绑时守卫自己那份强引用仍在，`~Device` 永远不在锁内——**与成员声明顺序无关**；成员顺序写错不会破坏该安全性，但会让设备强引用先于解绑释放（2026-12-10 变异实测：整包运行段错误）。两个通道共用同一份实现，禁止在派生类里另写一遍解绑逻辑 |
 | 第一个 `Source` | 构造成功 |
 | 同一 `Device` 上的第二个 `Source` | **必须**返回 `ErrorCode::kInvalidArgument`，`Error::message` 含 `device already bound`（gtest 断言子串） |
 | 第一个 `Source` 析构后 | **必须**解绑；同一 `Device` 可再次构造新的 `Source`（2026-12-10 前 ros 通道漏了这一步，见 [decision.md](../decision.md)「2026-12-10 PR #18 审计修复」） |

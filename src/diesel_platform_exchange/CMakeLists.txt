@@ -53,8 +53,12 @@ if(DIESEL_PLATFORM_WITH_ROS)
     # 被拉入 ipc，而两个通道又必须共用一张设备绑定表（见 src/binding.cpp 注释）。
     # 绑定表的份数由链接方式决定（实测）：
     # - 两个 STATIC 库同链进一个可执行文件：链接器对同一组符号去重 → 只有一张表；
-    # - 跨 DSO（两个 .so 各带一份 binding.o）：各有一张表，跨通道绑定互不可见。
-    # 后者不应出现；需要时可把绑定表提成单独的共享 target。
+    # - 两个 .so 各带一份 binding.o、按默认方式加载：注册表仍是同一个外部符号
+    #   → 同样只有一张表（2026-12-10 以 SHARED 组合实测，跨通道共用表用例通过）；
+    # - 只有对注册表做符号隔离（-Bsymbolic / --exclude-libs / hidden 可见性）才会
+    #   分裂成两张表；这类组合本仓未构造、未实测。
+    # 结论依赖链接器的符号解析行为，没有编译期保证；将来若某通道改为插件式加载
+    # 并做了符号隔离，需重新评估，届时宜把绑定表提成单独的共享 target。
     add_library(diesel_platform_exchange_ros STATIC
         src/binding.cpp
         src/ros_source.cpp
