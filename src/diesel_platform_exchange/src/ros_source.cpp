@@ -176,7 +176,9 @@ sensor_msgs::msg::Image RosSource::to_image_msg(const adapted::ImageFrame& frame
         RCLCPP_ERROR_THROTTLE(logger_, steady_clock(), 5000,
                               "[exchange_ros] %s: 像素格式 %d 无对应 encoding，拒绝发布",
                               topic_.c_str(), static_cast<int>(frame.pixel_format));
-        return {};
+        // 显式构造空消息：`return {}` 会命中 Image_ 的 explicit 绑定初始化构造函数，
+        // GCC 告警「initializer list would use explicit constructor」，而本仓要求零告警。
+        return sensor_msgs::msg::Image();
     }
     message.encoding = std::string(encoding);
     // §7：ros 通道必有一次深拷贝——帧池槽位在本方法返回后即可被设备复用。
