@@ -5,6 +5,9 @@
 - [x] 2026-11-14：将PR #6频率查询修复移植到最新Diesel命名基线，增加异常诊断及边界mock测试
 - [x] 2026-12-09：三层重构（Issue #17）契约冻结 → Exchange 包落地 → hal→adapted 改名与厂商码上移 →
       Lower Driver 侧复用 → 文档 / CI 收尾 → §五 六条验收全部 pass（实机 HIL 与真实 SDK 构建仍为现场欠账）
+- [x] 2026-12-10：按 PR #18 review 6274056446 的 14 条意见修复——RosSource 解绑守卫与异常安全
+      （P0-1 / P2-1 / P2-2）、绑定表与析构语义注释（P2-3 / P2-4）、驱动侧重复常量与包头长度
+      （P2-5 / P2-6）、文档改名残留与通道现状（P1-1 / P1-2 / P2-11）
 - [ ] 将本地修订提交并更新PR #6，重新触发远端CI（由用户操作）
 - [ ] 现场补两驱动的真实 SDK 构建与 HIL 复跑（改名后必须重验，见 decision.md 欠账第 1 条）
 
@@ -157,7 +160,7 @@
 ### M9/M10 交付物（Livox）
 
 - `src/diesel_platform_driver_livox/`（纯 CMake，不依赖 ROS）
-  - 公共工厂 `driver::livox::make_lidar(const hal::LidarConfig&)`，公共头无 SDK 类型；
+  - 公共工厂 `driver::livox::make_lidar(const adapted::LidarConfig&)`，公共头无 SDK 类型；
   - `livox_api.hpp` 函数表抽象 + stub/真实实现，`DIESEL_BUILD_DRIVER_LIVOX` 开关；
   - `LivoxRuntime`：进程级 SDK 引用计数、handle 路由、sink 墓地；
   - 原始包环（`SpscQueue<PacketSlot>`）+ 解析线程 + `FramePool` 组帧；

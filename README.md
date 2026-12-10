@@ -167,7 +167,7 @@ colcon test --event-handlers console_direct+
 | Hardware Adapted | 传感器 | 激光 · IMU · 相机 | 只暴露类型化数据读取接口，不暴露厂商 SDK 类型；厂商码 → `ErrorCode` 翻译在本层 | **接口与帧池已实现**；驱动进行中 |
 | Hardware Adapted | 执行器 | 底盘 · 云台 · 发射机构 | 指令 + 安全状态；内置超时归零 | 未开始 |
 | Lower Driver | 物理链路（`link`） | 串口 · CAN · USB | 字节流/帧读写，设备无关；`link` 与两个厂商驱动同层，**不属于 Adapted** | **USB CDC 字节通道已实现**（`link/usb_cdc_port.hpp`，无硬件测试）；串口/CAN 未开始 |
-| Exchange | 交付端口 | `exchange_ipc`（零拷贝直通）/ `exchange_ros`（发布） | 通道可插拔、时间字段原样透传；**ros 通道必有一次深拷贝** | **两通道已实现**；`exchange_ros` 需 `-DDIESEL_PLATFORM_WITH_ROS=ON` |
+| Exchange | 交付端口 | `exchange_ipc`（零拷贝直通）/ `exchange_ros`（发布） | 通道可插拔、时间字段原样透传；**ros 通道必有一次深拷贝** | **通道现状**：`exchange_ipc` 已提供 `Image` 与 `PointCloudFrame` 两种通道；`exchange_ros` **仅实现 `sensor_msgs/Image`，`PointCloud2` 尚未实现**（`point_lio` / `diesel_localization` 依赖它）；`exchange_ros` 需 `-DDIESEL_PLATFORM_WITH_ROS=ON` |
 
 ### 驱动包
 

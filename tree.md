@@ -80,6 +80,7 @@
 │   │   │   └── diesel_platform_exchangeConfig.cmake.in
 │   │   ├── include/diesel/platform/exchange/
 │   │   │   ├── source.hpp       Source<FrameT> 抽象 + make_source(Camera/Lidar)
+│   │   │   ├── binding.hpp      绑定守卫 detail::BindingGuard（先解绑、再释放设备；含只读 is_device_bound）
 │   │   │   ├── ipc.hpp          进程内直通端口（exchange_ipc，零拷贝 FrameLease）
 │   │   │   └── ros.hpp          ROS 2 发布端口（exchange_ros，仅 WITH_ROS=ON）
 │   │   ├── src/

@@ -24,7 +24,7 @@
   └──────────────────────────────────────────────────────┘
 
   ── 基底（不属于任何一层，三层都可依赖）──
-  time/ · hal/frame.hpp · FrameLease · FramePool · container/ · param/ · config/ · result/
+  time/ · adapted/frame.hpp · FrameLease · FramePool · container/ · param/ · config/ · result/
 ```
 
 依赖方向**自上而下，禁止反向**。`.diesel-layer` 仍是 `layer: L1`，
@@ -109,9 +109,10 @@ class Source {
 
 | 行为 | 冻结要求 |
 |---|---|
+| 解绑守卫的归属 | 绑定/解绑由 `detail::BindingGuard`（`exchange/binding.hpp`，包内公共头）承担：`ipc` 与 `ros` 的实现对象各持一个**成员**守卫，守卫最后声明因而最先析构，解绑发生在 `RosSource` 析构内、发布者与设备引用释放之前；两个通道共用同一份实现，禁止在派生类里另写一遍解绑逻辑 |
 | 第一个 `Source` | 构造成功 |
 | 同一 `Device` 上的第二个 `Source` | **必须**返回 `ErrorCode::kInvalidArgument`，`Error::message` 含 `device already bound`（gtest 断言子串） |
-| 第一个 `Source` 析构后 | 解绑；同一 `Device` 可再次构造新的 `Source` |
+| 第一个 `Source` 析构后 | **必须**解绑；同一 `Device` 可再次构造新的 `Source`（2026-12-10 前 ros 通道漏了这一步，见 [decision.md](../decision.md)「2026-12-10 PR #18 审计修复」） |
 | `read()` 成功 | 转调 `Camera::read()` / `Lidar::read()`，**不做任何拷贝**；返回值是同一 `FrameLease`（载荷指针逐字节相同） |
 | `read()` 失败 | 原样透传 `Error`（含 `vendor_code`），不重映射错误码 |
 | 时间字段 | `stamp` / `receive_stamp` / `device_time_ns` / `sync` / `device_tick_frequency_hz` 原样透传，**不得清零或重写** |
