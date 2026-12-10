@@ -1,13 +1,6 @@
 #include "diesel/platform/adapted/livox_packet_error.hpp"
 
 namespace diesel::platform::adapted {
-namespace {
-
-/// @brief 固定包头字节数（version 到 timestamp 共 40 B，见 Livox 通信协议）。
-/// @note 与 `PacketHeader` 的线上布局一致，改协议时要一起改。
-constexpr std::size_t kPacketHeaderBytes = 36;
-
-} // namespace
 
 namespace livox_packet {
 
@@ -25,16 +18,6 @@ std::size_t point_size(std::uint8_t data_type) noexcept {
 }
 
 } // namespace livox_packet
-
-LivoxPacketKind livox_packet_kind(std::uint8_t data_type) noexcept {
-    if (data_type == livox_packet::kDataTypeImu) {
-        return LivoxPacketKind::kImu;
-    }
-    if (livox_packet::point_size(data_type) != 0) {
-        return LivoxPacketKind::kPointCloud;
-    }
-    return LivoxPacketKind::kUnsupported;
-}
 
 Error livox_invalid_header_length(std::uint16_t length) {
     return make_error(ErrorCode::kInvalidArgument, "Livox 包头 length 字段非法",

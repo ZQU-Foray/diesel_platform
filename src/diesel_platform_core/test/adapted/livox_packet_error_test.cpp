@@ -18,17 +18,6 @@ TEST(AdaptedLivoxPacketError, PointSizeMatchesProtocol) {
     EXPECT_EQ(livox_packet::point_size(0xFFu), 0u);
 }
 
-/// @brief 包类型归类：0x00 为 IMU，0x01/0x02/0x03 为点云，其余不支持。
-TEST(AdaptedLivoxPacketError, PacketKindClassification) {
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeImu), LivoxPacketKind::kImu);
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeCartesianHigh),
-              LivoxPacketKind::kPointCloud);
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeCartesianLow), LivoxPacketKind::kPointCloud);
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeSpherical), LivoxPacketKind::kPointCloud);
-    EXPECT_EQ(livox_packet_kind(livox_packet::kDataTypeDualEcho), LivoxPacketKind::kUnsupported);
-    EXPECT_EQ(livox_packet_kind(0xFFu), LivoxPacketKind::kUnsupported);
-}
-
 /// @brief 结构性问题一律归 `kFrameTooLarge`，驱动据此只丢包不计断链。
 TEST(AdaptedLivoxPacketError, StructuralFailuresAreFrameTooLarge) {
     EXPECT_EQ(livox_short_packet().code, ErrorCode::kFrameTooLarge);

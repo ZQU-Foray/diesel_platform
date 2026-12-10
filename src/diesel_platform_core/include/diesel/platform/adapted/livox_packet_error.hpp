@@ -19,6 +19,12 @@ namespace diesel::platform::adapted {
  */
 namespace livox_packet {
 
+/// @brief 固定包头长度（version 到 timestamp 共 36 B，见 Livox 通信协议）。
+///
+/// 驱动 `livox_api.hpp` 的回调长度校验与驱动包解析器都以它为准；
+/// 双方不再各写一份协议布局常量。
+inline constexpr std::size_t kPacketHeaderBytes = 36;
+
 /// @brief IMU 包的数据类型。
 inline constexpr std::uint8_t kDataTypeImu = 0x00;
 /// @brief 高精度笛卡尔点（mm）。
@@ -46,26 +52,6 @@ inline constexpr std::size_t kImuBytes = 24;
 std::size_t point_size(std::uint8_t data_type) noexcept;
 
 } // namespace livox_packet
-
-/**
- * @brief 厂商包数据类型的分类结果。
- */
-enum class LivoxPacketKind {
-    /// @brief 点云包。
-    kPointCloud,
-    /// @brief IMU 包。
-    kImu,
-    /// @brief 驱动不支持的数据类型。
-    kUnsupported,
-};
-
-/**
- * @brief 把包数据类型归类为点云 / IMU / 不支持。
- *
- * @param data_type 协议里的数据类型字段。
- * @return 分类结果。
- */
-LivoxPacketKind livox_packet_kind(std::uint8_t data_type) noexcept;
 
 /**
  * @brief 协议头部长度字段非法（小于固定头部长）。
