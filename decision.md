@@ -1529,6 +1529,12 @@ Consequences:
 
 ### 解绑守卫的成员位置与「安全来自哪里」
 
+> **2026-12-10 追记**：本节的「锁内析构安全来自 `release()` 两步次序」已被下方
+> 「2026-12-10 追记：P2-4 绑定表条目改为锁外析构」取代——安全性现在由
+> `unbind_device()` 接口本身保证。本节保留为决策留痕；其**顺序契约**
+> （`binding_` 必须声明在需解绑释放的强引用成员之后）仍然有效，理由已收窄为
+> 「解绑时设备必须存活」，不再是「防止 `~Device` 落进锁内」。
+
 Decision:
 - `detail::BindingGuard` 的成员声明位置仍统一放在所有需被解绑释放的强引用成员**之后**
   （`ipc.cpp` 为 `device_ → name_ → sync_ → binding_`，`ros.hpp` 同理），注释与真实顺序一致；
@@ -1546,8 +1552,43 @@ Reason:
 
 Consequences:
 - 后续通道实现者若新增需要解绑释放的强引用成员，`binding_` 必须声明在其后；
-- 想真正守住这条顺序，需要一个能观测 `~Device` 与互斥锁持有时序关系的探针，当前未做，
-  留作已知测试缺口（已在审计回复中如实说明，不夸口已有覆盖）。
+  ~~想真正守住这条顺序，需要一个能观测 `~Device` 与互斥锁持有时序关系的探针，当前未做，
+  留作已知测试缺口~~——**该缺口已补**，见下方 P2-4 追记的
+  `SourceContractTest.DirectUnbindDestroysDeviceOutsideBindingMutex`。
+
+### 2026-12-10 追记：P2-4 绑定表条目改为锁外析构
+
+Decision:
+- `BindingRegistry::unbind()` 不再在 `mutex_` 持锁期间销毁条目：锁内把条目
+  **移入** `std::optional<Binding>`（`removed.emplace(std::move(it->second))`），
+  只做 `std::string` / `std::shared_ptr` 的 `noexcept` 移动，再 `entries_.erase(it)`；
+  锁释放后 `removed` 析构，若它是设备最后一份强引用，`~Device` 也在锁外执行；
+- **不改成递归锁**：递归锁只是让重入不崩，`~Device`（join 取流线程、关 SDK 句柄）
+  仍会在全局锁临界区内跑，阻塞面没变；
+- 未改任何 API 签名：`unbind_device()` / `bind_device()` / `is_device_bound()` /
+  `BindingGuard` 对外形态保持原样；
+- `binding.hpp`、`ipc.cpp:26-32`、`ipc.cpp` 成员注释、`ros.hpp` 析构与成员注释
+  同步改写：锁外析构是**接口自带保证**，顺序契约的理由收窄为「解绑时设备必须存活」。
+
+Reason:
+- 原实现 `std::lock_guard` 覆盖整个 `unbind()`，`entries_.erase()` 销毁 `Binding`
+  （内含 `keep_alive: std::shared_ptr<const void>`）。若是最后一份强引用，`~Device`
+  就在 `mutex_` 持锁期间执行；另一线程此时调 `bind()` 会死锁，即使不死锁也把阻塞
+  回收放进了全局锁临界区；
+- 正常路径（`BindingGuard::release()` 先 `unbind_device()` 后 `keep_alive_.reset()`）
+  确实不会触发，**但注释挡不住误用**：`unbind_device()` 是 `source.hpp` 的公开函数，
+  调用方直接用它就没有守卫垫着，锁内析构立刻可达。修在接口上而非文档上。
+
+Consequences:
+- 新增用例 `SourceContractTest.DirectUnbindDestroysDeviceOutsideBindingMutex`：
+  不经守卫直接 `unbind_device()` 使条目成为最后强引用，另一线程以原子握手在
+  `~Device` 期间调 `bind_device()`，析构里设 10 s 上限等 bind 完成并断言。
+  **修复前必失败**（`saw_bind_finish` Actual:false，10 s 后断言失败而非挂死），
+  修复后 1 ms 通过，`--gtest_repeat=200` 无抖动。变异核验由独立验证者复现：
+  改回 `lock_guard` 覆盖 `erase` → `***Failed 10.00s`，还原后 diff 与交付态一致；
+- 用例数：`WITH_ROS=ON` 45 → **47**；无 ROS exchange 25 → **27**；
+- 残留风险：10 s 仅是失败路径预算（`ctest -j24` 留调度余量），不是产品参数；
+  未跑 TSan/ASan，并发正确性证据来自该用例的时序断言而非竞态检测器。
 
 ### IMU：`Source` 的帧类型收窄到 `ImageFrame` / `PointCloudFrame`
 
@@ -1588,7 +1629,40 @@ Consequences:
 - 是否**编译** ros 通道仍只由 CMake 的 `-DDIESEL_PLATFORM_WITH_ROS` 控制：默认 OFF 时
   CMakeLists.txt 完全不 `find_package` 这三个包，「装了但不用」不影响纯 C++ 构建。
 
-### 提交规范缺口：scope 词表缺 exchange / adapted / livox / hikvision / plan / decision
+### 提交规范缺口：scope 词表与代码目录几乎零交集
+
+Decision:
+- **本仓不跨仓修改** `foray_docs`，词表增补待组织侧评审；
+- 本轮及此前的 39 个提交**不改写历史**（理由见 Reason 第 3 条），改为**前向合规**：
+  本次修复之后的提交一律按下列规则书写；
+- 在词表 PR 合入前，提交正文加一行 `Refs: <词表 PR 链接>`。
+
+Reason:
+- 实测口径（`git log --format='%s' origin/dev..HEAD`，39 个提交）：38 个带 scope、1 个无 scope，
+  **0 个**落在 `foray_docs/repository_structure.md` §6.6 现行词表
+  （`time math param log hal chassis gimbal shooter serial can`）内；
+- 词表**实证过时**，不是提交写错：词表里的 `hal` 正是本分支 `568be7f` 全量改名为
+  `adapted` 的那一层（HEAD 已无 `hal` 残留）；`math` / `log` / `chassis` / `gimbal` /
+  `shooter` / `serial` / `can` 七项在本仓 `git log --all` 为 0 提交、从未有过对应目录；
+  反向 `result` / `container` / `config` / `net` / `link` / `exchange` / `adapted`
+  都是现存模块却不在表内。词表 blame 到 2026-11-12（`9c3484db`），早于 12 月模块定型；
+- **不改写历史**：`AGENTS.md` 禁止「非必要 `rebase`」；分支已推送，PR #18 的 3 位评审
+  正以 `862c44c` 为评审锚点，force-push 会使其失效。代价是这 39 个提交保持不合规，
+  PR 中如实说明，不粉饰。
+
+Consequences:
+- 建议 `foray_docs/repository_structure.md` §6.6 的 `diesel_platform` 行替换为：
+  `time` `param` `result` `container` `config` `net` `adapted` `link` `exchange`
+  `livox` `hikvision` `serial` `can` `ci` `layering` `plan` `decision` `readme`
+  （`hal`→`adapted`；删 `math` `log` `chassis` `gimbal` `shooter`；补 12 项）；
+- **前向合规规则**（替代本文件早前「沿用最接近的既有 scope」的口径——该口径实测产出
+  0/39 合规，已证明不可执行）：`type` 只取 `feat` / `fix` / `docs` / `style` /
+  `refactor` / `perf` / `test` / `chore`（CI 配置用 `chore(ci)`，不用 `ci(...)`）；
+  `scope` 取模块名，跨层/跨包重构取 `layering`，CI 取 `ci`，文档取 `plan` /
+  `decision` / `readme`；有 `scope` 必须写，不留空；
+- 本仓**无 commitlint 门禁**（无 `.commitlintrc` / `.gitmessage` / hooks）。本次不添加：
+  39 个历史提交会让门禁直接红，且词表仍在变更期。建议词表合入后再加
+  `commitlint --from origin/dev`。
 
 ### Adapted 死代码删除：`livox_packet_kind()` / `LivoxPacketKind`
 
@@ -1627,20 +1701,6 @@ Consequences:
   升级后会编译失败——按本仓惯例明确记在此处而不是悄悄删；
 - **若将来确需按 `data_type` 分类**，必须在 Adapted 层重新设计（含 `kUnsupported` 与
   `LivoxPacketKind` 的边界含义）并**先在 `README.md` 补需求**，不得靠恢复这个符号来绕过需求流程。
-
-Decision:
-- 记录待组织侧增补，**本仓不跨仓修改** `foray_docs`；
-- 本轮及此前的相关提交按现有词表能表达的范围取 scope，不臆造新 scope。
-
-Reason:
-- `AGENTS.md` 要求 Conventional Commits 且 scope 见 `foray_docs/repository_structure.md` §6.6，
-  但该词表没有 `exchange` / `adapted` / `livox` / `hikvision` / `plan` / `decision` ——
-  本仓最常用的几个 scope 恰好都不在表内，实现者只能在「违规自造」与「用错 scope」之间二选一；
-- `foray_docs` 是组织公共仓，跨仓修改超出本仓职责边界，强行改会绕过其评审流程。
-
-Consequences:
-- 建议在 `foray_docs/repository_structure.md` §6.6 增补上述六个 scope；
-- 组织侧增补前，本仓提交一律沿用最接近的既有 scope，并在提交正文写明实际改动范围。
 
 ### P0-2：`RosSource` 构造函数公开 → 单消费者契约可被绕过，收口为 `private`
 

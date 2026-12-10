@@ -84,7 +84,7 @@
 │   │   │   ├── ipc.hpp          进程内直通端口（exchange_ipc，零拷贝 FrameLease）
 │   │   │   └── ros.hpp          ROS 2 发布端口（exchange_ros，仅 WITH_ROS=ON）
 │   │   ├── src/
-│   │   │   ├── binding.cpp      设备绑定表（同一 Device 只允许一个 Source）
+│   │   │   ├── binding.cpp      设备绑定表（同一 Device 只允许一个 Source；条目在锁外析构）
 │   │   │   ├── ipc.cpp          exchange_ipc 实现
 │   │   │   └── ros_source.cpp   exchange_ros 实现
 │   │   └── test/                Source 契约 / ipc 出口等价性 / ros 时间对照单测
