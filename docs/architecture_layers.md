@@ -113,6 +113,7 @@ class Source {
 | 第一个 `Source` | 构造成功 |
 | 同一 `Device` 上的第二个 `Source` | **必须**返回 `ErrorCode::kInvalidArgument`，`Error::message` 含 `device already bound`（gtest 断言子串） |
 | 第一个 `Source` 析构后 | **必须**解绑；同一 `Device` 可再次构造新的 `Source`（2026-12-10 前 ros 通道漏了这一步，见 [decision.md](../decision.md)「2026-12-10 PR #18 审计修复」） |
+| 构造入口唯一性 | **必须**只有工厂一个入口：`RosSource` 的构造函数是 `private`（`friend make_ros_source`），ipc 侧的实现类关在 `.cpp` 匿名命名空间里。**公开构造函数即等于允许绕过绑定表**，同一 `Device` 会被两个 `Source` 并发持有而契约静默失效（2026-12-10 由评审 `hxsdds` 发现，`RosSource` 当时是 public）。守护方式是编译期断言 `!std::is_constructible_v<RosSource, …>`，改成 public 会直接编译失败 |
 | `read()` 成功 | 转调 `Camera::read()` / `Lidar::read()`，**不做任何拷贝**；返回值是同一 `FrameLease`（载荷指针逐字节相同） |
 | `read()` 失败 | 原样透传 `Error`（含 `vendor_code`），不重映射错误码 |
 | 时间字段 | `stamp` / `receive_stamp` / `device_time_ns` / `sync` / `device_tick_frequency_hz` 原样透传，**不得清零或重写** |
@@ -229,7 +230,7 @@ enum class TimeDomain { kUnknown, kSteady, kDevice, kPtp, kGpsPps, kHostReceive 
 | 1 | 脱 ROS 构建 | verifier | 在 `env -u ROS_*` 且 `CMAKE_PREFIX_PATH` 不含 ROS 的 shell 里，`exchange_ipc` 及其依赖链 `cmake --build` + `ctest` 全绿，且 `ctest` 输出的用例数 > 0 |
 | 2 | 出口等价性 | exchange-dev 实现 + verifier 复跑 | Fake 设备经 `Source` 与直调 `read()` 逐字段相等：`sequence` / `sync` / `frame_id` / 载荷字节 / `stamp`；gtest 用例名可读。**等价性的参照物是注入时已知的模板帧，不是「两次调用恰好一致」**——模板逐字段逐字节可比，后者只能证明两次调用相同，证明不了 `Source` 没加料 |
 | 3 | 时间语义不漂移 | 文档化断言 + verifier | 本文件 §8 表格每条都有 gtest 或原文输出 |
-| 4 | 单消费者契约 | exchange-dev | 第二个 `Source` 返回 `kInvalidArgument`，gtest 覆盖 |
+| 4 | 单消费者契约 | exchange-dev | **三条都要过**：①第二个 `Source` 返回 `kInvalidArgument`；②第一个 `Source` 析构后同一设备可再次绑定（只验①会让「永远不解绑」的实现在这条判据下全绿，2026-12-10 的 `RosSource` 就是这样漏掉的）；③**构造入口唯一**——实现类的构造函数不得公开（编译期 `is_constructible` 断言），否则可绕过绑定表直接构造 |
 | 5 | 可插拔可测 | verifier | 用一个非 SDK 的 Fake Lower Driver（假字节通道）验证「加新链路不改 Adapted / Exchange」 |
 | 6 | 不回归 | verifier | core / exchange / livox / hikvision **四包** ctest 计数不低于基线（只升不降）；`.diesel-layer` 未变；grep 证明 `rclcpp` 未向下渗透 |
 

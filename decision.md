@@ -1586,3 +1586,40 @@ Reason:
 Consequences:
 - 建议在 `foray_docs/repository_structure.md` §6.6 增补上述六个 scope；
 - 组织侧增补前，本仓提交一律沿用最接近的既有 scope，并在提交正文写明实际改动范围。
+
+### P0-2：`RosSource` 构造函数公开 → 单消费者契约可被绕过，收口为 `private`
+
+Decision:
+- `RosSource` 的构造函数从 `public` 改为 `private`，`friend make_ros_source(...)` 是唯一构造入口；
+  ipc 侧早已把实现类 `PassthroughSource` 关在 `.cpp` 匿名命名空间里，两边现在同一套收口方式；
+- 工厂里**不能用 `std::make_unique`**，改回 `std::unique_ptr<T>(new T(...))`；
+- 新增编译期断言 `!std::is_constructible_v<RosSource, …>`（`RosSourceConstructorIsNotPublic`）
+  与行为用例 `FactoryIsTheOnlyWayToBind`。
+
+Reason:
+- 评审 `hxsdds` 在 PR #18 上指出：构造函数公开时，调用方可以完全绕开 `make_ros_source()`，
+  而绑定表只在工厂里登记，于是同一台 `Camera` 能被一个 `RosSource` 和一个 ipc `Source`
+  同时持有、两边并发 `read()` —— **`architecture_layers.md` §6.1 的单消费者契约静默失效，
+  且没有任何错误信号**。本轮在 `f640f84` 上用探针复现：直接构造后再 `make_source()` 仍返回成功。
+- 这不是「用起来别扭」，而是**契约可以被合法地绕过**：头文件把构造函数列在 `public:` 段，
+  就等于对外承诺了一个不登记绑定的入口。
+- `make_unique` 不能用是语言层面的必然：它在 `std::unique_ptr` 的实现内部执行 `new T(...)`，
+  访问权属于标准库模板而非友元函数，`friend` 授权不生效（本轮构建实测报
+  `is private within this context`）。
+
+Alternatives:
+- 保留 public 构造函数、在构造函数体里自己登记绑定：工厂路径会重复登记，且构造失败时的
+  回滚语义与「构造成功才登记」相冲突；
+- 改用 `detail::` 命名空间下的构造辅助类：多一层间接，收益与 `friend` 相同；
+- 只在文档里写「请勿直接构造」：评审发现的行为就是绕过约定，文档约束不了编译器。
+
+Rejected:
+- 用 `std::make_unique` 配合友元：语言层面做不到，见上。
+
+Consequences:
+- **破坏性接口变更**：仓库内无任何直接构造 `RosSource` 的调用方（`grep` 确认），
+  仓库外若存在使用方，升级后会编译失败——按本仓惯例明确记在此处；
+- 验收判据 #4 同步收窄为三条（拒绝第二个、析构后可重建、构造入口唯一），
+  前两条只验「拒绝」会让「永不解绑」与「可绕过」两种实现在判据下都全绿；
+- 变异验证：把构造函数改回 `public` 会让 `ros_time_test.cpp` 的 `static_assert` 立即编译失败，
+  CI 直接从编译阶段拦住，不依赖任何人记得去跑运行期用例。
