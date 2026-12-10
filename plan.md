@@ -412,9 +412,12 @@ M15_THREE_LAYER_DONE_SIGNED_OFF
     `943b5c4`（验收 #2 参照物）/ `a76cb06`（补记里程碑）；
   - 基底与实现 `df10934`（`TimeDomain`/`TimeInfo`/`make_time_info`）/ `b548fa9`（`Source::time_info()`）；
   - 文档与 CI `e8989b7` / `dd00902` / `ef2dc6e` / `3e2e399` / `01c29ed`（`build-ros2` 打开 `WITH_ROS`）；
-  - 留痕 `a004953` / `1f6b6e7`（收尾）。
-- 当前用例数（无 ROS、Release，口径见「测试计数口径」）：**core 333（2 skipped）/ exchange 21 /
-  hikvision 108 / livox 59**；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
+  - 留痕 `a004953` / `1f6b6e7`（收尾）；
+  - 2026-12-10 审计修复 `f354410`（收敛 Livox 包头常量、删死代码分类）/ `7380388`（Livox 复用
+    Adapted 常量与 `data_type`）/ `959bb15`（`RosSource` 析构解绑、异常安全、rosdep `condition`
+    恒假修正）/ `a1208eb`（docs 同步改名）。
+- 当前用例数（无 ROS、Release，口径见「测试计数口径」）：**core 332（2 skipped）/ exchange 25 /
+  hikvision 108 / livox 59**（exchange `WITH_ROS=ON` 为 38）；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
   `.diesel-layer` 自契约起未变。**地板只升不降**，2 个 skip 按用例名认、不按 CTest 序号认。
 - 未销账的欠账（不可因六条全绿而视为完成）：
   1. 两个驱动的**真实 SDK 构建与 HIL 必须在现场复跑**——`hal` → `adapted` 是破坏性改名，

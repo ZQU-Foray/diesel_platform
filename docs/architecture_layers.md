@@ -233,8 +233,8 @@ enum class TimeDomain { kUnknown, kSteady, kDevice, kPtp, kGpsPps, kHostReceive 
 | 5 | 可插拔可测 | verifier | 用一个非 SDK 的 Fake Lower Driver（假字节通道）验证「加新链路不改 Adapted / Exchange」 |
 | 6 | 不回归 | verifier | core / exchange / livox / hikvision **四包** ctest 计数不低于基线（只升不降）；`.diesel-layer` 未变；grep 证明 `rclcpp` 未向下渗透 |
 
-**基线计数（2026-12-09，Release，无 ROS 环境）**：core **333**（331 通过 / 2 自检 skip）·
-exchange **21**（`WITH_ROS=OFF`）· hikvision 108 · livox 59；四包 ctest 日志中 `/opt/ros` 出现 0 次。
+**基线计数（2026-12-10，Release，无 ROS 环境）**：core **332**（330 通过 / 2 自检 skip）·
+exchange **25**（`WITH_ROS=OFF`）· hikvision 108 · livox 59；四包 ctest 日志中 `/opt/ros` 出现 0 次。
 
 基线演进（地板只升不降，任何一次改动使任一包计数低于下表末行即判验收 #6 fail）：
 
@@ -243,6 +243,12 @@ exchange **21**（`WITH_ROS=OFF`）· hikvision 108 · livox 59；四包 ctest �
 | 契约冻结（种子） | 308 | — | 合同签署时本机实跑 |
 | 厂商码上移后 | 324 | 11 | `69cf39e` +11 映射单测、`5e612a3` +3 对账 |
 | `time_info` 落地后 | 333 | 21 | `df10934` +9 `TimeInfoTest`、`b548fa9` +10 ipc/ros 用例 |
+| 2026-12-10 审计修复后 | 332 | 25 | `f354410` −1（删除零调用的 `PacketKindClassification` 死代码用例）、`959bb15` +4 解绑/异常安全用例 |
+
+> **编号下限是独立于包计数的另一条轴**：上述计数只覆盖 core 与 exchange。livox 恒为 59、
+> hikvision 恒为 108，是**只升不降的下限**，并非它们的实测上限——`7380388` 只动了常量引用与
+> `static_assert`，未增删用例，因此两个驱动的计数在本轮不变。任何使 livox < 59 或 hikvision < 108
+> 的改动同样判验收 #6 fail。
 
 > 2 个自检 skip 的用例**按名字**认，不按 CTest 序号认（序号随用例增删漂移）：
 > `RoboLinkHostLink.HandshakeStatusControlAndTimeout` 与
