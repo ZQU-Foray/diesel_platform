@@ -9,6 +9,7 @@
 #include "diesel/platform/adapted/camera.hpp"
 #include "diesel/platform/exchange/binding.hpp"
 #include "diesel/platform/time/timestamp.hpp"
+#include "rclcpp/clock.hpp"
 #include "rclcpp/logging.hpp"
 #include "rclcpp/qos.hpp"
 #include "rclcpp/time.hpp"
@@ -17,10 +18,19 @@
 namespace diesel::platform::exchange {
 namespace {
 
-/// @brief Adapted 像素格式 → `sensor_msgs::image_encodings` 名（§7 未冻结项）。
+/// @brief 节流日志用的时钟：只用于限频，不参与任何时间语义推导。
+rclcpp::Clock& steady_clock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+
+/// @brief Adapted 像素格式 → `sensor_msgs::image_encodings` 名。
 ///
-/// 只映射首期驱动（海康 MVS / Livox）产出的 8 位格式；其余格式返回空串，由调用方
-/// 退化为 `mono8` 并在 `debug` 日志中告警一次（载荷字节原样拷贝，不做转换）。
+/// 返回空串表示「本通道无法忠实表达该格式」。调用方**不得**再拿一个近似编码顶上：
+/// `sensor_msgs/Image` 只承载编码名与原始字节，订阅端据编码名反推每像素字节数。
+/// 标错编码不是「精度差一点」，而是让订阅端按错误的步长解读真实载荷——YUV422 每
+/// 像素 2 字节会被当成 mono8 的 1 字节读取，画面直接花掉，且没有任何错误信号。
+/// 空的唯一合法处理是拒绝发布（见 `to_image_msg`）。
 std::string_view encoding_of(adapted::PixelFormat format) noexcept {
     switch (format) {
     case adapted::PixelFormat::kMono8:
@@ -40,8 +50,10 @@ std::string_view encoding_of(adapted::PixelFormat format) noexcept {
         return sensor_msgs::image_encodings::RGB8;
     case adapted::PixelFormat::kBgr8:
         return sensor_msgs::image_encodings::BGR8;
-    // 10/12 位 Bayer 与 YUV422 在 sensor_msgs 里没有对应的 8 位及以下编码名；
-    // 这些格式驱动写入设备前就会返回 kUnsupportedFormat，ROS 侧统一退化为 mono8。
+    // 以下格式在 `sensor_msgs/image_encodings` 里没有能如实描述其每像素布局的名字：
+    // 10/12 位 Bayer 的存储宽度与位打包方式随驱动而定，YUV422 是 2 字节/像素的色差
+    // 格式。给它们套 `mono16` / `mono8` 都会让订阅端按错误步长读载荷，因此返回空串，
+    // 由 `to_image_msg` / `read()` 拒绝发布并给出可诊断的错误，而不是发一帧坏数据。
     case adapted::PixelFormat::kBayerRG10:
     case adapted::PixelFormat::kBayerRG12:
     case adapted::PixelFormat::kYuv422:
@@ -106,9 +118,22 @@ Result<void> RosSource::read(adapted::FrameLease<adapted::ImageFrame>& out,
     if (!result.ok()) {
         return result;
     }
-    if (out) {
-        publish_frame(*out);
+    if (!out) {
+        return result;
     }
+    // §7：无法忠实表达的像素格式不发布。宁可让调用方拿到明确错误，也不能把一帧
+    // 标注错误的图像发出去——订阅端无从察觉，只会看到花屏。
+    if (encoding_of(out->pixel_format).empty()) {
+        RCLCPP_ERROR_THROTTLE(logger_, steady_clock(), 5000,
+                              "[exchange_ros] %s: 像素格式 %d 无对应 sensor_msgs encoding，"
+                              "拒绝发布（请改用支持该格式的通道或转换后再接入）",
+                              topic_.c_str(), static_cast<int>(out->pixel_format));
+        return Result<void>::failure(make_error(
+            ErrorCode::kUnsupportedFormat, "exchange_ros: 像素格式 " +
+                                               std::string(adapted::to_string(out->pixel_format)) +
+                                               " 无对应 sensor_msgs image encoding，拒绝发布"));
+    }
+    publish_frame(*out);
     return result;
 }
 
@@ -146,12 +171,14 @@ sensor_msgs::msg::Image RosSource::to_image_msg(const adapted::ImageFrame& frame
     message.step = frame.stride;
     const std::string_view encoding = encoding_of(frame.pixel_format);
     if (encoding.empty()) {
-        message.encoding = sensor_msgs::image_encodings::MONO8;
-        RCLCPP_DEBUG(logger_, "[exchange_ros] %s: 像素格式 %d 未映射，按 mono8 发布",
-                     topic_.c_str(), static_cast<int>(frame.pixel_format));
-    } else {
-        message.encoding = std::string(encoding);
+        // 不可达：`read()` 已在发布前拦下未映射格式，这里只是让 `to_image_msg` 单独
+        // 被调用时也有确定行为，而不是悄悄发一帧编码与载荷不符的消息。
+        RCLCPP_ERROR_THROTTLE(logger_, steady_clock(), 5000,
+                              "[exchange_ros] %s: 像素格式 %d 无对应 encoding，拒绝发布",
+                              topic_.c_str(), static_cast<int>(frame.pixel_format));
+        return {};
     }
+    message.encoding = std::string(encoding);
     // §7：ros 通道必有一次深拷贝——帧池槽位在本方法返回后即可被设备复用。
     if (frame.data != nullptr && frame.size > 0) {
         message.data.assign(frame.data, frame.data + frame.size);

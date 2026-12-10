@@ -73,8 +73,16 @@ class RosSource : public Source<adapted::ImageFrame> {
      * `out` 拿到设备给出的同一租约（与 ipc 一致，不做第二份拷贝）；消息载荷由本方法
      * 从该租约深拷贝一次。发布完成后 `out` 保留租约，调用方按帧池规则尽快释放。
      *
+     * **编码契约**：帧的 `pixel_format` 若没有能如实描述的 `sensor_msgs` encoding
+     * （目前是 10/12 位 Bayer 与 YUV422），本方法**不发布**并返回
+     * `ErrorCode::kUnsupportedFormat`。这与 ipc 通道不同——ipc 透传原始载荷、不附
+     * 编码名，所以不存在标错的可能；ros 消息强制携带编码名，标错即等于让订阅端按
+     * 错误步长解读载荷，故只能拒绝。8 位 Mono/Bayer、RGB8、BGR8、Mono10/12 正常发布。
+     *
      * @param out 成功时写入帧租约。
      * @param timeout 透传给 `Camera::read()`；超时返回 `ErrorCode::kTimeout`。
+     * @return 像素格式无对应 encoding 时返回 `kUnsupportedFormat`（此时 `out` 可能
+     *         已持有租约，调用方按帧池规则释放即可）。
      */
     Result<void> read(adapted::FrameLease<adapted::ImageFrame>& out,
                       time::Duration timeout) override;
@@ -105,11 +113,18 @@ class RosSource : public Source<adapted::ImageFrame> {
     /**
      * @brief 把一帧转换为 `sensor_msgs::msg::Image`（深拷贝载荷）。
      *
-     * 编码名只映射首期驱动保证的 8 位 Mono/Bayer；其余格式按 mono8 声明并在
-     * `debug` 日志里告警一次——载荷字节原样拷贝，不做格式转换。
+     * `sensor_msgs/Image` 只承载编码名与原始字节，订阅端据编码名反推每像素字节数，
+     * 因此**编码名必须与载荷布局严格一致**。无法忠实表达格式（目前是 10/12 位
+     * Bayer 与 YUV422）时返回**空消息**，而不是拿 `mono8` 之类近似编码顶上——
+     * 标错编码会让订阅端按错误步长解读真实载荷，画面损坏却没有任何错误信号。
+     *
+     * 实时路径（`read()`）已在发布前拦截这类格式并返回 `kUnsupportedFormat`，
+     * 正常调用不会走到空消息分支；本方法保持自洽是为了单独调用时行为确定。
      *
      * @param frame 源帧（帧池槽位视图）。
      * @param zeroed_stamp 输出：本次是否因同步状态不受支持而把 stamp 置零。
+     * @return 转换结果；`frame.pixel_format` 无对应 encoding 时返回空消息
+     *         （`encoding` 与 `data` 皆空，可据此判定）。
      */
     sensor_msgs::msg::Image to_image_msg(const adapted::ImageFrame& frame,
                                          bool& zeroed_stamp) const;

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <string>
 #include <thread>
@@ -447,6 +448,169 @@ TEST_F(RosTimeTest, FailedConstructionReturnsErrorWithoutLeakingBinding) {
 
     auto rebuilt = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
     ASSERT_TRUE(rebuilt.ok()) << rebuilt.error().message;
+}
+
+// ---- 编码契约：编码名必须与载荷布局一致，不一致就拒绝发布 ----
+
+/// @brief 载荷布局为「每像素 2 字节」的帧：宽 4 × 高 8 × 2 = 64，正好填满 Fake 槽位。
+///
+/// 不用 `make_frame()` 的 8×8：Fake 帧池槽位固定 64 字节，8×8 的 YUV422 需要 128。
+/// `stride` 按 Adapted 约定写成每行字节数。
+adapted::ImageFrame make_two_byte_pixel_frame(adapted::PixelFormat format) {
+    adapted::ImageFrame frame = make_frame(adapted::TimestampSync::kPtp, kPtpStampNanoseconds, 99);
+    frame.width = 4;
+    frame.height = 8;
+    frame.stride = 8;
+    frame.pixel_format = format;
+    return frame;
+}
+
+/// @brief `to_image_msg` 对无对应 encoding 的格式返回空消息，而不是伪造 mono8。
+TEST_F(RosTimeTest, UnmappedPixelFormatYieldsEmptyImageNotFakeMono8) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+    auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+
+    ASSERT_TRUE(
+        camera->inject_stamped_frame(21, make_two_byte_pixel_frame(adapted::PixelFormat::kYuv422)));
+
+    adapted::FrameLease<adapted::ImageFrame> lease;
+    const Result<void> read_result =
+        ros_source.value()->read(lease, time::Duration::from_milliseconds(5));
+    // read() 拒绝发布，但租约已经取到并留在 out 里（契约如此），可以拿来验转换层。
+    EXPECT_FALSE(read_result.ok());
+    ASSERT_TRUE(static_cast<bool>(lease)) << "拒绝发布不应吞掉租约";
+
+    bool zeroed = false;
+    const sensor_msgs::msg::Image message = ros_source.value()->to_image_msg(*lease, zeroed);
+    // 关键判据：绝不能出现「载荷是 2 字节/像素、encoding 却写 mono8」这种自相矛盾的消息。
+    EXPECT_TRUE(message.encoding.empty()) << "encoding=" << message.encoding;
+    EXPECT_TRUE(message.data.empty()) << "data.size=" << message.data.size();
+    // 兜底：即便日后补了 YUV422 的正确编码名，也永远不许退回 mono8。
+    EXPECT_NE(message.encoding, std::string{"mono8"});
+}
+
+/// @brief YUV422 帧走 `read()` 时被拒绝：返回 kUnsupportedFormat 且**不发布**。
+///
+/// 这是 P1 的正面判据。发布一帧编码与载荷不符的消息，订阅端无从察觉只会看到
+/// 花屏；拒绝发布至少让调用方拿到明确错误。
+TEST_F(RosTimeTest, Yuv422IsRejectedInsteadOfPublishedWithWrongEncoding) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+    auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+
+    ASSERT_TRUE(
+        camera->inject_stamped_frame(22, make_two_byte_pixel_frame(adapted::PixelFormat::kYuv422)));
+
+    adapted::FrameLease<adapted::ImageFrame> lease;
+    const Result<void> result =
+        ros_source.value()->read(lease, time::Duration::from_milliseconds(5));
+    EXPECT_FALSE(result.ok()) << "YUV422 没有能忠实描述的 sensor_msgs encoding，必须拒绝发布";
+    EXPECT_EQ(result.error().code, ErrorCode::kUnsupportedFormat);
+    // 错误信息要能被人直接看懂是哪个格式出的问题，而不是只说「不支持」。
+    EXPECT_NE(result.error().message.find("yuv422"), std::string::npos) << result.error().message;
+}
+
+/// @brief 10/12 位 Bayer 同样拒绝，不是只针对 YUV422 的特例。
+TEST_F(RosTimeTest, HighBitDepthBayerIsRejectedToo) {
+    for (const adapted::PixelFormat format :
+         {adapted::PixelFormat::kBayerRG10, adapted::PixelFormat::kBayerRG12}) {
+        auto camera = std::make_shared<test::FakeCamera>();
+        ASSERT_TRUE(camera->open().ok());
+        ASSERT_TRUE(camera->start().ok());
+        auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+        ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+        ASSERT_TRUE(camera->inject_stamped_frame(23, make_two_byte_pixel_frame(format)));
+
+        adapted::FrameLease<adapted::ImageFrame> lease;
+        const Result<void> result =
+            ros_source.value()->read(lease, time::Duration::from_milliseconds(5));
+        EXPECT_FALSE(result.ok()) << "format=" << static_cast<int>(format);
+        EXPECT_EQ(result.error().code, ErrorCode::kUnsupportedFormat);
+    }
+}
+
+/// @brief 支持清单里的格式必须**发布成功**并带上正确 encoding。
+///
+/// 与上面几条互为对照：修复不能把正常格式一起误伤。逐格式覆盖是为了防止
+/// `encoding_of` 的某个分支被写错却无人发现——此前只断言过 mono8 一种。
+TEST_F(RosTimeTest, SupportedPixelFormatsPublishWithCorrectEncoding) {
+    struct Case {
+        adapted::PixelFormat format;
+        std::uint32_t stride;
+        const char* expected;
+    };
+    // 8×8 帧：单字节/像素 stride=8（64 字节），3 字节/像素需要 192，超出 Fake 槽位，
+    // 故 RGB8/BGR8 用宽 2 的帧（2*3=6 每行，2×8=16 像素 × 3 = 48 ≤ 64）。
+    const Case kCases[] = {
+        {adapted::PixelFormat::kMono8, 8, sensor_msgs::image_encodings::MONO8},
+        {adapted::PixelFormat::kBayerRG8, 8, sensor_msgs::image_encodings::BAYER_RGGB8},
+        {adapted::PixelFormat::kBayerGR8, 8, sensor_msgs::image_encodings::BAYER_GRBG8},
+        {adapted::PixelFormat::kBayerGB8, 8, sensor_msgs::image_encodings::BAYER_GBRG8},
+        {adapted::PixelFormat::kBayerBG8, 8, sensor_msgs::image_encodings::BAYER_BGGR8},
+        {adapted::PixelFormat::kMono10, 16, sensor_msgs::image_encodings::MONO16},
+        {adapted::PixelFormat::kMono12, 16, sensor_msgs::image_encodings::MONO16},
+    };
+    for (const Case& item : kCases) {
+        auto camera = std::make_shared<test::FakeCamera>();
+        ASSERT_TRUE(camera->open().ok());
+        ASSERT_TRUE(camera->start().ok());
+        auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+        ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+
+        adapted::ImageFrame frame =
+            make_frame(adapted::TimestampSync::kPtp, kPtpStampNanoseconds, 99);
+        frame.pixel_format = item.format;
+        frame.stride = item.stride;
+        ASSERT_TRUE(camera->inject_stamped_frame(24, frame));
+
+        adapted::FrameLease<adapted::ImageFrame> lease;
+        const Result<void> result =
+            ros_source.value()->read(lease, time::Duration::from_milliseconds(5));
+        ASSERT_TRUE(result.ok()) << "format=" << static_cast<int>(item.format) << " "
+                                 << result.error().message;
+        ASSERT_TRUE(static_cast<bool>(lease));
+        bool zeroed = false;
+        const sensor_msgs::msg::Image message = ros_source.value()->to_image_msg(*lease, zeroed);
+        EXPECT_EQ(message.encoding, std::string{item.expected})
+            << "format=" << static_cast<int>(item.format);
+        EXPECT_EQ(message.step, item.stride) << "format=" << static_cast<int>(item.format);
+    }
+}
+
+/// @brief RGB8 / BGR8 也要发布成功——偏移量是按每像素 3 字节算的，标 mono8 同样会花屏。
+TEST_F(RosTimeTest, RgbAndBgrPublishWithThreeByteEncoding) {
+    for (const auto& [format, expected] :
+         {std::pair{adapted::PixelFormat::kRgb8, sensor_msgs::image_encodings::RGB8},
+          std::pair{adapted::PixelFormat::kBgr8, sensor_msgs::image_encodings::BGR8}}) {
+        auto camera = std::make_shared<test::FakeCamera>();
+        ASSERT_TRUE(camera->open().ok());
+        ASSERT_TRUE(camera->start().ok());
+        auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+        ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+
+        adapted::ImageFrame frame =
+            make_frame(adapted::TimestampSync::kPtp, kPtpStampNanoseconds, 99);
+        frame.width = 2;
+        frame.height = 8;
+        frame.stride = 6;
+        frame.pixel_format = format;
+        ASSERT_TRUE(camera->inject_stamped_frame(25, frame));
+
+        adapted::FrameLease<adapted::ImageFrame> lease;
+        const Result<void> result =
+            ros_source.value()->read(lease, time::Duration::from_milliseconds(5));
+        ASSERT_TRUE(result.ok()) << result.error().message;
+        ASSERT_TRUE(static_cast<bool>(lease));
+        bool zeroed = false;
+        const sensor_msgs::msg::Image message = ros_source.value()->to_image_msg(*lease, zeroed);
+        EXPECT_EQ(message.encoding, std::string{expected});
+        EXPECT_EQ(message.step, 6U);
+    }
 }
 
 } // namespace
