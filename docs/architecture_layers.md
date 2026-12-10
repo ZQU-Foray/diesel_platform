@@ -117,6 +117,7 @@ class Source {
 | `read()` 成功 | 转调 `Camera::read()` / `Lidar::read()`，**不做任何拷贝**；返回值是同一 `FrameLease`（载荷指针逐字节相同） |
 | `read()` 失败 | 原样透传 `Error`（含 `vendor_code`），不重映射错误码 |
 | 时间字段 | `stamp` / `receive_stamp` / `device_time_ns` / `sync` / `device_tick_frequency_hz` 原样透传，**不得清零或重写** |
+| 像素格式 → `encoding` | **编码名必须与载荷布局一致**。`sensor_msgs/Image` 只承载编码名与原始字节，订阅端据编码名反推每像素字节数，因此标错编码等于让订阅端按错误步长读载荷，画面损坏却无任何错误信号。无对应 encoding 的格式（10/12 位 Bayer、YUV422）**必须拒绝发布**并返回 `kUnsupportedFormat`，不得用 `mono8` 等近似编码顶上（2026-12-10 由评审 `hxsdds` 发现，当时退化为 `mono8`；`to_image_msg` 对这类格式返回空消息） |
 
 ### 6.2 零拷贝
 

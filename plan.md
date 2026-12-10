@@ -417,9 +417,11 @@ M15_THREE_LAYER_DONE_SIGNED_OFF
     Adapted 常量与 `data_type`）/ `959bb15`（`RosSource` 析构解绑、异常安全、rosdep `condition`
     恒假修正）/ `a1208eb`（docs 同步改名）；
   - 2026-12-10 P0-2 收口（评审 `hxsdds` 提出）：`RosSource` 构造函数改 `private` + `friend`
-    工厂，绕过绑定表直接构造的路子堵死；附编译期 `is_constructible` 断言。
+    工厂，绕过绑定表直接构造的路子堵死；附编译期 `is_constructible` 断言；
+  - 2026-12-10 P1 收口（评审 `hxsdds` 提出）：YUV422 / 10-12 位 Bayer 的 `mono8` 退化
+    废除，改为 `read()` 返回 `kUnsupportedFormat` 且不发布；新增 5 条编码映射用例。
 - 当前用例数（无 ROS、Release，口径见「测试计数口径」）：**core 332（2 skipped）/ exchange 25 /
-  hikvision 108 / livox 59**（exchange `WITH_ROS=ON` 为 40）；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
+  hikvision 108 / livox 59**（exchange `WITH_ROS=ON` 为 45）；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
   `.diesel-layer` 自契约起未变。**地板只升不降**，2 个 skip 按用例名认、不按 CTest 序号认。
 - 未销账的欠账（不可因六条全绿而视为完成）：
   1. 两个驱动的**真实 SDK 构建与 HIL 必须在现场复跑**——`hal` → `adapted` 是破坏性改名，

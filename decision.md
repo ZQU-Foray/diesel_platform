@@ -1288,6 +1288,52 @@ Alternatives:
 Rejected:
 - 对无同步帧取 `now()` 填充：伪造时间，且与 §8「不取 now()」直接冲突。
 
+### 2026-12-10 追记：P1 像素格式编码错标，改为拒绝发布
+
+评审 `hxsdds` 在 PR #18 报告：YUV422 帧经 ros 通道发布时 `encoding` 标为 `mono8`，
+载荷却是 2 字节/像素。本轮实测复现并修复。
+
+**复现**（Fake 8×8 YUV422 帧，`stride=16`）：`to_image_msg` 产出
+`encoding="mono8"`、`step=16`、`data.size()=64`。订阅端按 `mono8` 推算应得
+`8×8×1=64` 且步长 8，实际步长是 16——每行错位一倍，画面立刻花掉。
+
+**为什么不能保留 `mono8` 退化**：`sensor_msgs/Image` 只承载编码名和原始字节，
+订阅端完全依赖编码名反推每像素字节数。标错编码不会报错、不会有告警，订阅端只会
+看到花屏，无从判断是数据坏了还是相机坏了。原本注释的理由是「这些格式驱动写入设备
+前就会返回 kUnsupportedFormat」——核实后该理由对 10/12 位 Bayer 成立，对 YUV422
+不成立（Fake 设备与后续驱动都可能产出 YUV422），且即使成立也不构成理由：驱动侧
+拒绝不等于通道侧可以对不可能出现的数据撒谎。
+
+**Decision**：无对应 `sensor_msgs` encoding 的格式（`kBayerRG10` / `kBayerRG12` /
+`kYuv422`）改为**拒绝发布**：
+
+- `RosSource::read()` 检测到无映射直接返回 `ErrorCode::kUnsupportedFormat`，
+  消息串带格式名，不调用 `publish_frame`；
+- `to_image_msg()` 对这几种格式返回**空消息**（`encoding` 与 `data` 皆空），
+  作为独立调用时的确定性行为，不再是「发一帧标错的消息」；
+- `encoding_of()` 的注释改为说明「空串的唯一合法处理是拒绝」，删掉退化措辞。
+
+**Alternatives 与取舍**：
+
+| 方案 | 取舍 |
+|---|---|
+| 继续 `mono8`（现状） | 否决：静默损坏，无任何信号 |
+| 转成 `yuv422` 以外的编码再发（CPU 转换） | 否决：实时路径做像素格式转换会引入每帧 CPU 开销与延迟，超出通道职责；需要转换的调用方应在接入前自行处理 |
+| 发空 `data` 但保留原编码 | 否决：订阅端仍会按不存在的 payload 解读，问题从花屏变成空帧，同样静默 |
+| **拒绝发布 + 明确错误码** | **采用**：调用方拿到 `kUnsupportedFormat` 和格式名，能在接入阶段发现 |
+
+**Consequences**：
+
+- ros 通道与 ipc 通道在这里**行为不同**（ipc 透传原始载荷、不附编码名，不存在标错
+  的可能；ros 消息强制携带编码名）。已写进 `RosSource::read()` 的 Docstring，避免
+  使用者以为两个通道等价而只测了 ipc；
+- 拒绝发生在**发布前**，`out` 已持有租约，调用方按帧池规则释放即可；
+- 日后若要支持 YUV422，应补正确的 `encoding` 映射（`sensor_msgs` 有 `yuv422` 家族）
+  并同步更新本表与 `architecture_layers.md` §6.1；
+- 新增 5 条用例（拒绝 YUV422 / 拒绝 10-12 位 Bayer / `to_image_msg` 不返回假 mono8 /
+  7 种支持格式逐条映射 / RGB8-BGR8 正确），两个变异（删拦截、恢复 mono8 退化）
+  均被用例拦下。
+
 ### 已知局限（本条）
 
 - `src/diesel_platform_exchange/src/binding.cpp` 由 `exchange_ipc` 与 `exchange_ros`
@@ -1296,9 +1342,11 @@ Rejected:
   若出现「一个进程要同时用两个通道」的需求，应把绑定表提出为第三个 target 或让
   ros 依赖 ipc，届时需改契约 §4 与 §7；
 - `exchange_ros` 的消息类型映射（`Image` 编码名 / `PointCloud2` `fields` / `Imu` 协方差）
-  只做了最小实现：`Mono10/12` 归 `mono16`，10/12 位 Bayer 与 `YUV422` 退化 `mono8`，
-  32 位 Bayer 编码位序按 `sensor_msgs/image_encodings.hpp` 注释映射（RGGB，非 Bayer 记法；
-  原文如此，实现者已按头文件注释取证）。以上均**未冻结**；
+  只做了最小实现：`Mono10/12` 归 `mono16`，32 位 Bayer 编码位序按
+  `sensor_msgs/image_encodings.hpp` 注释映射（RGGB，非 Bayer 记法；原文如此，实现者已按头文件
+  注释取证）。以上均**未冻结**；
+  > 2026-12-10 更新：10/12 位 Bayer 与 `YUV422` 的 `mono8` 退化已废除，改为拒绝发布，
+  > 见下方「2026-12-10 追记：P1 像素格式编码错标」；
 - `.gitignore` 本轮追加了 `.dsh-tmp/`（本地构建/安装/日志目录），属构建产物约定，
   与 DSH 本地工具链绑定，换工具链时应复核。
 
