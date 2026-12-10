@@ -23,13 +23,13 @@ template <typename FrameT, typename DeviceT> class PassthroughSource final : pub
     /// （以及任何要被解绑释放的强引用成员）**之后**，于是 `binding_` 先析构、
     /// 解绑发生在 `device_` 强引用释放之前。这样设备在解绑之后、Source 析构流程的锁外回收。
     ///
-    /// 需要说清的是：**锁内析构的安全性并不来自这里的声明顺序**，而来自
-    /// `detail::BindingGuard::release()` 的两步次序（先 `unbind_device()`、再
-    /// `keep_alive_.reset()`）——解绑时守卫自己那份强引用仍在，注册表 `erase` 销毁的
-    /// `keep_alive` 永远不会是最后一份，`~Device` 就不会落进绑定表互斥锁。
-    /// 变异实验（把 `binding_` 挪到 `device_` 之前）证实：安全性不随顺序变化，
-    /// 但顺序写错会导致设备强引用先被释放、守卫再去解绑，ipc 基础功能直接段错误
-    /// 并伴随 `-Wreorder`——所以顺序仍按本条契约保持，只是别把它当成锁内安全的依据。
+    /// 需要说清的是：**锁内析构的安全性不来自这里的声明顺序**，而来自绑定表接口
+    /// 本身——`unbind_device()` 在互斥锁内只把条目摘出，条目（含 `keep_alive`）在
+    /// 锁外析构，因此无论谁持有最后一份强引用，`~Device` 都不会落进绑定表互斥锁。
+    /// 本处顺序保证的是另一件事：**解绑时设备必然存活**（否则 `unbind_device()`
+    /// 拿到的是已销毁对象的地址）。变异实验（把 `binding_` 挪到 `device_` 之前）
+    /// 证实：锁内安全不随顺序变化，但顺序写错会导致设备强引用先被释放、守卫再去
+    /// 解绑，ipc 基础功能直接段错误并伴随 `-Wreorder`——所以顺序仍按本条契约保持。
     ///
     /// 初始化列表顺序与声明顺序一致：先 `device_`，再借用它的地址构造 `binding_`。
     ///
@@ -78,8 +78,8 @@ template <typename FrameT, typename DeviceT> class PassthroughSource final : pub
     /// @brief 绑定守卫；**最后一个成员**，因此最先析构。
     ///
     /// 只是必须排在 `device_` 之后：逆序析构时守卫先于 `device_` 析构，解绑那一刻
-    /// 设备强引用仍在，绑定表那份 keep_alive 因此不会是最后一份，`~Device` 不会在
-    /// 绑定表互斥锁内执行（见构造器注释的顺序契约）。放在末尾只是让契约更显眼。
+    /// 设备强引用仍在，`unbind_device()` 拿到的是活对象的地址。锁内析构本身已由
+    /// `unbind_device()` 承接，与顺序无关（见构造器注释）。放在末尾只是让契约更显眼。
     detail::BindingGuard binding_;
 };
 
@@ -97,7 +97,8 @@ Result<std::unique_ptr<Source<FrameT>>> make_bound_source(std::shared_ptr<Device
                   "make_bound_source only wraps adapted::Device subclasses");
     const void* key = device.get();
     const std::string name = detail::describe_device(*device);
-    auto source = std::make_unique<PassthroughSource<FrameT, DeviceT>>(key, std::move(device), name);
+    auto source =
+        std::make_unique<PassthroughSource<FrameT, DeviceT>>(key, std::move(device), name);
     Result<void> bound = source->binding().bind(name);
     if (!bound.ok()) {
         return Result<std::unique_ptr<Source<FrameT>>>::failure(bound.error());

@@ -62,8 +62,9 @@ class RosSource : public Source<adapted::ImageFrame> {
      *
      * `make_ros_source()` 成功登记了绑定条目，条目的归属随本对象一起走完生命周期。
      * 成员按**声明逆序**析构：`binding_` 声明在 `device_` 之后 → 先于 `device_`
-     * 析构 → 解绑时设备强引用仍在，`~Device` 不会在绑定表互斥锁内执行，
-     * 设备在解绑之后才回收。
+     * 析构 → 解绑时设备强引用仍在，`unbind_device()` 拿到的是活对象地址，
+     * 设备在解绑之后才回收。锁内析构由 `unbind_device()` 本身保证（条目在锁外
+     * 析构），不依赖本处顺序。
      */
     ~RosSource() override;
 
@@ -166,8 +167,8 @@ class RosSource : public Source<adapted::ImageFrame> {
     /// @brief 绑定守卫。
     ///
     /// **必须声明在 `device_` 之后**：逆序析构时守卫先于 `device_` 析构，解绑那一刻
-    /// 设备强引用仍在，绑定表那份 keep_alive 因此不会是最后一份，`~Device` 不会在
-    /// 绑定表互斥锁内执行（要 join 取流线程）；之后才轮到 `device_` 释放。
+    /// 设备强引用仍在，`unbind_device()` 拿到的是活对象地址；之后才轮到 `device_`
+    /// 释放。锁内析构已由 `unbind_device()` 承接（条目在锁外析构），与顺序无关。
     detail::BindingGuard binding_;
     /// @brief 最近一帧的同步状态；从未发布帧时保持 `kUnknown`（§6.3 未读到帧行）。
     ///
