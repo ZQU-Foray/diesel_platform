@@ -49,9 +49,12 @@ if(DIESEL_PLATFORM_WITH_ROS)
     find_package(rclcpp REQUIRED)
     find_package(sensor_msgs REQUIRED)
 
-    # binding.cpp 编进两个 target 而不是让 ros 依赖 ipc：两个通道共用同一张设备
-    # 绑定表（见 src/binding.cpp 注释），但下游只想要 ros 时不该被拉入 ipc。
-    # 同一进程只链接其中一个 target，绑定表因此只有一份。
+    # binding.cpp 编进两个 target 而不是让 ros 依赖 ipc：下游只想要 ros 时不该
+    # 被拉入 ipc，而两个通道又必须共用一张设备绑定表（见 src/binding.cpp 注释）。
+    # 绑定表的份数由链接方式决定（实测）：
+    # - 两个 STATIC 库同链进一个可执行文件：链接器对同一组符号去重 → 只有一张表；
+    # - 跨 DSO（两个 .so 各带一份 binding.o）：各有一张表，跨通道绑定互不可见。
+    # 后者不应出现；需要时可把绑定表提成单独的共享 target。
     add_library(diesel_platform_exchange_ros STATIC
         src/binding.cpp
         src/ros_source.cpp

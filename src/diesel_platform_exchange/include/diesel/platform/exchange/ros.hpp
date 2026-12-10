@@ -13,16 +13,30 @@
 #include "diesel/platform/adapted/frame.hpp"
 #include "diesel/platform/adapted/frame_lease.hpp"
 #include "diesel/platform/adapted/time_info.hpp"
-#include "diesel/platform/exchange/source.hpp"
+#include "diesel/platform/exchange/binding.hpp"
 #include "rclcpp/logger.hpp"
 #include "rclcpp/node.hpp"
 #include "rclcpp/publisher.hpp"
 #include "rclcpp/qos.hpp"
 #include "rclcpp/time.hpp"
 #include "sensor_msgs/msg/image.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
 
 namespace diesel::platform::exchange {
+
+class RosSource;
+
+namespace detail {
+
+/**
+ * @brief 登记已构造完成的 `RosSource` 的绑定条目。
+ *
+ * 唯一用途：`make_ros_source()` 构造成功后把条目归属交给 `RosSource` 的私有守卫。
+ * 声明在类外而不是把守卫暴露成公共成员，是为了让「绑定 → 独占 → 析构解绑」
+ * 这一套生命周期只有一对入口（`make_ros_source` / `~RosSource`）。
+ */
+Result<void> bind_ros_source(RosSource& source, const std::string& name);
+
+} // namespace detail
 
 /**
  * @brief `exchange_ros` 的发布通道。
@@ -49,6 +63,16 @@ class RosSource : public Source<adapted::ImageFrame> {
      */
     RosSource(rclcpp::Node& node, std::string topic, const rclcpp::QoS& qos,
               std::shared_ptr<adapted::Camera> device);
+
+    /**
+     * @brief 析构即解绑：释放设备读权限并把设备强引用交还绑定表。
+     *
+     * `make_ros_source()` 成功登记了绑定条目，条目的归属随本对象一起走完生命周期。
+     * 成员按**声明逆序**析构：`binding_` 声明在 `device_` 之后 → 先于 `device_`
+     * 析构 → 解绑时设备强引用仍在，`~Device` 不会在绑定表互斥锁内执行，
+     * 设备在解绑之后才回收。
+     */
+    ~RosSource() override;
 
     /**
      * @brief 读取一帧并发布。
@@ -98,6 +122,9 @@ class RosSource : public Source<adapted::ImageFrame> {
                                          bool& zeroed_stamp) const;
 
   private:
+    /// @brief 只给 `detail::bind_ros_source()` 登记绑定条目。
+    friend Result<void> detail::bind_ros_source(RosSource& source, const std::string& name);
+
     void publish_frame(const adapted::ImageFrame& frame);
 
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_;
@@ -105,7 +132,16 @@ class RosSource : public Source<adapted::ImageFrame> {
     std::string topic_;
     std::string name_;
     std::shared_ptr<adapted::Camera> device_;
+    /// @brief 绑定守卫。
+    ///
+    /// **必须声明在 `device_` 之后**：逆序析构时守卫先于 `device_` 析构，解绑那一刻
+    /// 设备强引用仍在，绑定表那份 keep_alive 因此不会是最后一份，`~Device` 不会在
+    /// 绑定表互斥锁内执行（要 join 取流线程）；之后才轮到 `device_` 释放。
+    detail::BindingGuard binding_;
     /// @brief 最近一帧的同步状态；从未发布帧时保持 `kUnknown`（§6.3 未读到帧行）。
+    ///
+    /// `sync_` / `zeroed_stamp_count_` 声明在守卫之后、因而先于它析构：两者都是
+    /// 平凡析构的原子量，先析构不产生任何副作用，也不影响上面的解绑契约。
     std::atomic<adapted::TimestampSync> sync_{adapted::TimestampSync::kUnknown};
     std::atomic<std::uint64_t> zeroed_stamp_count_{0};
 };
@@ -118,6 +154,11 @@ class RosSource : public Source<adapted::ImageFrame> {
  * @param qos 发布 QoS。
  * @param device 相机；已由其它 Source 绑定时返回 `kInvalidArgument`，
  *               message 含 `device already bound`（与 ipc 共享同一张绑定表）。
+ * @return 成功时返回独占设备读权限的 `RosSource`，其析构（或 `reset()`）即解绑；
+ *         `device` 为空：`kInvalidArgument`。
+ *
+ * @note 不抛异常（README「公共 API 不抛异常」）：底层发布者构造失败时返回
+ *       `ErrorCode::kInternal`，`Error::message` 含失败原因，且不留下绑定。
  */
 Result<std::unique_ptr<RosSource>> make_ros_source(rclcpp::Node& node, const std::string& topic,
                                                    const rclcpp::QoS& qos,

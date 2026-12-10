@@ -1,11 +1,13 @@
 #include "diesel/platform/exchange/ros.hpp"
 
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "diesel/platform/adapted/camera.hpp"
+#include "diesel/platform/exchange/binding.hpp"
 #include "diesel/platform/time/timestamp.hpp"
 #include "rclcpp/logging.hpp"
 #include "rclcpp/qos.hpp"
@@ -64,12 +66,39 @@ rclcpp::Time to_ros_stamp(time::Timestamp frame_stamp, adapted::TimestampSync sy
                         RCL_SYSTEM_TIME);
 }
 
+namespace {
+
+/// @brief 把 `make_ros_source` 构造期的未知异常折成 `kInternal` 错误（不向外抛）。
+Error construction_failure(const std::string& name, const char* what) noexcept {
+    std::string message = "make_ros_source: failed to construct ros publisher for '" + name + "'";
+    if (what != nullptr && what[0] != '\0') {
+        message += ": ";
+        message += what;
+    }
+    return make_error(ErrorCode::kInternal, std::move(message));
+}
+
+} // namespace
+
+namespace detail {
+
+Result<void> bind_ros_source(RosSource& source, const std::string& name) {
+    return source.binding_.bind(name);
+}
+
+} // namespace detail
+
 RosSource::RosSource(rclcpp::Node& node, std::string topic, const rclcpp::QoS& qos,
                      std::shared_ptr<adapted::Camera> device)
+    // `binding_` 最后声明 → 最先析构：解绑时 `device_` 强引用仍在（见 ros.hpp）。
+    // 构造期它的份额与 `device_` 指向同一次分配，析构时两者先后释放。
     : publisher_(node.create_publisher<sensor_msgs::msg::Image>(topic, qos)),
       logger_(node.get_logger()), topic_(std::move(topic)), name_(detail::describe_device(*device)),
-      device_(std::move(device)) {
+      device_(std::move(device)),
+      binding_(device_.get(), std::shared_ptr<const void>(device_, device_.get())) {
 }
+
+RosSource::~RosSource() = default;
 
 Result<void> RosSource::read(adapted::FrameLease<adapted::ImageFrame>& out,
                              time::Duration timeout) {
@@ -138,20 +167,23 @@ Result<std::unique_ptr<RosSource>> make_ros_source(rclcpp::Node& node, const std
         return SourceResult::failure(
             make_error(ErrorCode::kInvalidArgument, "make_ros_source: camera must not be null"));
     }
-    const void* key = device.get();
-    std::string name = detail::describe_device(*device);
-    Result<void> bound =
-        detail::bind_device(key, name, std::shared_ptr<const void>(device, device.get()));
-    if (!bound.ok()) {
-        return SourceResult::failure(bound.error());
-    }
-    // 构造失败（如话题名非法）时必须解绑，否则该设备永久失联。
+    const std::string name = detail::describe_device(*device);
+    // 构造可能抛（话题名非法时 rclcpp 抛 `std::invalid_argument`，资源不足时抛
+    // `std::runtime_error`）。README：公共 API 不抛异常——这里折成 Result 错误，
+    // 并保留底层 `what()` 作为可诊断信息。构造先于绑定登记，因此失败路径根本
+    // 没有碰过绑定表，不需要 catch-rethrow 之后再手工解绑。
     std::unique_ptr<RosSource> source;
     try {
         source = std::make_unique<RosSource>(node, topic, qos, std::move(device));
+    } catch (const std::exception& error) {
+        return SourceResult::failure(construction_failure(name, error.what()));
     } catch (...) {
-        detail::unbind_device(key);
-        throw;
+        return SourceResult::failure(construction_failure(name, "unknown exception"));
+    }
+    // 构造成功才登记绑定：失败路径不碰绑定表，自然不会有残余绑定需要清理。
+    Result<void> bound = detail::bind_ros_source(*source, name);
+    if (!bound.ok()) {
+        return SourceResult::failure(bound.error());
     }
     return SourceResult(std::move(source));
 }

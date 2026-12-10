@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "diesel/platform/exchange/binding.hpp"
 #include "diesel/platform/exchange/ipc.hpp"
 #include "diesel/platform/exchange/ros.hpp"
 #include "fake_device.hpp"
@@ -322,6 +323,97 @@ TEST_F(RosTimeTest, TimeInfoDefaultsBeforeFirstFrame) {
     EXPECT_EQ(info.receive_stamp_domain, adapted::TimeDomain::kSteady);
     EXPECT_EQ(info.sync, adapted::TimestampSync::kUnknown);
     EXPECT_FALSE(info.stamp_is_absolute_epoch);
+}
+
+/// @brief 绑定占用状态：本设备是否仍被某个 Source 持有。
+///
+/// 用「再绑一次是否被拒」探测，返回该重复绑定的错误信息（未被占用时为空串）。
+std::string bound_error_message(const std::shared_ptr<test::FakeCamera>& camera) {
+    // 直接走绑定表：探测用的守卫无论成败都会在作用域结束时释放自己那一份，
+    // 不会改变设备的真实占用状态。
+    detail::BindingGuard probe(camera.get(), std::shared_ptr<const void>(camera, camera.get()));
+    const Result<void> bound = probe.bind("device:probe");
+    if (bound.ok()) {
+        probe.release();
+        return {};
+    }
+    return bound.error().message;
+}
+
+/// @brief P0：RosSource 析构必须解绑——「构造 → 析构 → 再构造」成功。
+TEST_F(RosTimeTest, RosSourceUnbindsOnDestruction) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+
+    {
+        auto first = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+        ASSERT_TRUE(first.ok()) << first.error().message;
+        EXPECT_EQ(first.value()->name(), "device:FAKE-CAM-0001");
+    }
+
+    // 析构后绑定表不再报告该设备被占用（与 describe_device() 给出的名称同源）。
+    EXPECT_EQ(bound_error_message(camera), std::string())
+        << "RosSource destruction must unbind the device";
+
+    auto rebuilt = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(rebuilt.ok()) << rebuilt.error().message;
+    EXPECT_EQ(rebuilt.value()->name(), "device:FAKE-CAM-0001");
+}
+
+/// @brief P0：RosSource 析构后设备可再次交给 ipc（两通道共享绑定表）。
+TEST_F(RosTimeTest, RosSourceUnbindsForIpcAfterDestruction) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+
+    {
+        auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+        ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+        auto ipc_source = make_source(camera);
+        ASSERT_FALSE(ipc_source.ok()) << "ros and ipc must share one binding";
+    }
+
+    auto ipc_source = make_source(camera);
+    ASSERT_TRUE(ipc_source.ok()) << ipc_source.error().message;
+    ipc_source.value().reset();
+    EXPECT_TRUE(make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera).ok());
+}
+
+/// @brief P0：设备只在「绑定期 + 调用方持有」都结束后才析构。
+TEST_F(RosTimeTest, RosSourceKeepsDeviceAliveWhileBound) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    std::weak_ptr<test::FakeCamera> weak = camera;
+
+    auto ros_source = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(ros_source.ok()) << ros_source.error().message;
+    camera.reset();
+    EXPECT_FALSE(weak.expired()) << "RosSource must keep the device alive while bound";
+
+    ros_source.value().reset();
+    EXPECT_TRUE(weak.expired()) << "unbind must release the device reference";
+}
+
+/// @brief P2-2：构造失败返回 Result 错误且不抛异常，也不留下绑定。
+///
+/// 非法话题名会让 rclcpp 的 `create_publisher()` 抛异常；公共 API 必须折成错误。
+TEST_F(RosTimeTest, FailedConstructionReturnsErrorWithoutLeakingBinding) {
+    auto camera = std::make_shared<test::FakeCamera>();
+    ASSERT_TRUE(camera->open().ok());
+    ASSERT_TRUE(camera->start().ok());
+
+    // 非法（空）话题名会让 rclcpp 的 create_publisher() 抛异常。
+    Result<std::unique_ptr<RosSource>> failed =
+        Result<std::unique_ptr<RosSource>>::failure(make_error(ErrorCode::kInternal, "unset"));
+    EXPECT_NO_THROW(failed = make_ros_source(*node_, "", rclcpp::SensorDataQoS(), camera));
+    ASSERT_FALSE(failed.ok());
+    EXPECT_EQ(failed.error().code, ErrorCode::kInternal);
+    EXPECT_FALSE(failed.error().message.empty());
+    EXPECT_EQ(bound_error_message(camera), std::string()) << "failed construction must not bind";
+
+    auto rebuilt = make_ros_source(*node_, topic_name_, rclcpp::SensorDataQoS(), camera);
+    ASSERT_TRUE(rebuilt.ok()) << rebuilt.error().message;
 }
 
 } // namespace

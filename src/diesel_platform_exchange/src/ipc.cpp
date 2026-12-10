@@ -1,31 +1,15 @@
 #include "diesel/platform/exchange/ipc.hpp"
 
 #include <atomic>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <type_traits>
-#include <typeinfo>
 #include <utility>
+
+#include "diesel/platform/exchange/binding.hpp"
 
 namespace diesel::platform::exchange {
 namespace {
-
-/// @brief 解绑守卫：`Source` 无论怎样析构都恰好解绑一次。
-class BindingGuard {
-  public:
-    explicit BindingGuard(const void* device) noexcept : device_(device) {
-    }
-    BindingGuard(const BindingGuard&) = delete;
-    BindingGuard& operator=(const BindingGuard&) = delete;
-    ~BindingGuard() {
-        detail::unbind_device(device_);
-    }
-
-  private:
-    const void* device_;
-};
 
 /// @brief 直通 Source：一次 `read` 原样转给设备，返回设备给出的同一租约。
 template <typename FrameT, typename DeviceT> class PassthroughSource final : public Source<FrameT> {
@@ -33,9 +17,28 @@ template <typename FrameT, typename DeviceT> class PassthroughSource final : pub
     static_assert(std::is_base_of_v<adapted::Device, DeviceT>,
                   "PassthroughSource only wraps adapted::Device subclasses");
 
-    PassthroughSource(const void* device, std::shared_ptr<DeviceT> raw, std::string name)
-        // 成员按声明逆序析构：binding_ 最后析构，设备强引用晚于解绑释放。
-        : binding_(device), device_(std::move(raw)), name_(std::move(name)) {
+    /// @brief 接管一份已生效的绑定。
+    ///
+    /// **成员声明顺序**（C++ 逆序析构：后声明的先析构）：`binding_` 声明在 `device_`
+    /// （以及任何要被解绑释放的强引用成员）**之后**，于是 `binding_` 先析构、
+    /// 解绑发生在 `device_` 强引用释放之前。这样设备在解绑之后、Source 析构流程的锁外回收。
+    ///
+    /// 需要说清的是：**锁内析构的安全性并不来自这里的声明顺序**，而来自
+    /// `detail::BindingGuard::release()` 的两步次序（先 `unbind_device()`、再
+    /// `keep_alive_.reset()`）——解绑时守卫自己那份强引用仍在，注册表 `erase` 销毁的
+    /// `keep_alive` 永远不会是最后一份，`~Device` 就不会落进绑定表互斥锁。
+    /// 变异实验（把 `binding_` 挪到 `device_` 之前）证实：安全性不随顺序变化，
+    /// 但顺序写错会导致设备强引用先被释放、守卫再去解绑，ipc 基础功能直接段错误
+    /// 并伴随 `-Wreorder`——所以顺序仍按本条契约保持，只是别把它当成锁内安全的依据。
+    ///
+    /// 初始化列表顺序与声明顺序一致：先 `device_`，再借用它的地址构造 `binding_`。
+    ///
+    /// @param key 绑定表键（`Device*`）。
+    /// @param raw 设备强引用（接管所有权）；同时作为守卫的引用计数份额。
+    /// @param name 设备诊断名。
+    PassthroughSource(const void* key, std::shared_ptr<DeviceT> raw, std::string name)
+        : device_(std::move(raw)), name_(std::move(name)),
+          binding_(key, std::shared_ptr<const void>(device_, device_.get())) {
     }
 
     Result<void> read(adapted::FrameLease<FrameT>& out, time::Duration timeout) override {
@@ -52,6 +55,11 @@ template <typename FrameT, typename DeviceT> class PassthroughSource final : pub
         return name_;
     }
 
+    /// @brief 守卫，用于在构造成功后登记绑定条目。
+    detail::BindingGuard& binding() noexcept {
+        return binding_;
+    }
+
     /// @brief 由最近一次成功 `read()` 的帧 `sync` 推导（§6.3）。
     ///
     /// 只存一个 `TimestampSync`（四字节枚举），单消费者线程写、任意线程可读；
@@ -62,28 +70,40 @@ template <typename FrameT, typename DeviceT> class PassthroughSource final : pub
     }
 
   private:
-    BindingGuard binding_;
+    /// @brief 设备强引用（Source 侧所有权）。
     std::shared_ptr<DeviceT> device_;
     std::string name_;
     /// @brief 最近一帧的同步状态；从未读到帧时保持 `kUnknown`（§6.3 未读到帧行）。
     std::atomic<adapted::TimestampSync> sync_{adapted::TimestampSync::kUnknown};
+    /// @brief 绑定守卫；**最后一个成员**，因此最先析构。
+    ///
+    /// 只是必须排在 `device_` 之后：逆序析构时守卫先于 `device_` 析构，解绑那一刻
+    /// 设备强引用仍在，绑定表那份 keep_alive 因此不会是最后一份，`~Device` 不会在
+    /// 绑定表互斥锁内执行（见构造器注释的顺序契约）。放在末尾只是让契约更显眼。
+    detail::BindingGuard binding_;
 };
 
-/// @brief 先占位、再构造 Source；构造失败时由 `BindingGuard` 解绑。
+/**
+ * @brief 构造 Source，并把它的绑定登记进绑定表；任何失败都不留残余绑定。
+ *
+ * 构造顺序：先构造 Source（守卫不碰绑定表），成功后再登记。这样：
+ * - `std::make_unique` 因 `bad_alloc` 失败时没有绑定可泄漏；
+ * - 登记失败时 Source 随作用域析构，守卫尚未登记所以不会误删别人的条目；
+ * - 登记成功后条目归属交给 Source 的守卫，`Source` 析构即解绑。
+ */
 template <typename FrameT, typename DeviceT>
 Result<std::unique_ptr<Source<FrameT>>> make_bound_source(std::shared_ptr<DeviceT> device) {
     static_assert(std::is_base_of_v<adapted::Device, DeviceT>,
                   "make_bound_source only wraps adapted::Device subclasses");
     const void* key = device.get();
-    std::string name = detail::describe_device(*device);
-    Result<void> bound =
-        detail::bind_device(key, name, std::shared_ptr<const void>(device, device.get()));
+    const std::string name = detail::describe_device(*device);
+    auto source = std::make_unique<PassthroughSource<FrameT, DeviceT>>(key, std::move(device), name);
+    Result<void> bound = source->binding().bind(name);
     if (!bound.ok()) {
         return Result<std::unique_ptr<Source<FrameT>>>::failure(bound.error());
     }
-    std::unique_ptr<Source<FrameT>> source(
-        new PassthroughSource<FrameT, DeviceT>(key, std::move(device), std::move(name)));
-    return Result<std::unique_ptr<Source<FrameT>>>(std::move(source));
+    std::unique_ptr<Source<FrameT>> result = std::move(source);
+    return Result<std::unique_ptr<Source<FrameT>>>(std::move(result));
 }
 
 } // namespace

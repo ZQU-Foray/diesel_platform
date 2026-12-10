@@ -1,4 +1,4 @@
-#include "diesel/platform/exchange/source.hpp"
+#include "diesel/platform/exchange/binding.hpp"
 
 #include <map>
 #include <memory>
@@ -11,8 +11,13 @@
 // 一个 Source」）。它编译进 exchange_ipc 与 exchange_ros **两个** target：
 // - 若只放进 ipc，exchange_ros 就必须 PUBLIC 依赖 exchange_ipc，那么只想用 ros
 //   通道的下游会被迫拉入 ipc 通道，与「通道可插拔」相悖；
-// - 若各放一份，两张表互相看不见，同一设备可被 ipc 与 ros 各绑一次，违背契约。
-// 因此两边各自携带同一份实现，且只有 make_* 内部会调用它。
+// - ros 因此不依赖 ipc，两个通道的绑定表由**链接器**合成一张：
+//   · 两个 STATIC 库（.a）同时链进同一个可执行文件时，`binding.o` 里的同一组
+//     外部符号只被选中一次（静态链接对重复符号去重），进程里只有一张表；
+//   · 只有跨 DSO 才会分裂：两个 .so 各自打包一份 `binding.o`，进程里出现两张表，
+//     同一设备可被两个通道各绑一次。
+// 因此「一 Device 一 Source」在同一可执行文件内成立；跨 DSO 组合两个通道时不成立
+// ——这种组合不应出现，若需要应把绑定表提成单独的共享 target。
 namespace diesel::platform::exchange {
 namespace detail {
 namespace {
@@ -20,7 +25,8 @@ namespace {
 /// @brief 进程级「设备 → Source 名称」注册表。
 ///
 /// 同一 `Device*` 只允许一个 `Source`（§6.1）。键取 `Device*`：调用方以
-/// `shared_ptr` 持有设备，`Source` 在绑定期内持有一份强引用，槽位存活期间地址必然有效。
+/// `shared_ptr` 持有设备，绑定期内由绑定表与 `Source` 各持一份强引用，
+/// 槽位存活期间地址必然有效。
 class BindingRegistry {
   public:
     static BindingRegistry& instance() {
@@ -30,6 +36,9 @@ class BindingRegistry {
     }
 
     /// @brief 占位绑定；已被占用时返回 `kInvalidArgument` + `device already bound`。
+    ///
+    /// `keep_alive` 以引用计数份额的形式存入：持有该条目的 `BindingGuard` 也持有一份，
+    /// 份额全部释放后设备才真正析构。
     Result<void> bind(const void* device, std::string name,
                       std::shared_ptr<const void> keep_alive) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -46,9 +55,20 @@ class BindingRegistry {
         return Result<void>::success();
     }
 
+    /// @brief 丢弃 `device` 的条目；未绑定也安全。
     void unbind(const void* device) noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
+        // 注意：设备若在这里被销毁，`~Device`（含取流线程 join）会在锁内执行。
+        // 本包的 Source 不会走到这条路径：解绑前守卫与 `Source::device_` 各持一份
+        // 设备强引用，最后一份在 `Source` 析构流程的锁外释放（见 binding.hpp）。
+        // `unbind_device()` 作为内部接口保留「不带强引用」的原始语义，供诊断/测试用。
         entries_.erase(device);
+    }
+
+    /// @brief 只读查询：该键是否仍被占用。
+    bool is_bound(const void* device) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return entries_.find(device) != entries_.end();
     }
 
   private:
@@ -63,6 +83,36 @@ class BindingRegistry {
 
 } // namespace
 
+BindingGuard::~BindingGuard() {
+    release();
+}
+
+Result<void> BindingGuard::bind(std::string name) {
+    // `keep_alive_` 为空表示只借用键（或没有设备可保活）：不登记条目，也不解绑。
+    if (!keep_alive_) {
+        return Result<void>::success();
+    }
+    Result<void> bound = bind_device(key_, std::move(name), keep_alive_);
+    if (!bound.ok()) {
+        return bound;
+    }
+    bound_ = true;
+    return Result<void>::success();
+}
+
+void BindingGuard::release() noexcept {
+    if (!bound_) {
+        return;
+    }
+    bound_ = false;
+    // 先让注册表丢掉条目：本对象此刻仍持有 `keep_alive_`，所以这里**不可能**触发
+    // 设备析构——`~Device` 的取流线程 join 不会发生在绑定表互斥锁内。
+    unbind_device(key_);
+    // 最后才放掉本对象那份份额。`Source::device_` 更晚析构，因此解绑时设备必然
+    // 存活，设备在解绑之后、锁外回收。
+    keep_alive_.reset();
+}
+
 Result<void> bind_device(const void* device, std::string name,
                          std::shared_ptr<const void> keep_alive) {
     return BindingRegistry::instance().bind(device, std::move(name), std::move(keep_alive));
@@ -70,6 +120,10 @@ Result<void> bind_device(const void* device, std::string name,
 
 void unbind_device(const void* device) noexcept {
     BindingRegistry::instance().unbind(device);
+}
+
+bool is_device_bound(const void* device) noexcept {
+    return BindingRegistry::instance().is_bound(device);
 }
 
 std::string describe_device(const adapted::Device& device) {

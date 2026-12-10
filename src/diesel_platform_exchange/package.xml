@@ -12,11 +12,14 @@
 
   <depend>diesel_platform_core</depend>
 
-  <!-- 仅在 -DDIESEL_PLATFORM_WITH_ROS=ON 时被 find_package：默认 OFF 的构建
-       完全不探测这三个包（见 CMakeLists.txt 的 DIESEL_PLATFORM_WITH_ROS 分支）。 -->
-  <depend condition="$DIESEL_PLATFORM_WITH_ROS == 'ON'">ament_cmake</depend>
-  <depend condition="$DIESEL_PLATFORM_WITH_ROS == 'ON'">rclcpp</depend>
-  <depend condition="$DIESEL_PLATFORM_WITH_ROS == 'ON'">sensor_msgs</depend>
+  <!-- 无条件声明：rosdep 只对环境变量求值，CMake 变量（DIESEL_PLATFORM_WITH_ROS）
+       在 rosdep 视角恒为空，带 condition 的写法等于永不安装。这里改为无条件
+       <depend>，rosdep 才能真正装上这三个包。
+       编译期仍由 CMakeLists.txt 的 DIESEL_PLATFORM_WITH_ROS 选项控制：默认 OFF
+       时完全不 find_package 这三个包，只装不用不影响纯 C++ 构建。 -->
+  <depend>ament_cmake</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
 
   <test_depend>gtest</test_depend>
 

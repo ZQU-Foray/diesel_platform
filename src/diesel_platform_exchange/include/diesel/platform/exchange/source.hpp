@@ -18,8 +18,9 @@ namespace diesel::platform::exchange {
 /**
  * @brief Exchange 层「一帧字节」的读取契约（无 ROS）。
  *
- * `FrameT` 等价于 Adapted 帧的类型：`ImageFrame` / `PointCloudFrame` / `ImuSample`
- * （`ImuSample` 不是帧，但其消费路径与点云同构，故一并支持）。
+ * `FrameT` 目前只有两种：`ImageFrame`（相机）与 `PointCloudFrame`（雷达）。
+ * `adapted::ImuSample` 不是帧，且本层**尚无** IMU 工厂——它是 Adapted 预留的
+ * 帧类型，不要据此假设这里存在 IMU 通道。
  *
  * 线程模型（引自 `docs/architecture_layers.md` §3、§6.1）：
  * - 一个 `Source` 独占一个 `Device`，只允许**一个消费者线程**调用 `read()`；
@@ -36,10 +37,10 @@ namespace diesel::platform::exchange {
  */
 template <typename FrameT> class Source {
   public:
+    // 与 make_source() 的两个重载一一对应；`ImuSample` 没有工厂，不在此列。
     static_assert(std::is_same_v<FrameT, adapted::ImageFrame> ||
-                      std::is_same_v<FrameT, adapted::PointCloudFrame> ||
-                      std::is_same_v<FrameT, adapted::ImuSample>,
-                  "Source<FrameT> only supports adapted::ImageFrame / PointCloudFrame / ImuSample");
+                      std::is_same_v<FrameT, adapted::PointCloudFrame>,
+                  "Source<FrameT> only supports adapted::ImageFrame / adapted::PointCloudFrame");
 
     virtual ~Source() = default;
 

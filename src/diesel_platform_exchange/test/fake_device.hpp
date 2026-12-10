@@ -22,7 +22,9 @@ namespace diesel::platform::exchange::test {
  * - `payload_size()`：帧池槽位容量，决定可注入的载荷长度；
  * - `fail_next_read()`：让下一次 `read()` 直接返回给定错误（错误透传断言）。
  */
-class FakeCamera final : public adapted::Camera {
+/// 不是 `final`：`source_contract_test.cpp` 用派生类把「设备析构那一刻绑定表是否
+/// 仍持有我」写进外部探针，以锁定 Source 成员声明顺序契约（P2-4）。
+class FakeCamera : public adapted::Camera {
   public:
     /// @brief 帧池槽位数：2 槽即够「一写一读」，与 core 的 Fake 相机同规模。
     static constexpr std::size_t kSlotCount = 2;
@@ -171,7 +173,8 @@ class FakeCamera final : public adapted::Camera {
 /**
  * @brief 测试用激光雷达：用于「第二个 Source」与析构解绑、点云地址断言。
  */
-class FakeLidar final : public adapted::Lidar {
+/// 同 `FakeCamera`：允许派生以构造析构探针。
+class FakeLidar : public adapted::Lidar {
   public:
     static constexpr std::size_t kSlotCount = 2;
     /// @brief 16 个点 × sizeof(PointXYZITL)，够 4 点云注入并留出余量。
