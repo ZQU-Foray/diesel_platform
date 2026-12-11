@@ -23,27 +23,12 @@ jobs:
     uses: ZQU-Foray/.github/.github/workflows/ci-cxx.yml@main
     with:
       lint-c-runs-on: 'ubuntu-22.04'
-      lint-c-setup-python: true
-      lint-c-install-run: |
-        python -m pip install --disable-pip-version-check "clang-format==18.1.8"
-        echo "--- 实际使用的 clang-format ---"
-        clang-format --version
+      # 只扫入库的 C/C++ 文件：tree.md 允许构建产物目录（build/、install/、
+      # log/）留在工作区，CMake 生成的探针源码不该算进格式门禁。
+      # clang-format 版本由组织模板统一锁定，本仓不再指定。
       lint-c-format-run: |
-        command -v clang-format
-        clang-format --version
-        case "$(clang-format --version)" in
-          *"clang-format version 18.1.8"*) ;;
-          *)
-            echo "::error::clang-format 版本不是 18.1.8，格式判定不可信"
-            exit 1
-            ;;
-        esac
-
-        # 只扫入库的 C/C++ 文件：tree.md 允许构建产物目录（build/、install/、
-        # log/）留在工作区，CMake 生成的探针源码不该算进格式门禁。
         git ls-files -z -- '*.c' '*.h' '*.cc' '*.cpp' '*.hpp' | \
           xargs -0 -r clang-format --dry-run --Werror
-
   cxx-cmake:
     uses: ZQU-Foray/.github/.github/workflows/ci-cxx-cmake.yml@main
 
