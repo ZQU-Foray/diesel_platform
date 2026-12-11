@@ -75,10 +75,14 @@ struct ImuPayload {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(HighPoint) == adapted::livox_packet::kHighPointBytes, "Livox 高精度点布局必须为 packed");
-static_assert(sizeof(LowPoint) == adapted::livox_packet::kLowPointBytes, "Livox 低精度点布局必须为 packed");
-static_assert(sizeof(SphericalPoint) == adapted::livox_packet::kSphericalPointBytes, "Livox 球坐标点布局必须为 packed");
-static_assert(sizeof(ImuPayload) == adapted::livox_packet::kImuBytes, "Livox IMU 载荷必须为 24 字节");
+static_assert(sizeof(HighPoint) == adapted::livox_packet::kHighPointBytes,
+              "Livox 高精度点布局必须为 packed");
+static_assert(sizeof(LowPoint) == adapted::livox_packet::kLowPointBytes,
+              "Livox 低精度点布局必须为 packed");
+static_assert(sizeof(SphericalPoint) == adapted::livox_packet::kSphericalPointBytes,
+              "Livox 球坐标点布局必须为 packed");
+static_assert(sizeof(ImuPayload) == adapted::livox_packet::kImuBytes,
+              "Livox IMU 载荷必须为 24 字节");
 
 // 固定头部长度全仓只有 Adapted 层一份（`livox_packet::kPacketHeaderBytes`）；
 // `livox_api.hpp` 的 `kPacketHeaderBytes` 只是转引，这里再校验时间戳落在头部末尾。
@@ -232,7 +236,8 @@ Result<void> parse_imu(const PacketHeader& header, const std::uint8_t* packet, s
     if (packet == nullptr) {
         return invalid("Livox IMU 包指针为空");
     }
-    if (header.length > size || header.length < kPacketHeaderBytes + adapted::livox_packet::kImuBytes) {
+    if (header.length > size ||
+        header.length < kPacketHeaderBytes + adapted::livox_packet::kImuBytes) {
         return adapted::livox_invalid_imu_length();
     }
 

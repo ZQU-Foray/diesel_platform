@@ -25,7 +25,8 @@ std::vector<std::string> flood_stderr_then_stdout(std::size_t bytes) {
 std::vector<std::string> flood_stderr_stdout_closed(std::size_t bytes) {
     return {"/bin/sh", "-c",
             "exec 1>&-; "
-            "head -c " + std::to_string(bytes) + " /dev/zero | tr '\\0' 'S' 1>&2"};
+            "head -c " +
+                std::to_string(bytes) + " /dev/zero | tr '\\0' 'S' 1>&2"};
 }
 
 /// 孙进程持有 stdout 写端 `hold_seconds` 秒 → stdout 既不关闭也不立刻 EOF；
@@ -35,8 +36,10 @@ std::vector<std::string> flood_stderr_stdout_closed(std::size_t bytes) {
 /// 双方互等（实测 dev 版 20 s 都无法返回，只能被 SIGALRM/SIGKILL 打断）。
 std::vector<std::string> stalled_stdout_flood_stderr(std::size_t bytes, int hold_seconds) {
     return {"/bin/sh", "-c",
-            "sleep " + std::to_string(hold_seconds) + " & "
-            "head -c " + std::to_string(bytes) + " /dev/zero | tr '\\0' 'E' 1>&2"};
+            "sleep " + std::to_string(hold_seconds) +
+                " & "
+                "head -c " +
+                std::to_string(bytes) + " /dev/zero | tr '\\0' 'E' 1>&2"};
 }
 
 /// 先写 `sentinel` 到 stderr（不换行），5 秒后才产生其余输出并退出。

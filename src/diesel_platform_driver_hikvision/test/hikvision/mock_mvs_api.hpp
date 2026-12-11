@@ -14,8 +14,8 @@
 #include <utility>
 #include <vector>
 
-#include "hikvision/mvs_api.hpp"
 #include "diesel/platform/adapted/mvs_error.hpp"
+#include "hikvision/mvs_api.hpp"
 
 namespace diesel::platform::driver::hikvision::test {
 
@@ -451,8 +451,8 @@ class MockMvsApi final : public detail::MvsApi {
             return std::nullopt;
         }
         return adapted::mvs_failure("节点 " + std::string(node_name) + " 的真实类型是 " +
-                                       it->second + "，不能按 " + std::string(kind) + " 写入",
-                                   adapted::mvs_error::kGcArgument);
+                                        it->second + "，不能按 " + std::string(kind) + " 写入",
+                                    adapted::mvs_error::kGcArgument);
     }
 
     std::optional<Error> check_failing(std::string_view node_name) const {

@@ -11,8 +11,8 @@
 #include <utility>
 #include <vector>
 
-#include "hikvision/mvs_api.hpp"
 #include "diesel/platform/adapted/mvs_error.hpp"
+#include "hikvision/mvs_api.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
 

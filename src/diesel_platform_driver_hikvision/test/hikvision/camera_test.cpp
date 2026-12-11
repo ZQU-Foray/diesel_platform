@@ -11,10 +11,10 @@
 #include <vector>
 
 #include "diesel/platform/adapted/frame_lease.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 #include "diesel/platform/result/error.hpp"
 #include "diesel/platform/time/duration.hpp"
 #include "hikvision/camera_impl.hpp"
-#include "diesel/platform/adapted/mvs_error.hpp"
 #include "hikvision/mvs_nodes.hpp"
 #include "mock_mvs_api.hpp"
 

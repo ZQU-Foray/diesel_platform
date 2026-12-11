@@ -7,8 +7,8 @@
 #include <string_view>
 
 #include "diesel/platform/adapted/config.hpp"
-#include "diesel/platform/result/error.hpp"
 #include "diesel/platform/adapted/mvs_error.hpp"
+#include "diesel/platform/result/error.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
 

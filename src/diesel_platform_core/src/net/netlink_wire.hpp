@@ -36,19 +36,19 @@ constexpr std::size_t kNetlinkReadBuffer = 65536;
 
 /// 一条已发出的请求：内核必须原样回显的 seq/pid 以及请求报文类型。
 struct NetlinkRequestExpectation {
-  std::uint16_t type = 0;    ///< 请求的 `nlmsg_type`（如 RTM_NEWLINK）
-  std::uint32_t seq = 0;     ///< 请求的 `nlmsg_seq`
-  std::uint32_t port_id = 0; ///< 本地 `nl_pid`（bind 后 `getsockname` 回填）
+    std::uint16_t type = 0;    ///< 请求的 `nlmsg_type`（如 RTM_NEWLINK）
+    std::uint32_t seq = 0;     ///< 请求的 `nlmsg_seq`
+    std::uint32_t port_id = 0; ///< 本地 `nl_pid`（bind 后 `getsockname` 回填）
 };
 
 /// errno →
 /// `ErrorCode`：EPERM/EACCES→kPermissionDenied、ENODEV/ENXIO→kDeviceNotFound、
 /// EADDRINUSE/EEXIST→kAlreadyOpen、EINVAL→kInvalidArgument，其余 kInternal。
-Result<void> map_errno(int error, const std::string &what);
+Result<void> map_errno(int error, const std::string& what);
 
 /// 构造一条带 `NLM_F_ACK` 的请求头。
-void fill_request_header(nlmsghdr &header, std::uint16_t type,
-                         std::uint16_t flags, std::uint32_t seq);
+void fill_request_header(nlmsghdr& header, std::uint16_t type, std::uint16_t flags,
+                         std::uint32_t seq);
 
 /**
  * @brief 校验一条 netlink 报文的长度字段，防止按畸形长度越界解读。
@@ -65,7 +65,7 @@ void fill_request_header(nlmsghdr &header, std::uint16_t type,
  * @param remaining 本批数据中从 `message` 起还剩多少字节
  * @return 报文自洽时返回 true；畸形返回 false，调用方应直接失败
  */
-bool valid_message_length(const nlmsghdr *message, std::size_t remaining);
+bool valid_message_length(const nlmsghdr* message, std::size_t remaining);
 
 /**
  * @brief 等待一条请求的最终应答。
@@ -75,14 +75,14 @@ bool valid_message_length(const nlmsghdr *message, std::size_t remaining);
  * @return 成功（ACK 且 error=0 / NLMSG_DONE）；内核回报错误映射后的 `Error`；
  *         超时 `kTimeout`；连接由 `kInternal`。
  */
-Result<void> await_netlink_ack(
-    std::uint32_t seq,
-    const std::function<ssize_t(void *buffer, std::size_t size)> &receive,
-    const std::function<std::chrono::steady_clock::time_point()> &now,
-    std::chrono::steady_clock::time_point deadline);
+Result<void>
+await_netlink_ack(std::uint32_t seq,
+                  const std::function<ssize_t(void* buffer, std::size_t size)>& receive,
+                  const std::function<std::chrono::steady_clock::time_point()>& now,
+                  std::chrono::steady_clock::time_point deadline);
 
 /// 同上，真实 socket 版本（poll + recv），等待 `kNetlinkTimeout`。
-Result<void> send_and_await_ack(int fd, std::vector<char> &request,
-                                std::uint32_t port_id, const std::string &what);
+Result<void> send_and_await_ack(int fd, std::vector<char>& request, std::uint32_t port_id,
+                                const std::string& what);
 
 } // namespace diesel::platform::net::detail
