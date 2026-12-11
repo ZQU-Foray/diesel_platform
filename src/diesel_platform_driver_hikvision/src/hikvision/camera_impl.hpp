@@ -139,7 +139,6 @@ class CameraImpl final : public hal::Camera {
 
     std::atomic<std::uint64_t> sdk_errors_{0};
 
-
     std::atomic<std::uint64_t> last_sequence_{0};
 
     std::atomic<std::int32_t> last_vendor_code_{0};

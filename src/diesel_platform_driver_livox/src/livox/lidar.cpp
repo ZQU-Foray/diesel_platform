@@ -264,14 +264,13 @@ Result<void> LidarImpl::open_locked() {
         sink->queue = queue_;
         // 只有配置了才发布副本；未配置的留空（nullptr），由 InfoChange 回调补齐。
         if (!config_.selector.serial.empty()) {
-            std::atomic_store_explicit(
-                &sink->serial, std::make_shared<const std::string>(config_.selector.serial),
-                std::memory_order_release);
+            std::atomic_store_explicit(&sink->serial,
+                                       std::make_shared<const std::string>(config_.selector.serial),
+                                       std::memory_order_release);
         }
         if (!config_.selector.ip_address.empty()) {
             std::atomic_store_explicit(
-                &sink->ip_address,
-                std::make_shared<const std::string>(config_.selector.ip_address),
+                &sink->ip_address, std::make_shared<const std::string>(config_.selector.ip_address),
                 std::memory_order_release);
         }
         sink->max_packet_bytes = static_cast<std::uint16_t>(config_.max_packet_bytes);

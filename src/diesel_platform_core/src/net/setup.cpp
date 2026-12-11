@@ -71,8 +71,8 @@ Result<void> apply_and_record(const NetIntent& intent, const LinkAction& action,
     if (action.operation == "ensure_bridge") {
         auto result = backend.ensure_bridge(action.target);
         if (result.ok()) {
-            undo.push_back({make_action("delete_bridge", action.target,
-                                        "删除本次创建的桥 " + action.target)});
+            undo.push_back(
+                {make_action("delete_bridge", action.target, "删除本次创建的桥 " + action.target)});
         }
         return result;
     }
@@ -80,15 +80,15 @@ Result<void> apply_and_record(const NetIntent& intent, const LinkAction& action,
         auto result = backend.set_slave(intent.iface, intent.bridge);
         if (result.ok()) {
             if (action.previous_master.has_value()) {
-                LinkAction restore = make_action("set_slave", intent.iface,
-                                                 "把 " + intent.iface + " 挂回 " +
-                                                     *action.previous_master);
+                LinkAction restore =
+                    make_action("set_slave", intent.iface,
+                                "把 " + intent.iface + " 挂回 " + *action.previous_master);
                 restore.previous_master = *action.previous_master;
                 undo.push_back({restore});
             } else {
-                undo.push_back({make_action("clear_slave", intent.iface,
-                                            "把 " + intent.iface + " 从 " + intent.bridge +
-                                                " 摘下")});
+                undo.push_back(
+                    {make_action("clear_slave", intent.iface,
+                                 "把 " + intent.iface + " 从 " + intent.bridge + " 摘下")});
             }
         }
         return result;
@@ -100,8 +100,8 @@ Result<void> apply_and_record(const NetIntent& intent, const LinkAction& action,
         // 不要再补一个 set_down（顺序上会先 down 再删，纯属噪声）。
         const bool existed_before = target != nullptr;
         if (result.ok() && existed_before && !target->up) {
-            undo.push_back({make_action("set_down", action.target,
-                                        "恢复 " + action.target + " 为 down")});
+            undo.push_back(
+                {make_action("set_down", action.target, "恢复 " + action.target + " 为 down")});
         }
         return result;
     }
@@ -117,9 +117,9 @@ Result<void> apply_and_record(const NetIntent& intent, const LinkAction& action,
                 restore.mtu = target->mtu;
                 undo.push_back({restore});
             } else {
-                undo.push_back({make_action(
-                    "warn", action.target,
-                    "无法撤销 MTU 设置（" + action.target + " 的旧 MTU 未知）")});
+                undo.push_back(
+                    {make_action("warn", action.target,
+                                 "无法撤销 MTU 设置（" + action.target + " 的旧 MTU 未知）")});
             }
         }
         return result;
@@ -128,8 +128,7 @@ Result<void> apply_and_record(const NetIntent& intent, const LinkAction& action,
         auto result = backend.add_ipv4(action.target, *action.address, action.prefix);
         if (result.ok()) {
             LinkAction restore = make_action("remove_ipv4", action.target,
-                                             "移除本次添加的地址 " +
-                                                 action.address->to_string());
+                                             "移除本次添加的地址 " + action.address->to_string());
             restore.address = action.address;
             restore.prefix = action.prefix;
             undo.push_back({restore});
@@ -140,8 +139,7 @@ Result<void> apply_and_record(const NetIntent& intent, const LinkAction& action,
         auto result = backend.remove_ipv4(action.target, *action.address, action.prefix);
         if (result.ok()) {
             LinkAction restore = make_action("add_ipv4", action.target,
-                                             "恢复被移除的地址 " +
-                                                 action.address->to_string());
+                                             "恢复被移除的地址 " + action.address->to_string());
             restore.address = action.address;
             restore.prefix = action.prefix;
             undo.push_back({restore});
@@ -262,15 +260,15 @@ Result<std::vector<LinkAction>> plan_link(const NetIntent& intent, const Topolog
         // 不得大于桥 MTU（内核返回 ERANGE），所以「桥 → 物理口 → set_slave」是唯一安全顺序。
         const std::uint32_t bridge_mtu = bridge != nullptr ? bridge->mtu : 0;
         if (bridge_mtu != *intent.mtu) {
-            actions.push_back(make_action("set_mtu", intent.bridge,
-                                          "把 " + intent.bridge + " 的 MTU 设为 " +
-                                              std::to_string(*intent.mtu)));
+            actions.push_back(
+                make_action("set_mtu", intent.bridge,
+                            "把 " + intent.bridge + " 的 MTU 设为 " + std::to_string(*intent.mtu)));
             actions.back().mtu = *intent.mtu;
         }
         if (iface->mtu != *intent.mtu) {
-            actions.push_back(make_action("set_mtu", intent.iface,
-                                          "把 " + intent.iface + " 的 MTU 设为 " +
-                                              std::to_string(*intent.mtu)));
+            actions.push_back(
+                make_action("set_mtu", intent.iface,
+                            "把 " + intent.iface + " 的 MTU 设为 " + std::to_string(*intent.mtu)));
             actions.back().mtu = *intent.mtu;
         }
     }
