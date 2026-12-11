@@ -242,10 +242,9 @@ Result<void> apply_trigger(MvsApi& api, void* handle, const hal::CameraConfig& c
  * `OptionalNodeFailuresAreCountedNotFatal` 固化了「只计数不失败」的契约。
  */
 void report_optional_failure(std::string_view node_name, const Error& error) {
-    std::fprintf(stderr,
-                 "[hikvision] 可选节点 %.*s 写入失败: code=%d vendor=%d message=%s\n",
-                 static_cast<int>(node_name.size()), node_name.data(),
-                 static_cast<int>(error.code), error.vendor_code, error.message.c_str());
+    std::fprintf(stderr, "[hikvision] 可选节点 %.*s 写入失败: code=%d vendor=%d message=%s\n",
+                 static_cast<int>(node_name.size()), node_name.data(), static_cast<int>(error.code),
+                 error.vendor_code, error.message.c_str());
 }
 
 /// @brief GigE 调优与 PTP：现场网卡差异大，写失败只计数，不阻断 open。

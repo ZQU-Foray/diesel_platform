@@ -338,8 +338,7 @@ param::ParamSchema make_camera_param_schema() {
     param::ParamSpec exposure_auto =
         make_spec("camera.exposure_auto", param::ParamType::kString, param::ParamValue("off"));
     allow(exposure_auto, {"off", "once", "continuous"});
-    exposure_auto.description =
-        "曝光自动模式；非 off 时设备接管曝光，camera.exposure_us 不下发";
+    exposure_auto.description = "曝光自动模式；非 off 时设备接管曝光，camera.exposure_us 不下发";
     exposure_auto.hot_reloadable = true;
     add(schema, std::move(exposure_auto));
 
