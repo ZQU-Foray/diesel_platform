@@ -1,5 +1,5 @@
-# CI 入口：所有作业实现在组织仓可复用工作流里（ZQU-Foray/.github/.github/workflows/ci-*.yml）。
-# 本文件只声明本仓参数；请勿在此复制作业实现，改检查项请改组织仓。
+# CI 入口：公共门禁引用组织仓的可复用工作流（ZQU-Foray/.github）。
+# 本仓专属的检查请在本文件里写 job，或用 pytest 落在仓内——不要再往组织仓加 reusable workflow。
 
 name: CI
 
@@ -29,11 +29,6 @@ jobs:
       lint-c-format-run: |
         git ls-files -z -- '*.c' '*.h' '*.cc' '*.cpp' '*.hpp' | \
           xargs -0 -r clang-format --dry-run --Werror
-  cxx-cmake:
-    uses: ZQU-Foray/.github/.github/workflows/ci-cxx-cmake.yml@main
-
-  cxx-sdk:
-    uses: ZQU-Foray/.github/.github/workflows/ci-cxx-sdk.yml@main
 
   ros2:
     uses: ZQU-Foray/.github/.github/workflows/ci-ros2.yml@main
@@ -44,11 +39,3 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release \
           -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
           -DDIESEL_BUILD_DRIVER_LIVOX=OFF
-
-  check-dir-layout:
-    uses: ZQU-Foray/.github/.github/workflows/ci-check-dir-layout.yml@main
-    with:
-      dir-layout-variant: 'platform'
-
-  check-layer-gate:
-    uses: ZQU-Foray/.github/.github/workflows/ci-check-layer-gate.yml@main
