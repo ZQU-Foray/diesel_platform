@@ -12,6 +12,11 @@ include(CMakePackageConfigHelpers)
 option(DIESEL_BUILD_DRIVER_HIKVISION "Build the driver against Hikvision MVS" OFF)
 option(DIESEL_PLATFORM_BUILD_TESTS "Build driver unit tests" ON)
 option(DIESEL_HIKVISION_BUILD_TOOLS "Build Hikvision diagnostic tools (requires driver SDK ON)" OFF)
+# 原生 USB3 Vision 后端：直接走 U3V 协议（libusb），不需要 MVS SDK。
+# AUTO = 找到 libusb 就开；显式 OFF 可在没有 libusb 的机器上只测协议/语义层。
+set(DIESEL_HIKVISION_NATIVE_USB3 "AUTO" CACHE STRING
+    "Build the native USB3 Vision backend (libusb, no MVS SDK): ON/OFF/AUTO")
+set_property(CACHE DIESEL_HIKVISION_NATIVE_USB3 PROPERTY STRINGS AUTO ON OFF)
 
 if(DIESEL_BUILD_DRIVER_HIKVISION)
     set(DIESEL_DRIVER_HIKVISION_HAS_SDK_VALUE 1)
@@ -26,12 +31,45 @@ set_property(CACHE DIESEL_MVS_PROVIDER PROPERTY STRINGS SYSTEM PREBUILT)
 find_package(diesel_platform_core REQUIRED)
 find_package(Threads REQUIRED)
 
+# manifest ZIP 解压用 zlib 的 raw inflate（windowBits=-15）：USB3 Vision 规范规定
+# manifest 是 ZIP，且必须支持 deflate；自己实现 inflate 不值得。
+find_package(ZLIB REQUIRED)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(LIBUSB IMPORTED_TARGET libusb-1.0)
+endif()
+
+if(DIESEL_HIKVISION_NATIVE_USB3 STREQUAL "AUTO")
+    if(TARGET PkgConfig::LIBUSB)
+        set(DIESEL_HIKVISION_NATIVE_USB3 ON)
+    else()
+        set(DIESEL_HIKVISION_NATIVE_USB3 OFF)
+        message(STATUS
+            "未找到 libusb-1.0（pkg-config libusb-1.0）；原生 USB3 Vision 后端关闭。"
+            "安装 libusb-1.0-0-dev 后重新 configure 即可自动开启。")
+    endif()
+endif()
+if(DIESEL_HIKVISION_NATIVE_USB3 AND NOT TARGET PkgConfig::LIBUSB)
+    message(FATAL_ERROR
+        "DIESEL_HIKVISION_NATIVE_USB3=ON 需要 libusb-1.0（pkg-config libusb-1.0），"
+        "请安装 libusb-1.0-0-dev 或改用 -DDIESEL_HIKVISION_NATIVE_USB3=OFF")
+endif()
+
 set(DIESEL_HIKVISION_CORE_SOURCES
     src/hikvision/camera.cpp
     src/hikvision/camera_bootstrap.cpp
     src/hikvision/camera_factory.cpp
     src/hikvision/mvs_nodes.cpp
     src/hikvision/timestamp.cpp
+    src/hikvision/usb3_permissions.cpp
+    # U3V 语义层：只依赖 RegisterIo 抽象与 zlib，不碰 libusb，可离线单测。
+    src/hikvision/u3v/abrm.cpp
+    src/hikvision/u3v/features.cpp
+    src/hikvision/u3v/manifest.cpp
+    src/hikvision/u3v/nodes.cpp
+    src/hikvision/u3v/protocol.cpp
+    src/hikvision/u3v/xml.cpp
+    src/hikvision/u3v/zip.cpp
 )
 
 set(DIESEL_HIKVISION_BACKEND_SOURCES
@@ -81,6 +119,17 @@ else()
     message(STATUS "MVS 未启用；驱动使用 stub（open 返回 kSdkUnavailable）")
 endif()
 
+if(DIESEL_HIKVISION_NATIVE_USB3)
+    # 原生后端：libusb 传输层 + U3V 门面 + MvsApi 适配器。它们与 MVS 后端可共存，
+    # 由 camera_public_factory 按相机传输类型分派。
+    list(APPEND DIESEL_HIKVISION_BACKEND_SOURCES
+        src/hikvision/native_mvs_api.cpp
+        src/hikvision/u3v/control.cpp
+        src/hikvision/u3v/transport.cpp
+    )
+    message(STATUS "原生 USB3 Vision 后端已启用（libusb ${LIBUSB_VERSION}）")
+endif()
+
 # 核心对象：不引用 make_mvs_api()，因此 mock 测试可在任何开关下不链接 SDK。
 add_library(diesel_hikvision_core_objects OBJECT ${DIESEL_HIKVISION_CORE_SOURCES})
 target_include_directories(diesel_hikvision_core_objects
@@ -90,7 +139,8 @@ target_include_directories(diesel_hikvision_core_objects
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(diesel_hikvision_core_objects PUBLIC diesel_platform::adapted
-                                                    diesel_platform::net)
+                                                    diesel_platform::net
+                                            PRIVATE ZLIB::ZLIB)
 
 # 后端对象：真实 SDK 或 stub，二选一。
 add_library(diesel_hikvision_backend_objects OBJECT ${DIESEL_HIKVISION_BACKEND_SOURCES})
@@ -103,6 +153,9 @@ target_include_directories(diesel_hikvision_backend_objects
 target_link_libraries(diesel_hikvision_backend_objects PUBLIC diesel_platform::adapted)
 if(DIESEL_BUILD_DRIVER_HIKVISION)
     target_link_libraries(diesel_hikvision_backend_objects PRIVATE MVS::MvCameraControl)
+endif()
+if(DIESEL_HIKVISION_NATIVE_USB3)
+    target_link_libraries(diesel_hikvision_backend_objects PRIVATE PkgConfig::LIBUSB)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -131,15 +184,27 @@ target_include_directories(diesel_platform_driver_hikvision
 
 target_link_libraries(diesel_platform_driver_hikvision
     PUBLIC diesel_platform::adapted diesel_platform::net
-    PRIVATE Threads::Threads
+    PRIVATE Threads::Threads ZLIB::ZLIB
 )
 if(DIESEL_BUILD_DRIVER_HIKVISION)
     target_link_libraries(diesel_platform_driver_hikvision PRIVATE MVS::MvCameraControl)
+endif()
+if(DIESEL_HIKVISION_NATIVE_USB3)
+    target_link_libraries(diesel_platform_driver_hikvision PRIVATE PkgConfig::LIBUSB)
 endif()
 
 # 描述“已安装产物”的能力：1=真实 SDK 后端，0=stub。
 target_compile_definitions(diesel_platform_driver_hikvision
     PUBLIC DIESEL_DRIVER_HIKVISION_HAS_SDK=${DIESEL_DRIVER_HIKVISION_HAS_SDK_VALUE})
+
+if(DIESEL_HIKVISION_NATIVE_USB3)
+    set(DIESEL_HIKVISION_NATIVE_USB3_VALUE 1)
+else()
+    set(DIESEL_HIKVISION_NATIVE_USB3_VALUE 0)
+endif()
+# 原生 USB3 Vision 后端是否编进产物：驱动内部与上层工具据此分派/提示。
+target_compile_definitions(diesel_platform_driver_hikvision
+    PUBLIC DIESEL_HIKVISION_HAS_NATIVE_USB3=${DIESEL_HIKVISION_NATIVE_USB3_VALUE})
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(diesel_platform_driver_hikvision PRIVATE -Wall -Wextra -Wpedantic)
@@ -184,6 +249,56 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
             PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(diesel_platform_driver_hikvision_backend_tests
             PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    # U3V 语义层：协议/ABRM/manifest/XML/节点与权限提示，全部不接相机、不链 libusb。
+    add_executable(diesel_platform_driver_hikvision_u3v_tests
+        test/hikvision/u3v_protocol_test.cpp
+        test/hikvision/u3v_abrm_test.cpp
+        test/hikvision/u3v_manifest_test.cpp
+        test/hikvision/u3v_zip_test.cpp
+        test/hikvision/u3v_xml_test.cpp
+        test/hikvision/u3v_features_test.cpp
+        test/hikvision/u3v_nodes_test.cpp
+        test/hikvision/usb3_permissions_test.cpp
+    )
+    target_include_directories(diesel_platform_driver_hikvision_u3v_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(diesel_platform_driver_hikvision_u3v_tests
+        PRIVATE
+            diesel_hikvision_core_objects
+            diesel_platform::adapted
+            diesel_platform::net
+            GTest::gtest_main
+            Threads::Threads
+            ZLIB::ZLIB)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(diesel_platform_driver_hikvision_u3v_tests
+            PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    include(GoogleTest)
+    gtest_discover_tests(diesel_platform_driver_hikvision_u3v_tests)
+
+    # 原生后端（libusb 事务 + MvsApi 适配）：只在启用原生后端时构建。
+    if(DIESEL_HIKVISION_NATIVE_USB3)
+        add_executable(diesel_platform_driver_hikvision_native_tests
+            test/hikvision/u3v_transport_test.cpp
+            test/hikvision/native_backend_test.cpp
+        )
+        target_include_directories(diesel_platform_driver_hikvision_native_tests
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(diesel_platform_driver_hikvision_native_tests
+            PRIVATE
+                diesel_platform_driver_hikvision
+                GTest::gtest_main
+                Threads::Threads
+                PkgConfig::LIBUSB)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(diesel_platform_driver_hikvision_native_tests
+                PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+        gtest_discover_tests(diesel_platform_driver_hikvision_native_tests)
     endif()
 
     include(GoogleTest)
@@ -253,6 +368,12 @@ if(DIESEL_BUILD_DRIVER_HIKVISION)
 endif()
 
 install(FILES package.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME})
+
+# udev 规则：与 MVS 共存（MODE/GROUP 只放宽到 plugdev 可读写），装在 share 下由
+# 部署方 sudo install 到 /etc/udev/rules.d/，不直接写系统目录（#19）。
+install(DIRECTORY data/udev/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/diesel/udev
+    FILES_MATCHING PATTERN "*.rules")
 install(TARGETS diesel_platform_driver_hikvision
     EXPORT diesel_platform_driver_hikvisionTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -92,7 +92,7 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev zlib1g-dev libusb-1.0-0-dev
 
       - name: Configure / build / test / install
         if: steps.detect.outputs.found == 'true'
@@ -189,7 +189,7 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev zlib1g-dev libusb-1.0-0-dev
 
       - name: Build and install diesel_platform_core
         if: steps.detect.outputs.found == 'true'
@@ -305,7 +305,7 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev zlib1g-dev libusb-1.0-0-dev
 
       - name: Build and install Livox SDK2
         if: steps.detect.outputs.found == 'true'
