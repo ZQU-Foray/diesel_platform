@@ -227,6 +227,12 @@ jobs:
           CORE_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_tests
           BACKEND_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_backend_tests
 
+          # 二进制必须真实存在。ldd 的失败被 `|| true` 吞掉时，下面的 grep 会「查不到」，
+          # core 侧断言就退化成静默放行；显式断言存在，杜绝空路径上的恒绿。
+          for b in "$CORE_TESTS" "$BACKEND_TESTS"; do
+            [ -x "$b" ] || { echo "缺少测试二进制：$b" >&2; exit 1; }
+          done
+
           # 契约：只有 backend 测试链接 MVS，core 测试保持零 SDK 依赖。
           if grep -qi 'MvCameraControl' <<< "$(ldd "$CORE_TESTS" 2>/dev/null || true)"; then
             echo "core 测试不应链接 MVS SDK" >&2
@@ -241,6 +247,7 @@ jobs:
             echo "安装导出包含构建机绝对 SDK 路径" >&2
             exit 1
           fi
+          echo "边界断言通过：core 测试零 MVS 依赖，backend 测试链接 MVS，导出无构建机绝对路径"
 
   cxx-sdk-livox:
     runs-on: ubuntu-22.04
@@ -349,6 +356,12 @@ jobs:
           CORE_TESTS=build/livox-on/diesel_platform_driver_livox_tests
           BACKEND_TESTS=build/livox-on/diesel_platform_driver_livox_backend_tests
 
+          # 二进制必须真实存在。ldd 的失败被 `|| true` 吞掉时，下面的 grep 会「查不到」，
+          # core 侧断言就退化成静默放行；显式断言存在，杜绝空路径上的恒绿。
+          for b in "$CORE_TESTS" "$BACKEND_TESTS"; do
+            [ -x "$b" ] || { echo "缺少测试二进制：$b" >&2; exit 1; }
+          done
+
           if grep -q 'livox_lidar_sdk' <<< "$(ldd "$CORE_TESTS" 2>/dev/null || true)"; then
             echo "core 测试不应链接 Livox SDK" >&2
             exit 1
@@ -363,6 +376,7 @@ jobs:
             echo "安装导出包含构建机绝对 SDK 路径" >&2
             exit 1
           fi
+          echo "边界断言通过：core 测试不链 Livox SDK，backend 测试链接 Livox SDK，导出无构建机绝对路径"
 
   ros2:
     uses: ZQU-Foray/.github/.github/workflows/ci-ros2.yml@main
