@@ -486,8 +486,10 @@ M15_THREE_LAYER_DONE_SIGNED_OFF
 
 ### USB3 分支 Agent State（`pref/usb3-vision-native`）
 
-2026-12-12 审计修复轮结束：**13 个提交已提交**（`f09c0ff..1bbaad4` + 本次 plan/tree 回写），
-工作树干净；剩余动作 = push + 更新 PR #33 正文 + 请求 review。
+2026-12-12 审计修复轮结束：**16 个提交已提交并推送**（`f09c0ff..1c61858`），工作树干净；
+PR #33 正文已按修复后事实重写，CI（run 48990260630）9 项全绿，review 请求已发给
+`9isl` / `GKGK02` / `nlh350`。剩余动作 = 等评审与合并（`mergeState=BLOCKED`，
+`REVIEW_REQUIRED`；作者不能自批）。
 
 - 分支定位：`git rebase dev`（基线 `f09c0ff`），PR 目标 `dev`；`dev` 已含三层重构（#18）。
 - 计数：见「测试计数口径」末尾 USB3 表（默认 239/239、native OFF 198/198、ASan 239/239）。
