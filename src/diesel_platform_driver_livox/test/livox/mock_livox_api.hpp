@@ -246,10 +246,10 @@ class MockLivoxApi final : public detail::LivoxApi {
     std::array<float, 6> attitude{}; // roll, pitch, yaw, x, y, z
     std::string reported_ip;         // 读回时假装雷达回报的 IP
     int query_calls = 0;
-    int query_failures = 0;           // 读回失败注入次数
-    int control_failures = 0;         // 控制下发失败注入次数（同步阶段）
-    int async_control_failures = 0;   // 雷达异步拒绝注入次数（同步码仍成功）
-    std::string last_async_failure;   // 最后一次被异步拒绝的命令名
+    int query_failures = 0;         // 读回失败注入次数
+    int control_failures = 0;       // 控制下发失败注入次数（同步阶段）
+    int async_control_failures = 0; // 雷达异步拒绝注入次数（同步码仍成功）
+    std::string last_async_failure; // 最后一次被异步拒绝的命令名
 
     std::atomic<detail::PacketCallback> point_callback{nullptr};
     std::atomic<void*> point_user{nullptr};

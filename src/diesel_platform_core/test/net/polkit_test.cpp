@@ -22,7 +22,8 @@ TEST(PolkitAuthorizationTest, AcceptsPkexecElevatedCall) {
 }
 
 TEST(PolkitAuthorizationTest, RejectsPkexecLaunchedFromSudo) {
-    const auto problem = authorization_problem(true, false, false, kAction, kAction, "1000", "1000");
+    const auto problem =
+        authorization_problem(true, false, false, kAction, kAction, "1000", "1000");
     EXPECT_FALSE(problem.empty());
     EXPECT_NE(problem.find("sudo"), std::string::npos);
 }
@@ -34,8 +35,8 @@ TEST(PolkitAuthorizationTest, UnprivilegedCallerIsRejectedUnlessDryRunAllowed) {
 }
 
 TEST(PolkitAuthorizationTest, RejectsForeignActionId) {
-    const auto problem = authorization_problem(true, false, false, "org.other.action", kAction,
-                                               "1000", "");
+    const auto problem =
+        authorization_problem(true, false, false, "org.other.action", kAction, "1000", "");
     EXPECT_FALSE(problem.empty());
 }
 

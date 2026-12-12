@@ -443,10 +443,9 @@ class MockMvsApi final : public detail::MvsApi {
         if (it == node_kinds.end() || it->second == kind) {
             return std::nullopt;
         }
-        return detail::mvs_failure(
-            "节点 " + std::string(node_name) + " 的真实类型是 " + it->second + "，不能按 " +
-                std::string(kind) + " 写入",
-            detail::mvs_error::kGcArgument);
+        return detail::mvs_failure("节点 " + std::string(node_name) + " 的真实类型是 " +
+                                       it->second + "，不能按 " + std::string(kind) + " 写入",
+                                   detail::mvs_error::kGcArgument);
     }
 
     std::optional<Error> check_failing(std::string_view node_name) const {

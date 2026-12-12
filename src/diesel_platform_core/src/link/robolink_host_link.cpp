@@ -46,8 +46,7 @@ constexpr std::uint8_t kSafetyStateControlValid = 1;
 constexpr std::size_t kFrameTimestampOffset = 8;
 constexpr std::size_t kFrameTimestampSize = 4;
 
-std::uint32_t frame_timestamp_us(const std::vector<std::uint8_t>& frame)
-{
+std::uint32_t frame_timestamp_us(const std::vector<std::uint8_t>& frame) {
     std::uint32_t value = 0;
     for (std::size_t index = 0; index < kFrameTimestampSize; ++index) {
         value |= static_cast<std::uint32_t>(frame[kFrameTimestampOffset + index]) << (8 * index);
@@ -62,15 +61,13 @@ constexpr std::uint64_t kHostCapabilities =
     (std::uint64_t{1} << kMsgTypeError) | (std::uint64_t{1} << kMsgTypeStatus) |
     (std::uint64_t{1} << kMsgTypeGimbalAttitude);
 
-bool capability_declared(std::uint64_t capabilities, unsigned type)
-{
+bool capability_declared(std::uint64_t capabilities, unsigned type) {
     return (capabilities & (std::uint64_t{1} << type)) != 0;
 }
 
 // 退避间隔：attempts 为将要进行的第几次退避重发（1 起），间隔 = 初始值 × 2^(attempts-1)，上限 5 s。
 // hello_attempts_ 记录已完成的退避重发次数，下一次等待取 attempts+1。
-std::uint64_t hello_retry_delay_ms(unsigned attempts)
-{
+std::uint64_t hello_retry_delay_ms(unsigned attempts) {
     std::uint64_t delay = kHelloPendingInitialDelayMs;
     for (unsigned index = 1; index < attempts && delay < kHelloPendingMaxDelayMs; ++index) {
         delay *= 2;
@@ -78,12 +75,12 @@ std::uint64_t hello_retry_delay_ms(unsigned attempts)
     return delay < kHelloPendingMaxDelayMs ? delay : kHelloPendingMaxDelayMs;
 }
 
-}  // 匿名命名空间
+} // namespace
 
-RoboLinkHostLink::RoboLinkHostLink(UsbCdcPort& port) : port_(port), channel_(port) {}
+RoboLinkHostLink::RoboLinkHostLink(UsbCdcPort& port) : port_(port), channel_(port) {
+}
 
-void RoboLinkHostLink::set_control_enabled(bool enabled)
-{
+void RoboLinkHostLink::set_control_enabled(bool enabled) {
 #ifndef NDEBUG
     control_enabled_ = enabled;
 #else
@@ -93,8 +90,7 @@ void RoboLinkHostLink::set_control_enabled(bool enabled)
 #endif
 }
 
-void RoboLinkHostLink::disconnect(std::uint64_t now_ms)
-{
+void RoboLinkHostLink::disconnect(std::uint64_t now_ms) {
     port_.close();
     channel_.reset();
     state_ = HostLinkState::Disconnected;
@@ -105,12 +101,11 @@ void RoboLinkHostLink::disconnect(std::uint64_t now_ms)
     next_open_ms_ = now_ms + kOpenRetryMs;
 }
 
-void RoboLinkHostLink::queue_hello(std::uint64_t now_ms)
-{
+void RoboLinkHostLink::queue_hello(std::uint64_t now_ms) {
     Hello hello;
-    hello.proto_ver_major = 2;  // RoboLink v0.2 §4.1
-    hello.proto_ver_minor = 0;  // RoboLink v0.2 §4.1
-    hello.device_type = 1;      // 1 = PC（§4.1）
+    hello.proto_ver_major = 2; // RoboLink v0.2 §4.1
+    hello.proto_ver_minor = 0; // RoboLink v0.2 §4.1
+    hello.device_type = 1;     // 1 = PC（§4.1）
     hello.heartbeat_period_ms = static_cast<std::uint16_t>(kHeartbeatMs);
     // §4.1：capabilities 的 bit n ⇔ Type n，只声明本仓主机侧实际处理的消息：
     // 握手、心跳判活、回执报错、状态回读与云台姿态。
@@ -128,12 +123,11 @@ void RoboLinkHostLink::queue_hello(std::uint64_t now_ms)
     }
 }
 
-void RoboLinkHostLink::queue_hello_ack(
-    std::uint16_t acked_sequence, std::uint8_t status, std::uint64_t now_ms)
-{
+void RoboLinkHostLink::queue_hello_ack(std::uint16_t acked_sequence, std::uint8_t status,
+                                       std::uint64_t now_ms) {
     HelloAck ack;
     ack.acked_msg_seq = acked_sequence;
-    ack.negotiated_major = 2;  // §4.2：协商出 min(双方 major)，v0.2 只有 2。
+    ack.negotiated_major = 2; // §4.2：协商出 min(双方 major)，v0.2 只有 2。
     ack.status = status;
     ack.heartbeat_period_ms = static_cast<std::uint16_t>(kHeartbeatMs);
     RoboLinkSlot slot;
@@ -148,8 +142,7 @@ void RoboLinkHostLink::queue_hello_ack(
     }
 }
 
-void RoboLinkHostLink::queue_error(std::uint16_t error_code, std::uint64_t now_ms)
-{
+void RoboLinkHostLink::queue_error(std::uint16_t error_code, std::uint64_t now_ms) {
     ErrorMessage error;
     error.error_code = error_code;
     RoboLinkSlot slot;
@@ -164,17 +157,16 @@ void RoboLinkHostLink::queue_error(std::uint16_t error_code, std::uint64_t now_m
     }
 }
 
-bool RoboLinkHostLink::queue_heartbeat(std::uint64_t now_ms)
-{
-    if (!channel_.queue_frame(encode_frame(
-            frame_seq_, static_cast<std::uint32_t>(now_ms * 1000), {}))) return false;
+bool RoboLinkHostLink::queue_heartbeat(std::uint64_t now_ms) {
+    if (!channel_.queue_frame(
+            encode_frame(frame_seq_, static_cast<std::uint32_t>(now_ms * 1000), {})))
+        return false;
     ++frame_seq_;
     last_tx_ms_ = now_ms;
     return true;
 }
 
-bool RoboLinkHostLink::send_queued(std::uint64_t now_ms)
-{
+bool RoboLinkHostLink::send_queued(std::uint64_t now_ms) {
     // 单次 step 内把队列写完：若只 flush 一次，HELLO 的退避计时会因积压的
     // 心跳/回执被推迟，退避序列就与 kHelloPendingInitialDelayMs 的约定脱节。
     ssize_t written = 0;
@@ -190,12 +182,12 @@ bool RoboLinkHostLink::send_queued(std::uint64_t now_ms)
         disconnect(now_ms);
         return false;
     }
-    if (written > 0) last_tx_ms_ = now_ms;
+    if (written > 0)
+        last_tx_ms_ = now_ms;
     return true;
 }
 
-void RoboLinkHostLink::reenter_hello(std::uint64_t now_ms)
-{
+void RoboLinkHostLink::reenter_hello(std::uint64_t now_ms) {
     state_ = HostLinkState::HelloPending;
     latest_status_.reset();
     latest_attitude_.reset();
@@ -204,11 +196,11 @@ void RoboLinkHostLink::reenter_hello(std::uint64_t now_ms)
     queue_hello(now_ms);
 }
 
-HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms)
-{
+HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms) {
     if (state_ == HostLinkState::Disconnected) {
         // 打开在正序时间首次 step 之前总是允许；之后才受重开间隔约束。
-        if (has_opened_ && now_ms < next_open_ms_) return state_;
+        if (has_opened_ && now_ms < next_open_ms_)
+            return state_;
         if (!port_.open()) {
             next_open_ms_ = now_ms + kOpenRetryMs;
             return state_;
@@ -233,49 +225,54 @@ HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms)
         const auto frames = channel_.receive_once();
         for (const auto& frame : frames) {
             const auto slots = decode_frame(frame);
-            if (!slots) continue;
+            if (!slots)
+                continue;
             const std::uint64_t since_rx = now_ms - last_rx_ms_;
             last_rx_ms_ = now_ms;
             // 握手阶段收到任意合法帧即重置退避（m00094 Q2 裁定）。
-            if (state_ == HostLinkState::HelloPending) hello_attempts_ = 0;
+            if (state_ == HostLinkState::HelloPending)
+                hello_attempts_ = 0;
             (void)since_rx;
             for (const auto& slot : *slots) {
                 switch (slot.type) {
-                case 0x02: {  // HELLO_ACK：只在 HelloPending 且对应本次 HELLO 时生效。
-                    if (state_ != HostLinkState::HelloPending) break;
-                    const auto ack = decode_hello_ack_payload(
-                        slot.payload.data(), slot.payload.size());
-                    if (!ack || ack->acked_msg_seq != hello_seq_) break;
+                case 0x02: { // HELLO_ACK：只在 HelloPending 且对应本次 HELLO 时生效。
+                    if (state_ != HostLinkState::HelloPending)
+                        break;
+                    const auto ack =
+                        decode_hello_ack_payload(slot.payload.data(), slot.payload.size());
+                    if (!ack || ack->acked_msg_seq != hello_seq_)
+                        break;
                     if (ack->status != kHelloAckStatusOk) {
                         // §4.1/§4.2：版本不兼容或能力无交集时停留 HELLO，并保持 500 ms 起步
                         // 的退避重发；ACK 自身不携带协商结果，对端据重发的 HELLO 重新判定。
                         hello_attempts_ = 0;
                         break;
                     }
-                    constexpr std::size_t kHelloAckHeartbeatOffset = 4;  // §4.2 载荷偏移 4..5
+                    constexpr std::size_t kHelloAckHeartbeatOffset = 4; // §4.2 载荷偏移 4..5
                     peer_heartbeat_period_ms_ = static_cast<std::uint16_t>(
                         slot.payload[kHelloAckHeartbeatOffset] |
                         (slot.payload[kHelloAckHeartbeatOffset + 1] << 8));
                     state_ = HostLinkState::Ready;
-                    frame_seq_ = 0;  // §5.1：进入 READY 时重置帧序号。
+                    frame_seq_ = 0; // §5.1：进入 READY 时重置帧序号。
                     control_message_seq_ = 0;
                     control_seq_ = 0;
-                    last_status_ms_ = now_ms;  // Ready 阶段的状态停发计时从这里起算。
-                    hello_attempts_ = 1;  // 收到对端确认即回到初始退避（decision.md「RoboLink 握手退避」）。
+                    last_status_ms_ = now_ms; // Ready 阶段的状态停发计时从这里起算。
+                    hello_attempts_ =
+                        1; // 收到对端确认即回到初始退避（decision.md「RoboLink 握手退避」）。
                     break;
                 }
-                case 0x01: {  // MCU 的 HELLO：能力、版本、方向都要校验，并回 HELLO_ACK。
-                    const auto hello = decode_hello_payload(
-                        slot.payload.data(), slot.payload.size());
+                case 0x01: { // MCU 的 HELLO：能力、版本、方向都要校验，并回 HELLO_ACK。
+                    const auto hello =
+                        decode_hello_payload(slot.payload.data(), slot.payload.size());
                     if (!hello) {
                         queue_error(kErrorLengthMismatch, now_ms);
                         break;
                     }
-                    if (hello->device_type != 0) {  // §4.1：MCU → PC 的 HELLO 必须来自下位机。
+                    if (hello->device_type != 0) { // §4.1：MCU → PC 的 HELLO 必须来自下位机。
                         queue_error(kErrorDirectionViolation, now_ms);
                         break;
                     }
-                    if (hello->proto_ver_major != 2) {  // §4.1：大版本不一致走降级协商。
+                    if (hello->proto_ver_major != 2) { // §4.1：大版本不一致走降级协商。
                         queue_hello_ack(slot.sequence, kHelloAckStatusIncompatible, now_ms);
                         break;
                     }
@@ -291,10 +288,11 @@ HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms)
                     queue_hello_ack(slot.sequence, kHelloAckStatusOk, now_ms);
                     break;
                 }
-                case 0x10: {  // STATUS 类：系统状态回读，进入/维持 Active 的唯一来源。
-                    const auto status = decode_system_status_payload(
-                        slot.payload.data(), slot.payload.size());
-                    if (!status) break;
+                case 0x10: { // STATUS 类：系统状态回读，进入/维持 Active 的唯一来源。
+                    const auto status =
+                        decode_system_status_payload(slot.payload.data(), slot.payload.size());
+                    if (!status)
+                        break;
                     // §4.6：MCU 重启会让 uptime_ms 回退；PC 必须作废全部缓存并重新握手。
                     if (has_status_uptime_ && status->uptime_ms < last_status_uptime_ms_) {
                         reenter_hello(now_ms);
@@ -304,7 +302,8 @@ HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms)
                     last_status_uptime_ms_ = status->uptime_ms;
                     latest_status_ = status;
                     last_status_ms_ = now_ms;
-                    if (state_ == HostLinkState::HelloPending) break;
+                    if (state_ == HostLinkState::HelloPending)
+                        break;
                     // 进入 Active 须 safety_state == 1（快照有效 / PC 控制中）；
                     // 已在 Active 时允许 0x10、0x30 的合法状态帧维持，但只要状态回读
                     // 明确给出 safety_state != 1，立即退出 Active（不得凭旧状态继续下发控制）。
@@ -320,12 +319,13 @@ HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms)
                     }
                     break;
                 }
-                case 0x30: {  // GIMBAL_ATTITUDE：维持 Active，但不会把 Ready 推进到 Active。
-                    const auto attitude = decode_gimbal_attitude_payload(
-                        slot.payload.data(), slot.payload.size());
-                    if (!attitude) break;
-                    latest_attitude_ = ReceivedGimbalAttitude{
-                        *attitude, frame_timestamp_us(frame), now_ms};
+                case 0x30: { // GIMBAL_ATTITUDE：维持 Active，但不会把 Ready 推进到 Active。
+                    const auto attitude =
+                        decode_gimbal_attitude_payload(slot.payload.data(), slot.payload.size());
+                    if (!attitude)
+                        break;
+                    latest_attitude_ =
+                        ReceivedGimbalAttitude{*attitude, frame_timestamp_us(frame), now_ms};
                     if (status_callback_) {
                         status_callback_(state_, false, latest_status_);
                     }
@@ -372,19 +372,18 @@ HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms)
             ++hello_attempts_;
             queue_hello(now_ms);
         } else if (state_ != HostLinkState::HelloPending && now_ms >= last_tx_ms_ &&
-                   now_ms - last_tx_ms_ >= kHeartbeatMs &&
-                   !channel_.has_pending_write()) {
+                   now_ms - last_tx_ms_ >= kHeartbeatMs && !channel_.has_pending_write()) {
             queue_heartbeat(now_ms);
         }
-        if (!send_queued(now_ms)) return state_;
+        if (!send_queued(now_ms))
+            return state_;
     } catch (const std::system_error&) {
         disconnect(now_ms);
     }
     return state_;
 }
 
-bool RoboLinkHostLink::queue_control(ControlSnapshot snapshot, std::uint64_t now_ms)
-{
+bool RoboLinkHostLink::queue_control(ControlSnapshot snapshot, std::uint64_t now_ms) {
     if (!control_enabled_) {
         last_control_error_ = "control gate disabled";
         return false;
@@ -402,9 +401,8 @@ bool RoboLinkHostLink::queue_control(ControlSnapshot snapshot, std::uint64_t now
     try {
         // encode 对 source / mode / flags / 非有限浮点等非法快照抛 std::invalid_argument；
         // 对外契约是 bool，统一收敛为 false 并记录原因（见 decision.md）。
-        frame = make_control_snapshot_frame(
-            frame_seq_, static_cast<std::uint32_t>(now_ms * 1000),
-            control_message_seq_, snapshot);
+        frame = make_control_snapshot_frame(frame_seq_, static_cast<std::uint32_t>(now_ms * 1000),
+                                            control_message_seq_, snapshot);
     } catch (const std::exception& error) {
         last_control_error_ = error.what();
         return false;
@@ -420,4 +418,4 @@ bool RoboLinkHostLink::queue_control(ControlSnapshot snapshot, std::uint64_t now
     return true;
 }
 
-}  // namespace diesel::platform::link
+} // namespace diesel::platform::link
