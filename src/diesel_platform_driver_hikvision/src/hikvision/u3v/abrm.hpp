@@ -19,7 +19,7 @@ namespace diesel::platform::driver::hikvision::u3v {
  *
  * | 字段 | 地址 | 宽度 | 实测（MV-CS016-10UC） |
  * |------|------|------|------------------------|
- * | GenCP Version | 0x0 | 4 B | 0x00010001（0.1.1） |
+ * | GenCP Version | 0x0 | 4 B | 0x00010001（高 16 位 Major、低 16 位 Minor → 1.1） |
  * | Model Name | 0x44 | 64 B | "MV-CS016-10UC" |
  * | Family Name | 0x84 | 64 B | 回 0x8003（未实现） |
  * | Serial Number | 0x144 | 64 B | "DB2967158" |
@@ -113,9 +113,9 @@ struct AbrmFields {
     std::string serial_number;
     /// @brief 设备最大响应时间（毫秒）。
     std::uint32_t response_time_ms = kDefaultResponseTimeMs;
-    /// @brief manifest 表地址；设备未提供时为 0。
+    /// @brief manifest 表地址；不可读时保留标定回退值 `kDefaultManifestAddress`。
     std::uint64_t manifest_address = 0;
-    /// @brief SBRM 地址；设备无 SBRM 时为 0。
+    /// @brief SBRM 地址；不可读时保留标定回退值 `kDefaultSbrmAddress`。
     std::uint64_t sbrm_address = 0;
     /// @brief 心跳超时（毫秒）；未实现时为 0。
     std::uint32_t heartbeat_timeout_ms = 0;
@@ -126,16 +126,18 @@ struct AbrmFields {
 /**
  * @brief 读取整张 ABRM 字段表。
  *
- * 必需字段（GenCP 版本、ModelName、SerialNumber、manifest 指针）读取失败时
- * 返回可读中文错误，错误码取设备状态分类（不支持/权限/一般错误），
- * `vendor_code` 保留原始 U3VCP 状态码；可选字段失败只记录进
- * `AbrmFields::unreadable_fields`。
+ * 必需字段（GenCP 版本、ModelName、SerialNumber）读取失败时返回可读中文错误，
+ * 错误码取设备状态分类（不支持/权限/一般错误），`vendor_code` 保留原始 U3VCP
+ * 状态码；可选字段（FamilyName、manifest/SBRM 地址、HeartbeatTimeout、AccessMode）
+ * 失败只记录进 `AbrmFields::unreadable_fields`，并保留标定回退值（见
+ * `kDefaultManifestAddress` / `kDefaultSbrmAddress` / `kDefaultResponseTimeMs`）。
  *
  * @param io 寄存器读写接缝；真机为 `LibusbRegisterIo`，单测为内存映射伪实现。
  */
 Result<AbrmFields> read_abrm(RegisterIo& io);
 
-/// @brief 把 GenCP 版本值格式化为 "major.minor.subminor"，如 0x00010001 → "0.1.1"。
+/// @brief 把 GenCP 版本值格式化为 "major.minor"（高 16 位 Major、低 16 位 Minor），
+///        如 0x00010001 → "1.1"、0x00020003 → "2.3"。
 std::string gencp_version_string(std::uint32_t version);
 
 /// @brief 最低支持的 GenCP 版本（1.1）；更老的设备不支持 READ/WRITE 语义。

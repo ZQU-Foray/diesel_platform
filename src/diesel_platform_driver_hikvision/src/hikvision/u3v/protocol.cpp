@@ -96,6 +96,15 @@ Result<Frame> decode_frame(const std::uint8_t* data, std::size_t size) {
                               hex16(header.id) + "，命令 " +
                               command_name(static_cast<Command>(header.command)) + "）");
     }
+    if (header.size < available) {
+        // 实收比头声明的多：说明帧边界已错位（粘连了下一帧尾部或上一帧残留），
+        // 静默丢弃剩余字节会让失步一直藏到下一次超时，因此这里显式拒绝。
+        return make_error(ErrorCode::kFrameTooLarge,
+                          "U3VCP 帧尾有多余字节：头声明 payload " + std::to_string(header.size) +
+                              " B，实收 " + std::to_string(available) + " B（头 id " +
+                              hex16(header.id) + "，命令 " +
+                              command_name(static_cast<Command>(header.command)) + "）");
+    }
 
     Frame frame;
     frame.header = header;
@@ -168,10 +177,23 @@ Result<std::vector<std::uint8_t>> encode_write_command(std::uint64_t address,
     return frame;
 }
 
-std::vector<std::uint8_t> encode_ack(Command command, std::uint16_t field, std::uint16_t id,
-                                     const std::uint8_t* payload, std::size_t payload_size) {
-    const auto size =
-        static_cast<std::uint16_t>(payload_size > kMaxPayloadSize ? kMaxPayloadSize : payload_size);
+Result<std::vector<std::uint8_t>> encode_ack(Command command, std::uint16_t field, std::uint16_t id,
+                                             const std::uint8_t* payload,
+                                             std::size_t payload_size) {
+    if (payload_size > kMaxPayloadSize) {
+        // 不再静默截断：截断后的帧会让收帧方按头上的长度等待到超时，故障点被推迟。
+        return make_error(ErrorCode::kFrameTooLarge,
+                          "组 ACK 失败：payload " + std::to_string(payload_size) +
+                              " B 超过单帧上限 " + std::to_string(kMaxPayloadSize) + " B（命令 " +
+                              command_name(command) + "，id " + hex16(id) + "）");
+    }
+    if (payload == nullptr && payload_size > 0) {
+        return make_error(ErrorCode::kInvalidArgument, "组 ACK 失败：payload 指针为空但长度非零（" +
+                                                           std::to_string(payload_size) +
+                                                           " B，命令 " + command_name(command) +
+                                                           "）");
+    }
+    const auto size = static_cast<std::uint16_t>(payload_size);
     std::vector<std::uint8_t> frame(kHeaderSize + size, 0);
     write_header(frame.data(), field, static_cast<std::uint16_t>(command), size, id);
     if (payload != nullptr && size > 0) {
@@ -437,9 +459,10 @@ std::string WedgeDetector::hint() const {
     if (!wedged()) {
         return {};
     }
+    // 只陈述可观测事实：连续超时说明链路无响应，不推断设备固件或「读长度」这类根因。
     return "连续 " + std::to_string(consecutive_timeouts_) +
-           " 次 U3VCP 事务超时，设备疑似进入 wedge（实测单次 READ ≥ 2048 B 会触发）；"
-           "libusb_reset_device / clear_halt 均无法恢复，必须物理拔插 USB 线或断电重连。";
+           " 次 U3VCP 事务超时，设备疑似 wedge；本层按帧头声明长度收满应答，不会截断帧。"
+           "先尝试 libusb_reset_device / clear_halt / drain，仍无响应时断电重连或物理拔插 USB 线。";
 }
 
 std::string hex_dump(const std::uint8_t* data, std::size_t size, std::size_t max_bytes) {

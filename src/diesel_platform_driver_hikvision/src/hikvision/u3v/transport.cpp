@@ -26,6 +26,16 @@ std::string hex64(std::uint64_t value) {
     return format_hex(value, 16);
 }
 
+/// wedge 判定后的排障建议。
+///
+/// 只描述可观测事实与可执行动作，不再引用「单次 READ ≥ 2048 B 必然 wedge」这类被真机
+/// 复核否定的因果断言（实测 2048/2060 B 读正常，≥4096 B 设备不回应但链路自行恢复）。
+const char* wedge_diagnosis() noexcept {
+    return "设备连续多次不回应；本层按帧头声明长度收满应答，不会截断帧。请先检查线缆/端口"
+           "与设备供电，再尝试 libusb_reset_device、clear_halt 与 drain；若仍无响应，"
+           "断电重连或物理拔插 USB 线。";
+}
+
 /// libusb 返回码 → 平台错误码；`opening` 区分「打开时找不到设备」与「传输中断开」。
 ErrorCode map_libusb_error(int rc, bool opening) noexcept {
     switch (rc) {
@@ -288,6 +298,88 @@ LibusbRegisterIo::create(std::unique_ptr<BulkChannel> channel, TransportOptions 
     return transport;
 }
 
+Result<std::size_t> LibusbRegisterIo::receive_frame(std::vector<std::uint8_t>& buffer,
+                                                    std::uint32_t timeout_ms,
+                                                    std::size_t& progress) {
+    progress = 0;
+    if (buffer.size() < kHeaderSize) {
+        return make_error(ErrorCode::kInvalidArgument,
+                          "接收缓冲 " + std::to_string(buffer.size()) + " B 不足以容纳 " +
+                              std::to_string(kHeaderSize) + " B 固定头");
+    }
+
+    // 关键事实（libusb 语义）：bulk IN 是「按主机申请长度分帧」的——设备一次回一帧，
+    // 若主机申请长度小于设备要发的字节数，libusb 直接报 OVERFLOW/IO 并丢掉整次传输。
+    // 因此**不能**先申请 12 B 收头再收 payload（真机实测会拿到 LIBUSB_ERROR_IO）。
+    // 正确做法：第一次就用整个缓冲申请，设备的短包在帧尾结束本次传输；只有设备把
+    // 一帧拆成多次传输时才需要后续补收。
+    const std::size_t capacity = buffer.size();
+    auto first = channel_->receive(buffer.data(), capacity, timeout_ms);
+    if (!first.ok()) {
+        return first.error();
+    }
+    if (first.value() == 0) {
+        return make_error(ErrorCode::kInternal, "U3VCP 收帧返回 0 B");
+    }
+    std::size_t received = first.value();
+    progress = received;
+
+    if (received < kHeaderSize) {
+        // 头还没收全（极少见：设备把 12 B 头单独发了一次短包）。
+        return make_error(ErrorCode::kInternal, "U3VCP 帧头不完整：只收到 " +
+                                                    std::to_string(received) + " / " +
+                                                    std::to_string(kHeaderSize) + " B");
+    }
+
+    auto header_result = decode_header(buffer.data(), kHeaderSize);
+    if (!header_result.ok()) {
+        return header_result.error();
+    }
+    const Header header = header_result.value();
+    const auto total = kHeaderSize + static_cast<std::size_t>(header.size);
+    if (total > buffer.size()) {
+        // 兜底：头里声明的 payload 超过接收缓冲。缓冲按 u16 上限开，正常永远进不来；
+        // 真进来了说明缓冲常量被改坏，按超长帧丢弃而不是越界读。
+        return make_error(ErrorCode::kFrameTooLarge,
+                          "应答帧声明 payload " + std::to_string(header.size) +
+                              " B，超过接收缓冲可容纳的 " +
+                              std::to_string(buffer.size() - kHeaderSize) + " B；按超长帧丢弃");
+    }
+
+    // 设备把一帧拆成多次 bulk 传输时补齐；每次只申请「帧内还差多少」。
+    unsigned transfers = 0;
+    while (received < total) {
+        if (++transfers > kMaxFrameTransfers) {
+            progress = received;
+            return make_error(ErrorCode::kInternal,
+                              "应答帧分片过多（已收 " + std::to_string(received) + " / " +
+                                  std::to_string(total) + " B，分片超过 " +
+                                  std::to_string(kMaxFrameTransfers) + " 次）");
+        }
+        auto chunk = channel_->receive(buffer.data() + received, total - received, timeout_ms);
+        if (!chunk.ok()) {
+            progress = received;
+            if (chunk.error().code == ErrorCode::kTimeout) {
+                return make_error(ErrorCode::kInternal,
+                                  "U3VCP 帧不完整：头声明 payload " + std::to_string(header.size) +
+                                      " B，实收 " + std::to_string(received - kHeaderSize) +
+                                      " B 后超时（id " + format_hex(header.id, 4) + "）");
+            }
+            return chunk.error();
+        }
+        if (chunk.value() == 0) {
+            progress = received;
+            return make_error(ErrorCode::kInternal, "U3VCP 帧不完整：payload 读取返回 0 B（已收 " +
+                                                        std::to_string(received) + " / " +
+                                                        std::to_string(total) + " B）");
+        }
+        received += chunk.value();
+        progress = received;
+    }
+
+    return received;
+}
+
 Result<Frame> LibusbRegisterIo::transact(Command expected_ack, std::vector<std::uint8_t> request,
                                          std::uint16_t request_id, std::string_view context) {
     const std::uint32_t timeout_ms = transaction_timeout_ms(options_.response_time_ms);
@@ -320,9 +412,21 @@ Result<Frame> LibusbRegisterIo::transact(Command expected_ack, std::vector<std::
 
         bool retry_attempt = false;
         for (unsigned pending = 0; pending < kMaxPendingPerAttempt && !retry_attempt; ++pending) {
-            auto received = channel_->receive(buffer.data(), buffer.size(), timeout_ms);
+            std::size_t progress = 0;
+            auto received = receive_frame(buffer, timeout_ms, progress);
+            if (progress > 0) {
+                // 收到任意字节说明链路仍活着：清零连续超时计数。
+                wedge_.record_success();
+            }
             if (!received.ok()) {
                 const ErrorCode code = received.error().code;
+                if (code == ErrorCode::kFrameTooLarge || code == ErrorCode::kInternal) {
+                    // 坏帧/超长帧：丢弃后继续收，不消耗命令重试次数。
+                    ++stats_.discarded_acks;
+                    last_code = code;
+                    last_error = received.error().message;
+                    continue;
+                }
                 if (code != ErrorCode::kTimeout) {
                     return received.error();
                 }
@@ -332,27 +436,19 @@ Result<Frame> LibusbRegisterIo::transact(Command expected_ack, std::vector<std::
                 if (wedge_.wedged()) {
                     ++stats_.wedges;
                     std::string message(context);
-                    message += "失败：连续超时 " + std::to_string(wedge_.consecutive_timeouts()) +
-                               " 次；设备疑似 wedge（实测单次 READ ≥ 2048 B 会触发），"
-                               "libusb_reset_device / clear_halt 均无效，必须物理拔插 USB 线。";
+                    message +=
+                        "失败：连续超时 " + std::to_string(wedge_.consecutive_timeouts()) + " 次；";
+                    message += wedge_diagnosis();
                     return make_error(ErrorCode::kTimeout, std::move(message));
                 }
                 retry_attempt = true;
                 break;
             }
 
-            // 收到任意字节说明链路仍活着：清零连续超时计数。
+            // 整帧收全说明链路正常：清零连续超时计数。
             wedge_.record_success();
 
-            const std::size_t received_size = received.value();
-            if (received_size >= buffer.size()) {
-                last_code = ErrorCode::kFrameTooLarge;
-                last_error = "应答帧达到接收缓冲上限 " + std::to_string(buffer.size()) + " B";
-                ++stats_.discarded_acks;
-                continue;
-            }
-
-            auto frame_result = decode_frame(buffer.data(), received_size);
+            auto frame_result = decode_frame(buffer.data(), received.value());
             if (!frame_result.ok()) {
                 ++stats_.discarded_acks;
                 last_code = ErrorCode::kInternal;
@@ -362,6 +458,11 @@ Result<Frame> LibusbRegisterIo::transact(Command expected_ack, std::vector<std::
             Frame frame = std::move(frame_result.value());
 
             if (frame.header.command == static_cast<std::uint16_t>(Command::kPendingAck)) {
+                if (frame.header.id != request_id) {
+                    // PENDING 也必须回显本次请求 id；对不上说明是上一条命令的残留。
+                    ++stats_.discarded_acks;
+                    continue;
+                }
                 ++stats_.pending_acks;
                 // 设备承诺稍后回正式 ACK；继续等，不消耗重试次数。
                 continue;
@@ -408,14 +509,9 @@ Result<std::vector<std::uint8_t>> LibusbRegisterIo::read_once(std::uint64_t addr
     if (size == 0) {
         return std::vector<std::uint8_t>{};
     }
-    if (size > kSingleReadLimit) {
-        // 实测 2048 B READ 会让 MV-CS016-10UC 进入 wedge，之后必须物理拔插；
-        // 单次事务一律拒绝，逻辑大读由 read() 分片。
-        return make_error(ErrorCode::kInvalidArgument,
-                          "单次 READ 长度 " + std::to_string(size) + " B 超过硬上限 " +
-                              std::to_string(kSingleReadLimit) +
-                              " B（实测 2048 B 会 wedge 设备，需物理拔插）；请使用 read() 分片");
-    }
+    // `size` 是 u16，天然不超过单帧 payload 上限（65535 B）：单次事务本身没有设备侧
+    // 硬上限（旧的 2048 B 必 wedge 结论是主机缓冲过小的误诊）。生产大读仍请走
+    // `read()`，它按 `kSingleReadLimit` 分片，单事务时延更可控。
 
     const std::uint16_t request_id = request_id_;
     request_id_ = next_request_id(request_id_);

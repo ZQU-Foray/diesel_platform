@@ -25,10 +25,21 @@ namespace diesel::platform::driver::hikvision::u3v {
  * 为了让协议与门面能在无相机情况下单测，真实 USB 被收在 `BulkChannel` 之后：
  * 生产实现是 transport.cpp 内的 libusb 通道，测试注入脚本化伪通道。
  *
- * **wedge 红线**：实测单次 READ 2048 B 会让 MV-CS016-10UC 固件进入 wedge，之后
- * 所有 U3VCP 事务超时，`libusb_reset_device` / `clear_halt` / drain 全部无效，
- * 必须物理拔插。因此本层单次事务读上限固定 1500 B（1024/1500 B 实测稳定），
- * 调用方逻辑上可以一次读更多，`LibusbRegisterIo::read()` 会在内部切成多个事务。
+ * 收帧分两段：先收 12 B 固定头，再按头里声明的 payload 长度精确收满（见
+ * `receive_frame()`）。ACK 帧长 = 12 + payload，接收缓冲因此按单帧最大 payload
+ * （u16 上限 65535 B）开，不存在「缓冲不够、尾部字节滞留端点」的路径。
+ *
+ * 历史结论更正：本仓早期文档（`usb3-verify` 报告 §5.2、ADR 里的「单次 READ
+ * 2048 B 会把设备打进 wedge、需物理拔插」）与真机复核不符。在 MV-CS016-10UC
+ * （serial DB2967158，bus 4 addr 7）上实测：
+ * - 1500 / 2048 / 2060 B 的单次 READ 全部成功（ACK 帧 1512 / 2060 / 2072 B）；
+ * - 请求 ≥ 4096 B 时设备不回应，libusb 报 `LIBUSB_ERROR_IO`，但**链路不 wedged**：
+ *   紧随其后的 1024 B 读正常返回；
+ * - 单次读的真正边界取决于寄存器窗口（0x60000 的 manifest 表只接受 64 B，
+ *   0x100000 的数据区可读 1500/2048 B），不是「设备统一 1500 B 上限」。
+ *
+ * 因此本层不存在「单次 READ 硬上限」这一设备约束；`kSingleReadLimit` 只是 `read()`
+ * 的分片策略值。
  */
 
 /// @brief 海康威视 USB 厂商号。
@@ -58,10 +69,18 @@ inline constexpr bool alt_setting_change_required(int current_alt, int target_al
     return current_alt != target_alt;
 }
 
-/// @brief 单次 U3VCP READ 的 payload 硬上限：1500 B（1024/1500 实测成功，2048 必 wedge）。
-inline constexpr std::uint16_t kSingleReadLimit = 1500;
-/// @brief 接收缓冲上限：12 B 头 + 1500 B payload + 余量；超过即视为异常帧。
-inline constexpr std::uint16_t kReceiveBufferSize = 2048;
+/// @brief `read()` 的分片大小：单次 U3VCP READ 的 payload 策略上限。
+///
+/// 这只是**时延策略**而非设备硬约束：MV-CS016-10UC 上 1500/2048/2060 B 均能一次
+/// 读回，≥4096 B 设备不回应但链路自行恢复（见类注释的实测记录）。取 1500 让单事务
+/// 时延可控、让 manifest/ZIP/XML 的分片读节奏可预测。
+inline constexpr std::size_t kSingleReadLimit = 1500;
+/// @brief 接收缓冲：12 B 固定头 + 单帧最大 payload（u16 长度字段上限 65535 B）。
+///
+/// 任何合法 ACK 都能完整装下，因此不会因为缓冲不足而把尾部字节留在端点里。
+inline constexpr std::size_t kReceiveBufferSize = kHeaderSize + kMaxPayloadSize;
+static_assert(kHeaderSize + kSingleReadLimit <= kReceiveBufferSize,
+              "分片上限必须能放进接收缓冲，否则大读必然失步");
 /// @brief 单条命令的默认尝试次数；t2 实测 228+145 条命令 0 次重试。
 inline constexpr unsigned kDefaultMaxAttempts = 3;
 /// @brief 单次事务超时 = ResponseTime × 3 + 100 ms；300 ms → 1 s（t1/t2 实测值）。
@@ -74,6 +93,8 @@ inline constexpr std::uint32_t kMinTransactionTimeoutMs = 500;
 inline constexpr std::uint32_t kMaxTransactionTimeoutMs = 2000;
 /// @brief 单次尝试内最多连续处理多少个 PENDING_ACK / 过期 ACK，防止死循环。
 inline constexpr unsigned kMaxPendingPerAttempt = 8;
+/// @brief 单帧最多允许多少次 bulk IN 分片，防止异常设备用极小分片拖死收帧循环。
+inline constexpr unsigned kMaxFrameTransfers = 1024;
 
 /// @brief 由 ABRM 的 MaxDeviceResponseTime 推导单次事务超时（毫秒）。
 std::uint32_t transaction_timeout_ms(std::uint32_t response_time_ms) noexcept;
@@ -172,10 +193,10 @@ class LibusbRegisterIo final : public RegisterIo {
     Result<void> write(std::uint64_t address, const std::uint8_t* data, std::size_t size) override;
 
     /**
-     * @brief 单次事务读（不分片），供 golden 交互与 wedge 防护测试。
+     * @brief 单次事务读（不分片），供 golden 交互、诊断与 HIL 复测使用。
      *
-     * `size > kSingleReadLimit` 直接返回 `kInvalidArgument`（实测 2048 B 必 wedge）；
-     * 上层的逻辑大读请走 `read()`。
+     * 单事务能承载的 payload 上限由 U3VCP 头的 u16 长度字段决定（65535 B）；
+     * 生产路径请走 `read()`——它按 `kSingleReadLimit` 分片，单事务时延更可控。
      */
     Result<std::vector<std::uint8_t>> read_once(std::uint64_t address, std::uint16_t size);
 
@@ -197,6 +218,20 @@ class LibusbRegisterIo final : public RegisterIo {
     /// 发请求并等待匹配 ACK；内部处理 PENDING、过期 ACK、超时重试与 wedge 判定。
     Result<Frame> transact(Command expected_ack, std::vector<std::uint8_t> request,
                            std::uint16_t request_id, std::string_view context);
+
+    /**
+     * @brief 从 IN 端点收一帧：先收满 12 B 固定头，再按头里的 payload 长度收满。
+     *
+     * 收帧长度完全由帧头决定，因此不存在「缓冲不够、尾部字节滞留在端点」的路径；
+     * 缓冲必须至少 `kHeaderSize + 头里声明的 payload`。
+     *
+     * @param buffer 接收缓冲（至少 `kHeaderSize` 字节）。
+     * @param timeout_ms 单次 bulk IN 的超时。
+     * @param progress 出参：本轮已收到的字节数，供调用方判断链路是否还活着。
+     * @return 整帧字节数（`kHeaderSize + payload`）；坏帧/超长帧/超时按对应错误码返回。
+     */
+    Result<std::size_t> receive_frame(std::vector<std::uint8_t>& buffer, std::uint32_t timeout_ms,
+                                      std::size_t& progress);
 
     std::unique_ptr<BulkChannel> channel_;
     TransportOptions options_;

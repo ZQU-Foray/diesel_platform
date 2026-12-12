@@ -21,10 +21,10 @@ inline constexpr std::size_t kManifestTableHeaderSize = 8;
 inline constexpr std::size_t kManifestEntrySize = 64;
 /// @brief 条目数安全上限：真机为 1，留 32 条余量。
 inline constexpr std::uint64_t kManifestMaxEntries = 32;
-/// @brief 一次 READ_MEMORY 的最大字节数。
+/// @brief 一次 READ_MEMORY 的分片字节数。
 ///
-/// S2 契约要求单块 ≤1500 B：t2 真机证据里 READ_MEMORY ≥2048 B 会让设备卡死
-/// （.dsh-tmp/usb3-verify/REPORT.md，“设备侧分块读取上限”一节）。
+/// S2 契约要求单块 ≤1500 B，这是**时延策略**而非设备硬约束：真机 1500/2048/2060 B
+/// 单次读都能成功，≥4096 B 设备不回应但链路自行恢复，见 `transport.hpp` 类注释。
 inline constexpr std::size_t kManifestReadChunkSize = 1500;
 /// @brief manifest 负载安全上限：真机 ZIP 100,375 B / XML 1,119,900 B，留 16 MiB 余量。
 inline constexpr std::uint64_t kManifestMaxPayloadBytes = 16U * 1024U * 1024U;

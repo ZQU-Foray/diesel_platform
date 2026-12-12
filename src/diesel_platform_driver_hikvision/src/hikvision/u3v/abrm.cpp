@@ -168,12 +168,12 @@ Result<AbrmFields> read_abrm(RegisterIo& io) {
 }
 
 std::string gencp_version_string(std::uint32_t version) {
-    // GenCP 把版本压进一个 u32：高字节 Major、次字节 Minor、低 16 位 SubMinor。
-    // 真机 0x00010001 即 GenCP 0.1.1（见 t1 报告 0x0000 字段 raw `01 00 01 00`）。
-    const std::uint32_t major = (version >> 24) & 0xff;
-    const std::uint32_t minor = (version >> 16) & 0xff;
-    const std::uint32_t subminor = version & 0xffff;
-    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(subminor);
+    // GenCP（GenICam GenCP 1.1/1.3）把版本放在一个 u32 里：**高 16 位 Major、低 16 位
+    // Minor**。真机 raw `01 00 01 00`（小端）即 0x00010001 = GenCP 1.1。
+    // 旧实现按字节拆（高字节/次字节/低 16 位），把 0x00010001 显示成 0.1.1，与规范不符。
+    const std::uint32_t major = (version >> 16) & 0xffff;
+    const std::uint32_t minor = version & 0xffff;
+    return std::to_string(major) + "." + std::to_string(minor);
 }
 
 bool gencp_version_supported(std::uint32_t version) noexcept {

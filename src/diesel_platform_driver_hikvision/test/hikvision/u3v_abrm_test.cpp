@@ -172,13 +172,15 @@ TEST(u3vAbrm, GencpVersionGate) {
     auto fields = read_abrm(io);
     ASSERT_FALSE(fields.ok());
     EXPECT_EQ(fields.error().code, ErrorCode::kNotSupported);
-    EXPECT_NE(fields.error().message.find("0.1.0"), std::string::npos);
+    // GenCP 1.0（0x00010000）按规范是 "1.0"。
+    EXPECT_NE(fields.error().message.find("1.0"), std::string::npos);
 
     EXPECT_TRUE(gencp_version_supported(0x00010001));
     EXPECT_FALSE(gencp_version_supported(0x00010000));
-    EXPECT_EQ(gencp_version_string(0x00010001), "0.1.1");
-    EXPECT_EQ(gencp_version_string(0x00020003), "0.2.3");
-    EXPECT_EQ(gencp_version_string(0), "0.0.0");
+    // 高 16 位 Major、低 16 位 Minor：真机 raw `01 00 01 00` = 0x00010001 = GenCP 1.1。
+    EXPECT_EQ(gencp_version_string(0x00010001), "1.1");
+    EXPECT_EQ(gencp_version_string(0x00020003), "2.3");
+    EXPECT_EQ(gencp_version_string(0), "0.0");
 }
 
 TEST(u3vAbrm, ZeroManifestAndResponseFallBack) {

@@ -1,14 +1,18 @@
 // U3V 传输层单测：用脚本化 BulkChannel 验证 READ/WRITE 事务、重试、PENDING、
-// ACK id 校验、反向端点拒绝、请求 id 回绕与 2048 B wedge 防护；不接 libusb。
+// ACK id 校验、反向端点拒绝、请求 id 回绕，以及「按帧头长度精确收满」的收帧语义
+// （旧实现用单次 bulk_transfer + 2048 B 缓冲，2048 B READ 的 2060 B ACK 会溢出
+// 缓冲并失步，被误诊为设备 wedge）；不接 libusb。
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "hikvision/u3v/protocol.hpp"
@@ -17,7 +21,21 @@
 namespace diesel::platform::driver::hikvision::u3v {
 namespace {
 
-/// 脚本化 Bulk 通道：send 记录帧，receive 按脚本回放；脚本耗尽即超时。
+/// 组一帧 ACK 并断言成功（`encode_ack` 现在用 `Result` 报告非法长度）。
+std::vector<std::uint8_t> ack_frame(Command command, std::uint16_t status, std::uint16_t id,
+                                    const std::uint8_t* payload = nullptr,
+                                    std::size_t payload_size = 0) {
+    auto frame = encode_ack(command, status, id, payload, payload_size);
+    if (!frame.ok()) {
+        ADD_FAILURE() << "组 ACK 失败: " << frame.error().message;
+        return {};
+    }
+    return frame.value();
+}
+
+/// 脚本化 Bulk 通道：send 记录帧；receive 按「一次 bulk 传输的字节块」回放，
+/// 每次最多交付当前块剩余字节与 capacity 的较小者，脚本耗尽即超时。
+/// 这既能模拟真机「一帧一次传完」，也能模拟一帧跨多次传输到达。
 class ScriptedChannel final : public BulkChannel {
   public:
     ScriptedChannel(std::uint8_t out_endpoint_number, std::uint8_t in_endpoint_number)
@@ -39,41 +57,63 @@ class ScriptedChannel final : public BulkChannel {
         }
         sent_frames.emplace_back(data, data + size);
         send_timeouts.push_back(timeout_ms);
+        // 模拟「设备在收到第 n 次重发之后才恢复」：把挂在该次发送后的应答入队。
+        for (auto it = after_send.begin(); it != after_send.end();) {
+            if (it->first == sent_frames.size()) {
+                chunks.push_back(std::move(it->second));
+                it = after_send.erase(it);
+            } else {
+                ++it;
+            }
+        }
         return Result<void>::success();
     }
 
     Result<std::size_t> receive(std::uint8_t* data, std::size_t capacity,
                                 std::uint32_t timeout_ms) override {
         receive_timeouts.push_back(timeout_ms);
-        if (responses.empty()) {
+        receive_capacities.push_back(capacity);
+        if (chunks.empty()) {
             return make_error(ErrorCode::kTimeout, "伪设备：脚本没有更多应答");
         }
-        std::vector<std::uint8_t> frame = std::move(responses.front());
-        responses.pop_front();
-        if (frame.size() > capacity) {
-            return make_error(ErrorCode::kInvalidArgument, "伪设备应答超过接收缓冲");
+        // 真机 bulk IN 在主机缓冲填满处结束传输，剩余字节留在端点里；
+        // 这里如实模拟：只交付 capacity 字节，剩下的继续留在当前块。
+        std::vector<std::uint8_t>& chunk = chunks.front();
+        const std::size_t taken = std::min(capacity, chunk.size());
+        if (taken > 0) {
+            std::memcpy(data, chunk.data(), taken);
         }
-        if (!frame.empty()) {
-            std::memcpy(data, frame.data(), frame.size());
+        chunk.erase(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(taken));
+        if (chunk.empty()) {
+            chunks.pop_front();
         }
-        return frame.size();
+        return taken;
     }
 
-    void push(std::vector<std::uint8_t> frame) {
-        responses.push_back(std::move(frame));
+    /// 推入「一次 bulk 传输」的字节块（可以只是半帧）。
+    void push(std::vector<std::uint8_t> bytes) {
+        chunks.push_back(std::move(bytes));
+    }
+
+    /// 第 `send_number` 次 send 成功后才入队的应答（1 起计）。
+    void push_after_send(std::size_t send_number, std::vector<std::uint8_t> bytes) {
+        after_send.emplace_back(send_number, std::move(bytes));
     }
 
     void push_read_ack(std::uint16_t id, const std::vector<std::uint8_t>& payload) {
-        push(encode_ack(Command::kReadMemoryAck, 0x0000, id, payload.data(), payload.size()));
+        push(ack_frame(Command::kReadMemoryAck, 0x0000, id, payload.data(), payload.size()));
     }
 
     std::uint8_t out_;
     std::uint8_t in_;
     bool send_fails = false;
-    std::deque<std::vector<std::uint8_t>> responses;
+    std::deque<std::vector<std::uint8_t>> chunks;
     std::vector<std::vector<std::uint8_t>> sent_frames;
     std::vector<std::uint32_t> send_timeouts;
     std::vector<std::uint32_t> receive_timeouts;
+    /// 每次 receive 申请的字节数，用于断言「按头声明的剩余长度精确收取」。
+    std::vector<std::size_t> receive_capacities;
+    std::vector<std::pair<std::size_t, std::vector<std::uint8_t>>> after_send;
 };
 
 std::vector<std::uint8_t> make_payload(std::size_t size, std::uint8_t seed) {
@@ -190,7 +230,7 @@ TEST(u3vTransport, WrongAckCommandIsDiscarded) {
     ASSERT_TRUE(io.ok());
 
     const std::vector<std::uint8_t> payload = make_payload(4, 0x40);
-    raw->push(encode_ack(Command::kWriteMemoryAck, 0x0000, kFirstRequestId));
+    raw->push(ack_frame(Command::kWriteMemoryAck, 0x0000, kFirstRequestId));
     raw->push_read_ack(kFirstRequestId, payload);
 
     auto read = io.value()->read_once(0x1000, 4);
@@ -204,7 +244,7 @@ TEST(u3vTransport, StatusErrorMapsToPlatformCode) {
     ASSERT_TRUE(io.ok());
 
     // 0x8003 = 地址无效：设备对未实现字段的典型回答。
-    raw->push(encode_ack(Command::kReadMemoryAck, 0x8003, kFirstRequestId));
+    raw->push(ack_frame(Command::kReadMemoryAck, 0x8003, kFirstRequestId));
     auto read = io.value()->read_once(0x84, 64);
     ASSERT_FALSE(read.ok());
     EXPECT_EQ(read.error().code, ErrorCode::kNotSupported);
@@ -228,7 +268,8 @@ TEST(u3vTransport, TimeoutRetriesThenWedge) {
     EXPECT_EQ(io.value()->stats().commands_sent, 3U);
     EXPECT_EQ(io.value()->stats().retries, 2U);
     EXPECT_EQ(io.value()->stats().wedges, 1U);
-    EXPECT_NE(read.error().message.find("必须物理拔插"), std::string::npos);
+    // 排障建议保留，但不再断言「必须物理拔插」这种旧误诊结论。
+    EXPECT_NE(read.error().message.find("断电重连"), std::string::npos);
     EXPECT_NE(read.error().message.find("连续超时 3 次"), std::string::npos);
 }
 
@@ -260,21 +301,100 @@ TEST(u3vTransport, ReverseEndpointTrafficRejected) {
     EXPECT_NE(read.error().message.find("端点方向错误"), std::string::npos);
 }
 
-TEST(u3vTransport, SingleReadLimitRejects2048) {
+// 旧实现：单次 bulk_transfer 把「收到的字节」当整帧，接收缓冲仅 2048 B。2048 B READ
+// 的 ACK 是 12+2048=2060 B → 主机只收 2048 B、12 B 滞留端点 → 失步 → 全超时，被
+// 误诊为「设备固件 wedge」。下面用例把正确的收帧语义钉住。
+TEST(u3vTransport, FullFrameAckLargerThanLegacyBufferIsReceived) {
     ScriptedChannel* raw = nullptr;
     auto io = LibusbRegisterIo::create(make_channel(0x01, 0x81, &raw));
     ASSERT_TRUE(io.ok());
 
-    auto read = io.value()->read_once(0x0, 2048);
-    ASSERT_FALSE(read.ok());
-    EXPECT_EQ(read.error().code, ErrorCode::kInvalidArgument);
-    EXPECT_NE(read.error().message.find("2048"), std::string::npos);
-    EXPECT_NE(read.error().message.find("1500"), std::string::npos);
-    // 拒绝发生在发帧之前：事务数必须为 0。
-    EXPECT_TRUE(raw->sent_frames.empty());
+    const std::vector<std::uint8_t> payload = make_payload(2048, 0x50);
+    // 2060 B 一次到达（真机行为），远超旧缓冲的 2048 B。
+    raw->push(ack_frame(Command::kReadMemoryAck, 0x0000, kFirstRequestId, payload.data(),
+                        payload.size()));
 
+    auto read = io.value()->read_once(0x1000, 2048);
+    ASSERT_TRUE(read.ok()) << read.error().message;
+    EXPECT_EQ(read.value(), payload);
+    EXPECT_EQ(io.value()->stats().discarded_acks, 0U);
+    // 关键不变量：第一次收帧就把整个接收缓冲交出去（libusb 的 bulk IN 按主机申请
+    // 长度分帧，申请得比设备要发的短就会 OVERFLOW/IO）。真机一帧一次到达时只需一次
+    // 传输，因此这里只断言「申请长度 = 接收缓冲」。
+    ASSERT_EQ(raw->receive_capacities.size(), 1U);
+    EXPECT_EQ(raw->receive_capacities[0], kReceiveBufferSize);
+    EXPECT_GE(raw->receive_capacities[0], 12U + 2048U);
+
+    // 1500 B 只是分片策略上限；真实不变量 12+1500<=65547 由 transport.hpp 的
+    // static_assert 在编译期保证，不再用运行时断言代替。
     EXPECT_EQ(kSingleReadLimit, 1500U);
-    EXPECT_GT(kReceiveBufferSize, kSingleReadLimit);
+}
+
+TEST(u3vTransport, AckSplitAcrossTwoBulkTransfersIsReassembled) {
+    ScriptedChannel* raw = nullptr;
+    auto io = LibusbRegisterIo::create(make_channel(0x01, 0x81, &raw));
+    ASSERT_TRUE(io.ok());
+
+    const std::vector<std::uint8_t> payload = make_payload(2048, 0x60);
+    const std::vector<std::uint8_t> frame =
+        ack_frame(Command::kReadMemoryAck, 0x0000, kFirstRequestId, payload.data(), payload.size());
+    ASSERT_EQ(frame.size(), 12U + 2048U);
+    // 一帧跨两次 bulk 传输：先 12 B 头，再 2048 B payload。
+    raw->push(std::vector<std::uint8_t>(frame.begin(), frame.begin() + 12));
+    raw->push(std::vector<std::uint8_t>(frame.begin() + 12, frame.end()));
+
+    auto read = io.value()->read_once(0x1000, 2048);
+    ASSERT_TRUE(read.ok()) << read.error().message;
+    EXPECT_EQ(read.value(), payload);
+    EXPECT_EQ(io.value()->stats().discarded_acks, 0U);
+    // 第一次申请整缓冲（设备短包在帧尾结束传输），第二次只补帧内剩余字节。
+    ASSERT_EQ(raw->receive_capacities.size(), 2U);
+    EXPECT_EQ(raw->receive_capacities[0], kReceiveBufferSize);
+    EXPECT_EQ(raw->receive_capacities[1], 2048U);
+}
+
+TEST(u3vTransport, TruncatedOversizeFrameIsDiscardedAndRetried) {
+    ScriptedChannel* raw = nullptr;
+    auto io = LibusbRegisterIo::create(make_channel(0x01, 0x81, &raw));
+    ASSERT_TRUE(io.ok());
+
+    const std::vector<std::uint8_t> payload = make_payload(8, 0x70);
+    std::vector<std::uint8_t> truncated =
+        ack_frame(Command::kReadMemoryAck, 0x0000, kFirstRequestId, payload.data(), payload.size());
+    // 把帧头 size 改成 0xffff：声明 65535 B，实际后面只有 8 B → 收不满。
+    truncated[8] = 0xff;
+    truncated[9] = 0xff;
+    raw->push(truncated);
+    // 坏帧会把后续字节当 payload 吞掉，因此恢复应答挂在第 2 次 send（重发）之后。
+    raw->push_after_send(2, ack_frame(Command::kReadMemoryAck, 0x0000, kFirstRequestId,
+                                      payload.data(), payload.size()));
+
+    auto read = io.value()->read_once(0x1000, 8);
+    ASSERT_TRUE(read.ok()) << read.error().message;
+    EXPECT_EQ(read.value(), payload);
+    // 坏帧被丢弃并计一次 discarded_acks，随后重发同一请求 id 并成功。
+    EXPECT_EQ(io.value()->stats().discarded_acks, 1U);
+    EXPECT_EQ(io.value()->stats().retries, 1U);
+    EXPECT_EQ(io.value()->stats().commands_sent, 2U);
+}
+
+TEST(u3vTransport, PendingAckWithoutMatchingIdIsRejected) {
+    ScriptedChannel* raw = nullptr;
+    auto io = LibusbRegisterIo::create(make_channel(0x01, 0x81, &raw));
+    ASSERT_TRUE(io.ok());
+
+    const std::vector<std::uint8_t> payload = make_payload(4, 0x80);
+    // PENDING 必须回显本次请求 id；id 对不上说明是上一条命令的残留，不能当「还在处理」。
+    raw->push(encode_pending_ack(500, static_cast<std::uint16_t>(kFirstRequestId + 1)));
+    raw->push(ack_frame(Command::kReadMemoryAck, 0x0000, kFirstRequestId, payload.data(),
+                        payload.size()));
+
+    auto read = io.value()->read_once(0x44, 4);
+    ASSERT_TRUE(read.ok()) << read.error().message;
+    EXPECT_EQ(read.value(), payload);
+    EXPECT_EQ(io.value()->stats().discarded_acks, 1U);
+    EXPECT_EQ(io.value()->stats().pending_acks, 0U);
+    EXPECT_EQ(io.value()->stats().commands_sent, 1U);
 }
 
 TEST(u3vTransport, LargeReadIsSplitIntoTransactions) {
@@ -338,8 +458,8 @@ TEST(u3vTransport, WritePathChecksAckCount) {
 
     const std::vector<std::uint8_t> data = make_payload(2, 0xaa);
     const std::vector<std::uint8_t> write_ack_payload = {0, 0, 2, 0}; // 2 B 保留 + 已写入字节数
-    raw->push(encode_ack(Command::kWriteMemoryAck, 0x0000, kFirstRequestId,
-                         write_ack_payload.data(), write_ack_payload.size()));
+    raw->push(ack_frame(Command::kWriteMemoryAck, 0x0000, kFirstRequestId, write_ack_payload.data(),
+                        write_ack_payload.size()));
 
     auto write = io.value()->write_once(0x1d0, data.data(), data.size());
     ASSERT_TRUE(write.ok());
@@ -356,9 +476,9 @@ TEST(u3vTransport, WritePathChecksAckCount) {
 
     // 设备报告写入字节数与请求不符 → 必须报错。
     const std::vector<std::uint8_t> bad_count = {0, 0, 5, 0};
-    raw->push(encode_ack(Command::kWriteMemoryAck, 0x0000,
-                         static_cast<std::uint16_t>(kFirstRequestId + 1), bad_count.data(),
-                         bad_count.size()));
+    raw->push(ack_frame(Command::kWriteMemoryAck, 0x0000,
+                        static_cast<std::uint16_t>(kFirstRequestId + 1), bad_count.data(),
+                        bad_count.size()));
     auto bad_write = io.value()->write_once(0x1d0, data.data(), data.size());
     ASSERT_FALSE(bad_write.ok());
     EXPECT_NE(bad_write.error().message.find("写入 5 B"), std::string::npos);

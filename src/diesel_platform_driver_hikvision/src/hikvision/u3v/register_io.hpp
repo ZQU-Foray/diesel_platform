@@ -17,8 +17,8 @@ namespace diesel::platform::driver::hikvision::u3v {
  *
  * 约定：
  * - `read()` 必须自己把大于单次事务上限的读切成多个 U3VCP READ，调用方只看语义；
- * - 单次 U3VCP READ 的 payload 硬上限见 `transport.hpp` 的常量（实测 2048 B 会把
- *   设备打进 wedge，必须物理拔插），越界由实现返回 `ErrorCode::kInvalidArgument`；
+ * - 单次 U3VCP READ 的 payload 上限由帧格式决定（u16，65535 B）；1500 B 的
+ *   `kSingleReadLimit` 只是分片策略上限，见 `transport.hpp` 的常量与注释；
  * - 失败返回的 message 必须是可读中文，带上地址与期望长度，便于现场排查。
  */
 class RegisterIo {

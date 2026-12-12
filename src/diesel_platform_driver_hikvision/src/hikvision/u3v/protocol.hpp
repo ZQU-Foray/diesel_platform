@@ -58,7 +58,7 @@ inline constexpr std::uint16_t kWriteCommandAddressSize = 8;
 inline constexpr std::uint16_t kWriteAckPayloadSize = 4;
 /// @brief 请求 id 有效范围：1..0xfffe；0 与 0xffff 保留（同 Aravis 做法）。
 inline constexpr std::uint16_t kFirstRequestId = 0x2000;
-/// @brief 连续超时判定 wedge 的阈值；实测 wedge 后 reset/clear_halt 均无效。
+/// @brief 连续超时判定 wedge 的阈值；达到阈值后的提示见 `WedgeDetector::hint()`。
 inline constexpr unsigned kConsecutiveTimeoutLimit = 3;
 
 /// @brief U3VCP 命令码（USB3 Vision 1.0 表 6-1）。
@@ -190,10 +190,12 @@ Result<std::vector<std::uint8_t>> encode_write_command(std::uint64_t address,
  * @param id 回显的请求 id。
  * @param payload 应答 payload，可为空；长度不得超过 0xffff。
  * @param payload_size payload 字节数。
+ * @return 组好的帧；`payload_size > 0xffff` 返回 `kFrameTooLarge`，`payload` 为空但长度
+ *         非零返回 `kInvalidArgument`（不再静默截断）。
  */
-std::vector<std::uint8_t> encode_ack(Command command, std::uint16_t field, std::uint16_t id,
-                                     const std::uint8_t* payload = nullptr,
-                                     std::size_t payload_size = 0);
+Result<std::vector<std::uint8_t>> encode_ack(Command command, std::uint16_t field, std::uint16_t id,
+                                             const std::uint8_t* payload = nullptr,
+                                             std::size_t payload_size = 0);
 
 /**
  * @brief 组 PENDING_ACK 帧。
@@ -259,10 +261,11 @@ std::vector<std::uint32_t> plan_chunks(std::uint32_t total, std::uint32_t max_pa
 /**
  * @brief 连续超时检测：判断设备是否进入 wedge 状态。
  *
- * 实测（`.dsh-tmp/usb3-verify/REPORT.md` §5.2）：单次 READ 2048 B 会让相机
- * 固件进入 wedge，此后所有 U3VCP 事务超时，`libusb_reset_device`、`clear_halt`
- * 与 drain 都无效，**必须物理拔插**。传输层把连续超时计数交给本类，达到阈值
- * 后在错误文案里直接给出拔插提示，避免现场反复重试。
+ * 判据是「连续 kConsecutiveTimeoutLimit 次事务超时」。传输层把连续超时计数交给
+ * 本类，达到阈值后在错误文案里给出 reset/clear_halt/drain 无效后的断电重连建议。
+ * 注意：连续超时只能说明「链路无响应」，不足以断定设备固件缺陷；本仓早期文档曾
+ * 把它归因于「单次 READ ≥ 2048 B」，该归因已被真机复核否定（见 `transport.hpp`
+ * 类注释的实测记录）。
  */
 class WedgeDetector {
   public:

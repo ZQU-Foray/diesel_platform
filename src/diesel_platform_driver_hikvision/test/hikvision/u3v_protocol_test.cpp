@@ -126,7 +126,10 @@ TEST(u3vProtocol, DecodeRejectsBadMagicAndEventChannel) {
 
 TEST(u3vProtocol, AckStatusLivesAtOffset4AndValidation) {
     const std::vector<std::uint8_t> payload = bytes_of({0x11, 0x22, 0x33, 0x44});
-    auto ack = encode_ack(Command::kReadMemoryAck, 0x0000, 0x2000, payload.data(), payload.size());
+    auto ack_result =
+        encode_ack(Command::kReadMemoryAck, 0x0000, 0x2000, payload.data(), payload.size());
+    ASSERT_TRUE(ack_result.ok()) << ack_result.error().message;
+    const std::vector<std::uint8_t>& ack = ack_result.value();
 
     // ACK 的 status 在 offset 4（不是 offset 6）；offset 6 是应答命令码。
     EXPECT_EQ(ack[4], 0x00);
@@ -149,7 +152,9 @@ TEST(u3vProtocol, AckStatusLivesAtOffset4AndValidation) {
     EXPECT_NE(wrong_command.error().message.find("命令码"), std::string::npos);
 
     // 状态码在 offset 4：0x8003 必须映射为「不支持寄存器地址」。
-    auto failed_ack = encode_ack(Command::kReadMemoryAck, 0x8003, 0x2000);
+    auto failed_ack_result = encode_ack(Command::kReadMemoryAck, 0x8003, 0x2000);
+    ASSERT_TRUE(failed_ack_result.ok()) << failed_ack_result.error().message;
+    const std::vector<std::uint8_t>& failed_ack = failed_ack_result.value();
     auto failed_decoded = decode_frame(failed_ack.data(), failed_ack.size());
     ASSERT_TRUE(failed_decoded.ok());
     auto failed = validate_ack(failed_decoded.value(), 0x2000, Command::kReadMemoryAck);
