@@ -333,51 +333,67 @@
 
 ### M16 交付物（USB3 Vision 控制通道脱离 MVS：Issue #22 / #19）
 
-> 分支 `pref/usb3-vision-native`（从 `refactor/three-layer-architecture` `7cb7d27` 切出），
-> 记录时间 2026-12-12，HEAD `c8d4f17`。本节只登记已提交内容，不写未提交的工作区改动。
-> 设计/验收全文见 [docs/usb3_vision_native_plan.md](docs/usb3_vision_native_plan.md)。
+> 分支 `pref/usb3-vision-native`，已 `git rebase dev`（基线 `f09c0ff`），记录时间
+> 2026-12-12。本节记录到 `1bbaad4`（文档回写）为止；HEAD 以 `git log -1 --format=%h`
+> 为准（plan/tree 回写提交紧随其后）。设计/验收全文见
+> [docs/usb3_vision_native_plan.md](docs/usb3_vision_native_plan.md)。
 
-提交链（`git log 7cb7d27..c8d4f17`，44 文件 +11403/−39）：
+提交链（`git log f09c0ff..HEAD`，13 个提交，50 文件 +13004/−57）：
 
 | 逻辑单元 | 提交 | 内容 |
 |---|---|---|
-| 脚手架 | `ebde502` | `DIESEL_HIKVISION_NATIVE_USB3` 开关（`AUTO`/`ON`/`OFF`）、zlib/libusb 依赖、`src/hikvision/u3v/` 空骨架、`RegisterIo` 接缝 |
-| S0（#19） | `9d5b3c8` | `data/udev/99-diesel-usb3vision.rules`、`usb3_permissions` 纯函数提示、安装规则 |
-| S1 | `08c8e15` | U3VCP 12 B 组帧/解帧、ABRM 字段表、libusb 传输层、`U3vControl` 门面 |
-| S2 | `09ceac1` | manifest 表 → ZIP → GenICam XML → 节点树 → 类型感知读写 + Gain 换算 |
-| S3 | `dc722b3` | `NativeMvsApi`、`DispatchMvsApi` 按 transport 分派、`camera_up --transport usb3`、`--probe` |
-| 整改 | `1160a13` `56dac55` `04599aa` `c8d4f17` | clang-format 收敛；审计 P1 语义修正（换算/枚举）；权限诊断链 + claim 后端点修复；udev 规则路径按配置期安装前缀解析 |
+| 脚手架 | `704b3be` | `DIESEL_HIKVISION_NATIVE_USB3` 开关（`AUTO`/`ON`/`OFF`）、zlib/libusb 依赖、`src/hikvision/u3v/` 空骨架、`RegisterIo` 接缝 |
+| S0（#19） | `41274f5` | `data/udev/99-diesel-usb3vision.rules`、`usb3_permissions` 纯函数提示、安装规则 |
+| S1 | `876612b` | U3VCP 12 B 组帧/解帧、ABRM 字段表、libusb 传输层、`U3vControl` 门面 |
+| S2 | `1d6a177` | manifest 表 → ZIP → GenICam XML → 节点树 → 类型感知读写 + Gain 换算 |
+| S3 | `cf09db1` | `NativeMvsApi`、`DispatchMvsApi` 按 transport 分派、`camera_up --transport usb3`、`--probe` |
+| 格式收敛 | `2df4edd` | clang-format 统一分支内新增文件 |
+| 语义修正 | `1fa83ac` | 换算与枚举语义按 XML 事实修正（审计 P1-3/4/5） |
+| 权限链 | `b9d2eaf` | USB3 权限诊断链 + claim 后端点状态修复 |
+| udev 路径 | `c5ec09f` | 规则路径按配置期安装前缀解析（audit P2） |
+| 文档落地 | `8b4abb2` | 首版 README / docs / tree / decision 记录 |
+| 审计修复·收帧 | `019f2af` | 按帧头收满 U3V 接收帧、删「2048 必 wedge」误论、GenCP 版本改 1.1 |
+| 审计修复·GenICam | `f076f1f` | 公式改两补码回绕、ZIP 聚合上限、MaskedIntReg 高位段、常量节点可读 |
+| 审计修复·集成 | `36c3855` | 导出补 zlib/libusb、`DIESEL_HIKVISION_USB3_BACKEND=mvs` 回退、kAny 去重、CI 补 tools/consumer |
+| 文档回写 | `1bbaad4` | README/docs/decision 按审计事实重写；`.dsh-tmp` 不再充当验收证据 |
 
 - 新增源码：`src/hikvision/u3v/{register_io,protocol,abrm,transport,control,zip,xml,features,nodes,manifest}`、
   `src/hikvision/native_mvs_api.{hpp,cpp}`、`src/hikvision/usb3_permissions.{hpp,cpp}`、
   `data/udev/99-diesel-usb3vision.rules`；`camera_public_factory.cpp` / `mvs_api.hpp` /
-  `camera_up.cpp` 接通分派与 USB3 打开路径。
+  `camera_up.cpp` 接通分派、USB3 打开路径与运行期回退。
 - 构建归属：`protocol`/`abrm`/`zip`/`xml`/`features`/`nodes`/`manifest`/`usb3_permissions` 进
   `diesel_hikvision_core_objects`（**不依赖 libusb**）；`transport`/`control`/`native_mvs_api` 只在
   `DIESEL_HIKVISION_NATIVE_USB3=ON` 时进 `diesel_hikvision_backend_objects`。依赖新增
-  `ZLIB::ZLIB` 与 `pkg-config libusb-1.0`，理由与版本基线见 decision.md 同日条。
-- 文档：新增 `docs/usb3_vision_native_plan.md`；`README.md`（设备自举）、
-  `docs/driver_deployment.md`、`docs/driver_hikvision.md` 补权限自举与协议通道现状；
-  `tree.md` / `decision.md` 与本轮同批更新。
+  `ZLIB::ZLIB`（无条件）与 `pkg-config libusb-1.0`（native 时），导出包同步
+  `find_dependency(ZLIB)` + 重建 `PkgConfig::LIBUSB`；理由与版本基线见 decision.md 同日条。
 
 验收（2026-12-12，Ubuntu 22.04 / GCC 11.4 / CMake 3.22.1 / libusb 1.0.25）：
 
-- 构建与单测：hikvision 包默认构建（`AUTO`→`ON`）`ctest` 222/222；`DIESEL_HIKVISION_NATIVE_USB3=OFF`
-  189/189（协议/语义层仍编译并运行）；`u3v_tests` 77、`native_tests` 32、`backend_tests` 6、
-  `usb3_permissions` 4 条用例全绿；`clang-format --dry-run --Werror` 对全部改动/新增 C/C++ 文件
-  exit 0；`colcon build` 4 包 rc=0；`ldd` 产物无 MVS 库。
+- 构建与单测：hikvision 包默认构建（`AUTO`→`ON`）`ctest` **239/239**；
+  `DIESEL_HIKVISION_NATIVE_USB3=OFF` **198/198**；ASan+UBSan **239/239** 且 0 report；
+  `DIESEL_HIKVISION_BUILD_TOOLS=ON` + SDK `OFF` 下两个工具编译通过；
+  `clang-format --dry-run --Werror` 对全部改动文件 exit 0；四条目录/分层门禁 exit 0；
+  core `ctest` 332/332（NDEBUG 下 2 条既存 skip）。
+- 安装包：native ON / OFF 两个前缀各被一个独立 consumer 工程
+  `find_package` + 链接 + 运行通过，native OFF 的 `ldd` 无 libusb/libz 传递。
 - 真机 MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，Bus 004 Device 007，固件
   `V4.5.3 251219 1723896`）：
-  HIL 47/47——ABRM 17 成功/4 个 `0x8003`、`READ 2048` 在调用侧拒绝且未发帧、1000 次 READ
-  0 失败（90 ms）、manifest 100,375 B / GenICam XML 1,119,900 B 的 SHA-256 与基线一致、
-  1685 节点、7 个目标节点 20 轮写后读回 ≤7 ms 并恢复原值、Gain dB↔raw 换算；
-  HIL 二轮 15/15——open 115 ms、`apply_config` 通过、`start()` 返回 `kNotSupported` 且状态停在
-  `kOpen`、stop/close 幂等。
-- `diesel_hikvision_up --transport usb3 --serial DB2967158 --probe` EXIT=0，打印
-  model/serial/fw/transport 与「控制通道 OK，GVSP 取流留待 S4（状态未进入 streaming）」。
-- 独立验证与审计：`.dsh-tmp/reports/verification.md`、`.dsh-tmp/reports/audit.md`；
-  审计 P0=0，唯一 P1（tree/decision/plan 未留痕）由本节及同日三份文档更新闭合；
-  P2 共 21 条（清单见 `audit.md`），其中 8 条与 USB3 直接相关的技术债记入 decision.md 同日条。
+  - 修复前 HIL 47/47 + 15/15（ABRM 17 成功/4 个 `0x8003`、manifest 100,375 B、GenICam
+    XML 1,119,900 B、1685 节点、7 个目标节点 20 轮写后读回并恢复原值、Gain dB↔raw）；
+  - 审计轮 HIL：`read_once(0x100000, 1500/2048/2060)` 全部成功、`read(100375)` 分片正常、
+    大读后 `ModelName` 仍可读、**wedges=0**；
+  - `diesel_hikvision_up --transport usb3 --serial DB2967158 --probe` 在本轮修复后
+    **EXIT=0**（22:40 记录），打印 model/serial/transport 与「控制通道 OK，GVSP 取流留待
+    S4」；`DIESEL_HIKVISION_USB3_BACKEND=mvs` 时按 MVS 语义失败且文案说明切回。
+  - **设备侧观察（未销账）**：同一审计会话后段（22:41 起）设备 manifest 区
+    （`0x60000`/`0x100000`）被固件重写成不可解析内容，此后 `--probe` 报 exit 5，直到
+    **物理断电重连**为止。我方没有任何写该区域的代码路径（节点地址集合为
+    `0x0`–`0xe1420`，manifest/数据区只读），旧 HEAD 二进制同样 exit 5，判为设备侧
+    固件行为（此前已观察到该区域随相机状态重写、字节漂移）；断电重连后需复跑一次
+    probe 才算闭环。
+- 独立验证与审计：四路只读审计（u3v/GenICam/集成/仓库）+ 独立验证复跑，结论与修复合入
+  本节；审计明细（含未修项）在 decision.md「PR #33 审计修复」条。`.dsh-tmp/**` 不作为
+  验收证据。
 - S0–S3 完成状态：S0 ✅ / S1 ✅ / S2 ✅ / S3 ✅（控制通道；取流未做）。
 
 **显式挂起**：
@@ -389,83 +405,10 @@
 
 **未验证项**（不得外推）：
 
-- ACK id 错配、PENDING 应答、wedge 诊断只有伪端点单测，未在真机注入；
+- ACK id 错配、PENDING 应答、wedge 诊断只有伪端点单测与真机读路径，未在真机注入；
 - 权限不足路径只在 root-only 节点与注入测试上验证，未在第二台主机复跑；
-- MVS 与 libusb 同进程并存未测；只有单台相机；其它固件版本与 Windows 未覆盖；
-- GigE 路径仅回归到「默认构建 222/222」，未接 GigE 真机；时间戳语义仍按 MVS 口径。
-
-**已知技术债**（`audit.md` P2，原样记录）：`FloatReg` 缺 `register_type` 门；
-`plan_usb3_open` 返回码与头注释不符；未知节点占位文案自相矛盾；factory 内 `fprintf` 写 stderr；
-PENDING 超时未按 payload 缩放；ZIP data descriptor/EOCD 无 fixture；wedge 统计不对称；
-`apply_config` 无回滚。
-
-## 测试计数口径
-
-plan.md 与 decision.md 里出现的用例数一律按下表取值，**不要凭历史快照或 memory 抄数**。
-数字来自三层重构分支 `bc0e1ca`（含 M15 全部提交）的独立 worktree（`src/` 即该提交）、无 ROS 环境
-（`env -u ROS_*`，`CMAKE_PREFIX_PATH` 只有本轮安装前缀）从零构建后实测，取自
-`*-ctest.log` 的 `100% tests passed, 0 tests failed out of N` 原文：
-
-| 包 | 项数 | 通过 | 跳过 | 失败 |
-|---|---|---|---|---|
-| `diesel_platform_core` | 324 | 322 | 2 | 0 |
-| `diesel_platform_exchange`（`WITH_ROS=OFF`，仅 `exchange_ipc`） | 11 | 11 | 0 | 0 |
-| `diesel_platform_driver_hikvision` | 108 | 108 | 0 | 0 |
-| `diesel_platform_driver_livox` | 59 | 59 | 0 | 0 |
-
-相对 M14 基线（core 308 / hikvision 107 / livox 45）的增量：core 308 → 324（改名与厂商码翻译对账）、
-livox 45 → 59（Issue #11 控制应答修复 14 条）、hikvision 107 → 108；exchange 为本次新增包。
-`exchange_ros` 只在 ROS 环境（`WITH_ROS=ON`）下进计数；上表是**无 ROS、Release**口径，不含它。
-
-三个限定词缺一不可，引用时必须一起写：
-
-1. **Release vs Debug**：Debug 构建的 core 比上表的 Release 计数（324）少 1 项，少的是
-   `src/diesel_platform_core/test/adapted/frame_pool_test.cpp` 里 `#if defined(NDEBUG)` 分支——
-   Release 跑 2 条 `NonSharedOwner*` 用例，Debug 跑 1 条 `FramePoolDeathTest.NonSharedOwnerTripsAssertion`。
-   因此**正式计数一律以 Release 为准**，Debug 只作本地快速验证，不写进正式计数位；
-2. **stub 后端**：Hikvision 与 Livox 因为没有真机（MVS SDK / Livox SDK2 只在本机装了
-   fake/stub），驱动用例跑的是 stub 后端；真机 HIL 见「待 HIL」条目，不在这里计数；
-3. **单次执行**：上表取自 `ctest --test-dir <b> -j8 --output-on-failure` 的单次全量跑；
-   `--repeat until-fail:10` 只在怀疑不稳定用例时用。core 的 2 项跳过来自 B5-4
-   「控制闸放行用例在 Release 下自检跳过」（`RoboLinkHostLink.HandshakeStatusControlAndTimeout`、
-   `RoboLinkHostLink.InvalidSnapshotReturnsFalseInsteadOfThrowing`），是设计行为，不是失败。
-
-复现命令（四条各自独立，core 必须先 install 到 `inst`）：
-
-```bash
-cmake -S src/diesel_platform_core -B b/core -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_INSTALL_PREFIX=inst -DDIESEL_PLATFORM_BUILD_TESTS=ON
-cmake --build b/core -j8 && ctest --test-dir b/core -j8 && cmake --install b/core
-
-cmake -S src/diesel_platform_exchange -B b/exchange -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_PLATFORM_BUILD_TESTS=ON \
-      -DDIESEL_PLATFORM_WITH_ROS=OFF
-cmake --build b/exchange -j8 && ctest --test-dir b/exchange -j8
-
-cmake -S src/diesel_platform_driver_hikvision -B b/hik -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_MVS_ROOT=<MVS SDK> \
-      -DDIESEL_MVS_PROVIDER=PREBUILT -DDIESEL_PLATFORM_BUILD_TESTS=ON
-cmake --build b/hik -j8 && ctest --test-dir b/hik -j8
-
-cmake -S src/diesel_platform_driver_livox -B b/livox -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_PLATFORM_BUILD_TESTS=ON
-cmake --build b/livox -j8 && ctest --test-dir b/livox -j8
-```
-
-历史里程碑段落里的小节数（M6+ 的「163 个」、M12 的「21 个 link 用例」、M13 的「平台 178 /
-Hikvision 88 / Livox 36」等）是**当时**的快照，保留原文以记录演进；引用当前数字只看本表。
-
-USB3 分支（`pref/usb3-vision-native`，2026-12-12）另按驱动包单独计数，**口径相同**
-（Release、无 ROS、单次全量 `ctest -j8`）：
-
-| 构建形态 | 包内项数 | 通过 | 说明 |
-|---|---|---|---|
-| 默认（`DIESEL_HIKVISION_NATIVE_USB3=AUTO`→`ON`） | 222 | 222 | 基线 108 + 新增 114（u3v/native/backend 三类新用例 + 既有用例扩充） |
-| `DIESEL_HIKVISION_NATIVE_USB3=OFF` | 189 | 189 | 协议/语义层（`u3v_tests` + `usb3_permissions`）仍编译并运行 |
-
-四类测试二进制内的用例数：`u3v_tests` 77、`native_tests` 32、`backend_tests` 6、
-`usb3_permissions` 4。上表是**驱动包**的口径；core / exchange / livox 本轮未重跑，
-计数仍取上面 M15 基线，不因本分支变化。
+- `mvs` 回退端到端只在「无 SDK」形态下验证（本机无 MVS 真链接机）；
+- 多相机、换主机、Windows 构建均未验证。
 
 ## 构建选项速查
 
@@ -543,17 +486,18 @@ M15_THREE_LAYER_DONE_SIGNED_OFF
 
 ### USB3 分支 Agent State（`pref/usb3-vision-native`）
 
-2026-12-12：**S0–S3 完成**，HEAD `c8d4f17`；本轮文档收尾（plan/tree/decision/usb3 计划）
-尚未提交，由队长统一提交。
+2026-12-12 审计修复轮结束：**13 个提交已提交**（`f09c0ff..1bbaad4` + 本次 plan/tree 回写），
+工作树干净；剩余动作 = push + 更新 PR #33 正文 + 请求 review。
 
-- 分支定位：从 `refactor/three-layer-architecture` `7cb7d27` 切出，PR 目标暂为该分支
-  （`dev` 仍是 `hal::` 旧结构），三层重构合入 `dev` 后改指 `dev`；理由见 decision.md 同日条。
-- 计数：见「测试计数口径」末尾 USB3 两行（默认 222/222、native OFF 189/189）。
-- 验证与审计：`.dsh-tmp/reports/verification.md`（PASS）、`.dsh-tmp/reports/audit.md`
-  （P0=0；唯一 P1「文档未留痕」由本轮三份文档闭合；P2 21 条不阻断合入）。
+- 分支定位：`git rebase dev`（基线 `f09c0ff`），PR 目标 `dev`；`dev` 已含三层重构（#18）。
+- 计数：见「测试计数口径」末尾 USB3 表（默认 239/239、native OFF 198/198、ASan 239/239）。
+- 验证与审计：四路独立审计 + 独立验证复跑，报告在 `.dsh-tmp/audit-r3/`（**不入库、不作为
+  验收证据**）；审计结论与未修项已落 decision.md「PR #33 审计修复」与
+  `docs/usb3_vision_native_plan.md` §7/§8。
 - 未销账：S4 GVSP 取流、S5 韧性（拔插恢复/事件通道/心跳/多相机）；
-  换主机复跑 HIL；MVS 与 libusb 同进程并存；GigE 真机回归。
-- 技术债：见「M16 交付物」末的 8 条与 decision.md 同日条。
+  设备 manifest 区被固件重写后需断电重连复跑一次 `--probe`；
+  MVS 真链接机的 `mvs` 端到端；GigE 真机回归；多相机 HIL。
+- 技术债：见「M16 交付物」末的未验证项与 decision.md 同日条的「已知限制」段。
 
 ## Before Snapshot
 
