@@ -1,0 +1,25 @@
+# 99-diesel-usb3vision.rules —— 让普通用户直接打开 Hikvision USB3 Vision 相机
+#
+# 匹配所有海康机器人（Hikrobot）USB3 设备：idVendor=2bdf。这里只放宽权限位与
+# 属组，不写 OWNER / SYMLINK / ENV，也不按 serial 或 product 进一步收窄，因此
+# 不会把官方 MVS 规则已经匹配的设备“抢”成别的归属。
+#
+# 安装（两条命令，二选一：安装前缀里的副本，或源码树里的副本）：
+#   sudo install -m 644 share/diesel/udev/99-diesel-usb3vision.rules /etc/udev/rules.d/
+#   sudo install -m 644 data/udev/99-diesel-usb3vision.rules /etc/udev/rules.d/
+# 生效（必须重新加载并触发，否则已插入的相机不会改变权限）：
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# 与 MVS 共存：
+#   - MVS 官方安装包通常已经带了 /etc/udev/rules.d/ 下的相机规则（GigE/USB3；
+#     部分机器上是 99-hikrobot-usb3.rules），并给出 root:plugdev 的 0660 权限；
+#     两条规则同时命中时，udev 以“后匹配的 MODE/GROUP 生效”为准，本规则按文件名
+#     排序在官方规则之前、给的也是 0660/plugdev，因此不会把权限收紧；
+#   - 只在没有 MVS（原生 USB3 Vision 后端）或 MVS 规则缺 USB3 时才有必要装；
+#     已装 MVS 规则且普通用户能打开相机的机器可以不装，装了也无副作用；
+#   - 本文件不改变设备节点名（/dev/bus/usb/BBB/DDD），MVS 与 libusb 都按原路径
+#     打开，因此两套后端可以并存。
+#
+# 注意：plugdev 组在 Debian/Ubuntu 默认存在；若发行版没有该组，把下面的 GROUP
+# 换成实际用户组，并把用户加入该组（sudo usermod -aG <group> "$USER"）。
+SUBSYSTEM=="usb", ATTR{idVendor}=="2bdf", MODE="0660", GROUP="plugdev"

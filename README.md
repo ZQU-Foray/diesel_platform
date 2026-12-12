@@ -205,9 +205,10 @@ Hikvision 驱动特性：
   构建期找到 SDL2 时还支持 `--view` 开窗口实时预览画面（可选依赖，
   找不到也不影响工具其余功能）。
 
-**设备网络自举**：作为硬件抽象层的一部分，本仓必须能一键把雷达 / GigE 相机
-所在的物理网口挂进对应网桥、配置主机地址与巨帧 MTU，而不要求操作手现场
-`sudo ip link`：
+**设备自举**：作为硬件抽象层的一部分，本仓必须能一键把雷达 / GigE 相机
+所在的物理网口挂进对应网桥、配置主机地址与巨帧 MTU，也要让 USB3 相机在
+没有 MVS 安装包的机器上以普通用户身份直接可用，而不要求操作手现场
+`sudo ip link` 或手工排查 udev：
 
 - 只读探测拓扑（`diesel/platform/net/net_types.hpp`，含 sysfs MTU）→ 幂等规划
   （`plan_link`）→ 授权执行（`ensure_link`，失败自动回滚）；
@@ -223,8 +224,13 @@ Hikvision 驱动特性：
   `org.diesel.netconfig.bootstrap` 只放行该程序；
 - 雷达参数下发走 `diesel_livox_config`，默认只读回校验，`--set-lidar-ip`
   等显式开关才改写，写后必读回；
-- USB3 相机的协议级自举（USB3 Vision 控制通道）尚未实现，
-  `diesel_hikvision_up --transport usb3` 目前只做可见性检测并打印 TODO。
+- USB3 权限自举：本仓带 `99-diesel-usb3vision.rules`（`idVendor=2bdf`、
+  `0660`/`plugdev`，只放宽权限、不夺走 MVS 规则已匹配设备的归属），
+  `cmake --install` 后位于 `share/diesel/udev/`，离线两步装进
+  `/etc/udev/rules.d/` 再 `udevadm control --reload-rules && udevadm trigger`；
+  权限不足时 `usb3_permissions` 给出含规则名与两条命令的修复提示；
+- USB3 协议级自举（USB3 Vision 控制通道）在 `pref/usb3-vision-native` 分支实现，
+  GVSP 取流不在本轮范围（S4 单开 PR）。
 
 **急停硬路径**：最终安全降级（`cmd_vel` 超时归零、发射机构断电）**不依赖中间件**，
 位于最靠近执行器的执行器抽象内部，使用独立实时线程 + 超时定时器，

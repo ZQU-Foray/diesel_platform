@@ -482,7 +482,9 @@ MVS 侧可用信息：
   （先 `--dry-run` 看清单），缺失时表现为**枚举正常但打不开设备 / 取不到帧**。
   需要离线分发时用 `scripts/make-bundle.sh` 打成
   `mvs-sdk-<ver>-linux-<arch>.tar.gz` + `.sha256`（包内 `bin/install.sh` 直接可装）。
-  udev 规则与客户端工具仍只来自官方安装包。
+  udev 规则与客户端工具：GigE 侧仍来自官方安装包；**USB3 Vision 的普通用户权限
+  由本仓 `data/udev/99-diesel-usb3vision.rules` 提供**（`cmake --install` 后位于
+  `<prefix>/share/diesel/udev/`），与 MVS 规则共存，见本节「部署」。
 - `DIESEL_MVS_ROOT`：SDK 根目录；`FindMVS.cmake` 用
   `find_path(MvCameraControl.h)` + `find_library(MvCameraControl)`，
   `PATH_SUFFIXES include include/hikrobot lib/64 lib/amd64 lib/aarch64 lib/arm64`，
@@ -500,7 +502,18 @@ MVS 侧可用信息：
   只有 ON 静态库才通过 Config.cmake.in 的 `find_dependency(MVS)` 重定位；OFF 构建在
   无 MVS 的机器上可直接配置成功。
 - 部署（补进 `driver_deployment.md` §4）：
-  - MVS 安装包提供 `/opt/MVS` 与 udev 规则，普通用户权限依赖它；
+  - MVS 安装包提供 `/opt/MVS` 与 GigE 侧 udev/客户端工具；USB3 权限不再依赖它；
+  - USB3 普通用户权限由本仓 `data/udev/99-diesel-usb3vision.rules`
+    （`idVendor=2bdf`、`MODE="0660"`、`GROUP="plugdev"`，只放宽权限，不写
+    `OWNER`/`SYMLINK`）提供：`cmake --install` 后位于
+    `<prefix>/share/diesel/udev/99-diesel-usb3vision.rules`，离线两步
+    `sudo install -m 644 <prefix>/share/diesel/udev/99-diesel-usb3vision.rules
+    /etc/udev/rules.d/` 与 `sudo udevadm control --reload-rules && sudo udevadm trigger`；
+  - 与 MVS 共存：同一设备两条规则都给 0660/plugdev，udev 按「后匹配的
+    `MODE`/`GROUP` 生效」，本规则不会收紧 MVS 已给权限；不按 serial 收窄、
+    不改 `/dev/bus/usb/BBB/DDD` 节点名，MVS 与 libusb 后端可并存；
+  - 权限不足时 `usb3_permissions`（纯函数、不做 IO）产出可执行提示：规则文件名、
+    上述两条命令与当前权限位；无相机、无 udev 的 CI 也能单测；
   - GigE：巨帧 MTU ≥ 9014，网段与相机一致；
   - USB3 硬件触发接 6-pin P7（pin2 `OPTO_IN+`、pin5 `OPTO_GND`，5–24 V）。
 

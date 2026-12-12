@@ -290,8 +290,32 @@ cmake -S . -B build -DDIESEL_BUILD_DRIVER_HIKVISION=ON -DDIESEL_MVS_ROOT=/opt/MV
 - **传输层插件不入库**：`libMvUsb3vTL.so` / `libMVGigEVisionSDK.so` 等必须由
   `scripts/install-plugins.sh --package <海康官方包> --prefix <p>` 补齐，
   缺失时表现为**枚举正常但打不开设备 / 取不到帧**（`MV_E_LOAD_LIBRARY`）；
-- udev 规则与客户端工具只来自官方安装包；`/opt/MVS` 之外的前缀需要自己保证
+- 客户端工具与 GigE 侧配置仍来自官方安装包；`/opt/MVS` 之外的前缀需要自己保证
   `libMvCameraControl.so` 与插件在同一目录（驱动按短名 `dlopen`）；
+- **USB3 Vision 的 udev 权限不再托付给 MVS**：本仓自带
+  `data/udev/99-diesel-usb3vision.rules`（`idVendor=2bdf`、`MODE="0660"`、
+  `GROUP="plugdev"`），只放宽权限位与属组，不写 `OWNER`/`SYMLINK`/`ENV`，
+  也不按 serial 收窄，因此不会把 MVS 规则已匹配的设备改成别的归属；
+  `cmake --install` 后文件位于
+  `<prefix>/share/diesel/udev/99-diesel-usb3vision.rules`，离线部署两步：
+
+  ```bash
+  # 1) 安装规则（源码树里也有同一份：data/udev/99-diesel-usb3vision.rules）
+  sudo install -m 644 <prefix>/share/diesel/udev/99-diesel-usb3vision.rules \
+      /etc/udev/rules.d/99-diesel-usb3vision.rules
+  # 2) 重载并触发；缺这步已插入的相机不会改变权限
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+
+  没有 MVS 安装包的机器同样只需上面两步（原生 USB3 Vision 后端不需要 MVS）。
+  与 MVS 共存：官方安装包在部分机器上已装 `99-hikrobot-usb3.rules`（同为
+  `idVendor=2bdf`、0660/plugdev）；udev 对同一设备按「后匹配的 `MODE`/`GROUP`
+  生效」，本仓 `99-diesel-usb3vision.rules` 按文件名排序在官方规则之前，
+  最终仍取官方的同值，节点保持 `root:plugdev` `0660`，不会收紧或改写归属；
+  节点名仍是 `/dev/bus/usb/BBB/DDD`，MVS 与 libusb 两套后端可并存。已装 MVS
+  规则且普通用户能打开相机的机器，本仓规则可以只留一份不装；权限仍不足时
+  驱动侧 `usb3_permissions` 会给出含规则文件名、上述两条命令与当前权限位的
+  修复提示；
 - GigE：巨帧 MTU ≥ 9014；`camera.packet_size = 0` 时驱动调
   `MV_CC_GetOptimalPacketSize` 自动取值，也可用 `camera.inter_packet_delay_us`
   显式给 `GevSCPD`；
@@ -303,8 +327,9 @@ cmake -S . -B build -DDIESEL_BUILD_DRIVER_HIKVISION=ON -DDIESEL_MVS_ROOT=/opt/MV
 - 一键自举：`diesel_hikvision_up --iface enp0s13f0u1 --bridge br-camera --frames 3`
   自动完成挂桥 → 主机地址（LLA 推导）→ 巨帧 MTU → 枚举 → 取帧；相机已是
   `br-camera` slave 且地址在位时跳过网络步骤（`--dry-run` 只打印计划）；
-- USB3 Vision 的协议级自举尚未实现：`--transport usb3` 只枚举并打印设备与
-  `TODO: USB3 协议自举尚未完善`，随后 0 退出；USB3 相机不经过网桥。
+- USB3 Vision 的协议级自举（控制通道）在 `pref/usb3-vision-native` 分支落地；
+  合入前 `--transport usb3` 只枚举并打印设备与 `TODO: USB3 协议自举尚未完善`，
+  随后 0 退出；USB3 相机不经过网桥，GVSP 取流仍未实现（S4 单开 PR）。
 
 ## 5. 部署检查清单
 
@@ -327,4 +352,6 @@ Hikvision：
 - [ ] `diesel_hikvision_up --iface <口> --frames 3` 无手工配网即出帧
 - [ ] `ip -brief addr show br-camera` 的 MTU 为 9014（或 warning 给出实际值）
 - [ ] 相机口与雷达口分属 `br-camera` / `br-lidar`，互不抢 slave
+- [ ] USB3：`99-diesel-usb3vision.rules` 已装进 `/etc/udev/rules.d/`（或 MVS 规则已覆盖），`ls -l /dev/bus/usb/*/*` 里相机节点为 `0660` 且属组 `plugdev`
+- [ ] 当前用户在 `plugdev` 组（`id -nG | grep -qw plugdev`），不开 `sudo` 就能打开 USB3 相机
 
