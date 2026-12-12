@@ -515,5 +515,86 @@ TEST(u3vNodesFrameRateFormulaTest, FixedScaleComesFromFormula) {
     EXPECT_EQ(io.get_u32(0x900), 30000U);
 }
 
+TEST(u3vNodesMasked64Test, ReadsMaskedBitFieldAboveBit31With64BitMask) {
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="Masked64Cam">
+  <MaskedIntReg Name="High"><Address>0x108</Address><Length>8</Length>
+    <AccessMode>RW</AccessMode><LSB>32</LSB><MSB>63</MSB></MaskedIntReg>
+</RegisterDescription>)";
+    auto document = parse_xml(xml);
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    FeatureModel model = std::move(parsed.value());
+
+    const NodeModel* high = model.find("High");
+    ASSERT_NE(high, nullptr);
+    // 修复前 MSB >= 32 会被静默降级成整寄存器，这两个断言会失败。
+    EXPECT_TRUE(high->masked);
+    EXPECT_EQ(high->mask_lsb, 32U);
+    EXPECT_EQ(high->mask_msb, 63U);
+
+    FakeRegisterIo io;
+    // 小端：低 32 位 0x00000002，高 32 位 0x00000001 → 0x0000000100000002。
+    const std::uint8_t bytes[8] = {0x02, 0, 0, 0, 0x01, 0, 0, 0};
+    for (std::size_t index = 0; index < 8; ++index) {
+        io.memory[0x108 + index] = bytes[index];
+    }
+
+    NodeAccessOptions options;
+    options.readback_rounds = 3;
+    options.readback_interval = std::chrono::milliseconds(0);
+    options.sleep = [](std::chrono::milliseconds) {};
+    NodeAccess access(io, model, options);
+
+    auto read = access.read_int("High");
+    ASSERT_TRUE(read.ok()) << read.error().message;
+    EXPECT_EQ(read.value(), 1);
+
+    ASSERT_TRUE(access.write_int("High", 5).ok());
+    // 读改写：低 32 位保持不变，高 32 位更新为 5。
+    EXPECT_EQ(io.memory[0x108], 0x02);
+    EXPECT_EQ(io.memory[0x10C], 0x05);
+}
+
+TEST(u3vNodesConstantTest, ReadsConstantEnumerationAndBoolean) {
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="ConstCam">
+  <Enumeration Name="PixelFormat">
+    <Value>2</Value>
+    <EnumEntry Name="Mono8"><Value>1</Value></EnumEntry>
+    <EnumEntry Name="BayerRG8"><Value>2</Value></EnumEntry>
+  </Enumeration>
+  <Boolean Name="Enabled"><Value>1</Value></Boolean>
+</RegisterDescription>)";
+    auto document = parse_xml(xml);
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+
+    FakeRegisterIo io; // 常量节点不应访问寄存器
+    NodeAccessOptions options;
+    options.readback_rounds = 1;
+    options.sleep = [](std::chrono::milliseconds) {};
+    NodeAccess access(io, parsed.value(), options);
+
+    auto enum_value = access.read_enum("PixelFormat");
+    ASSERT_TRUE(enum_value.ok()) << enum_value.error().message;
+    EXPECT_EQ(enum_value.value(), 2);
+
+    auto enum_name = access.read_enum_name("PixelFormat");
+    ASSERT_TRUE(enum_name.ok()) << enum_name.error().message;
+    EXPECT_EQ(enum_name.value(), "BayerRG8");
+
+    auto flag = access.read_bool("Enabled");
+    ASSERT_TRUE(flag.ok()) << flag.error().message;
+    EXPECT_TRUE(flag.value());
+
+    // 常量仍然不可写，但读必须成功。
+    EXPECT_FALSE(access.write_enum("PixelFormat", "Mono8").ok());
+    EXPECT_FALSE(access.write_bool("Enabled", false).ok());
+    EXPECT_EQ(io.write_count, 0);
+}
+
 } // namespace
 } // namespace diesel::platform::driver::hikvision::u3v

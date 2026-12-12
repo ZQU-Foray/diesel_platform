@@ -249,5 +249,39 @@ TEST(u3vZipTest, RejectsTruncatedDeflateStream) {
     EXPECT_FALSE(inflated.ok());
 }
 
+TEST(u3vZipTest, RejectsArchiveWhoseTotalUncompressedSizeExceedsAggregateLimit) {
+    // 3 条 24 MiB 高可压缩负载：单条都低于 64 MiB 单文件上限，但整包合计 72 MiB。
+    // 修复前 0.55 MB 左右的归档会解出 512 MB 以上；修复后必须在分配/解压前拒绝。
+    std::vector<EntrySpec> specs;
+    for (int index = 0; index < 3; ++index) {
+        EntrySpec spec;
+        spec.name = "bomb" + std::to_string(index) + ".xml";
+        spec.data.assign(24U * 1024U * 1024U, 0x5A);
+        spec.deflate = true;
+        specs.push_back(std::move(spec));
+    }
+    const Bytes archive = build_zip(specs);
+    specs.clear();
+    specs.shrink_to_fit();
+    // 输入本身很小，放大发生在解压阶段。
+    ASSERT_LT(archive.size(), 1024U * 1024U);
+
+    auto parsed = parse_zip(archive.data(), archive.size());
+    EXPECT_FALSE(parsed.ok());
+    EXPECT_NE(parsed.error().message.find("解压总量"), std::string::npos) << parsed.error().message;
+
+    auto first = extract_first_file(archive.data(), archive.size());
+    EXPECT_FALSE(first.ok());
+}
+
+TEST(u3vZipTest, KeepsMultipleSmallEntriesUnderAggregateLimit) {
+    const Bytes archive = build_zip(
+        {{"a.xml", text("alpha")}, {"b.bin", text("bravo"), true}, {"c.txt", text("charlie")}});
+    auto parsed = parse_zip(archive.data(), archive.size());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    ASSERT_EQ(parsed.value().size(), 3U);
+    EXPECT_EQ(parsed.value()[1].data, text("bravo"));
+}
+
 } // namespace
 } // namespace diesel::platform::driver::hikvision::u3v

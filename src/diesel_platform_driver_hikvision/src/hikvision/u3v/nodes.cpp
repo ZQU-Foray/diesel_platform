@@ -120,7 +120,15 @@ bool decode_integer(const NodeModel& node, const Bytes& bytes, std::int64_t& val
             return false;
         }
         raw = (raw >> node.mask_lsb) & bit_mask(width);
-        value = static_cast<std::int64_t>(raw);
+        if (node.is_signed) {
+            // Sign=Signed 表示位段本身是二补码有符号数，按位段宽度做符号扩展。
+            value = sign_extend(raw, width);
+        } else if (raw > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            why = "MaskedIntReg 的无符号 64 位位段超出 int64 表示范围";
+            return false;
+        } else {
+            value = static_cast<std::int64_t>(raw);
+        }
         return true;
     }
     if (node.is_signed) {
@@ -643,6 +651,9 @@ Result<std::int64_t> NodeAccess::read_enum(std::string_view name) {
         return fail<std::int64_t>(ErrorCode::kInvalidArgument,
                                   "节点 " + describe(*node) + " 不是枚举节点，拒绝按 enum 读取");
     }
+    if (node->has_constant) {
+        return Result<std::int64_t>::success(node->constant);
+    }
     return read_integer_raw(*node);
 }
 
@@ -702,6 +713,9 @@ Result<bool> NodeAccess::read_bool(std::string_view name) {
     if (node->kind != NodeKind::kBoolean) {
         return fail<bool>(ErrorCode::kInvalidArgument,
                           "节点 " + describe(*node) + " 不是布尔节点，拒绝按 bool 读取");
+    }
+    if (node->has_constant) {
+        return Result<bool>::success(node->constant != 0);
     }
     auto raw = read_integer_raw(*node);
     if (!raw.ok()) {

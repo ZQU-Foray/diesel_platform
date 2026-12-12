@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <string>
@@ -369,6 +370,53 @@ struct AddressPart {
     std::string reason;
 };
 
+// XML 公式来自设备，属于不可信输入：INT64_MIN / -1 与有符号加/减/乘溢出在 C++ 里都是
+// 未定义行为（UBSan 能直接抓到）。这里统一按二补码 64 位回绕求值——内部全程用 uint64
+// 运算，再用 memcpy 按位解释回 int64，与 GenICam 参考实现里 C 整数运算的实际结果一致，
+// 同时保证畸形公式不会变成进程级 UB。
+std::uint64_t bits_from_int64(std::int64_t value) {
+    std::uint64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value), "int64 与 uint64 必须同宽");
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+std::int64_t int64_from_bits(std::uint64_t bits) {
+    std::int64_t value = 0;
+    static_assert(sizeof(bits) == sizeof(value), "int64 与 uint64 必须同宽");
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+std::int64_t wrap_add(std::int64_t lhs, std::int64_t rhs) {
+    return int64_from_bits(bits_from_int64(lhs) + bits_from_int64(rhs));
+}
+
+std::int64_t wrap_sub(std::int64_t lhs, std::int64_t rhs) {
+    return int64_from_bits(bits_from_int64(lhs) - bits_from_int64(rhs));
+}
+
+std::int64_t wrap_mul(std::int64_t lhs, std::int64_t rhs) {
+    return int64_from_bits(bits_from_int64(lhs) * bits_from_int64(rhs));
+}
+
+std::int64_t wrap_neg(std::int64_t value) {
+    return int64_from_bits(std::uint64_t{0} - bits_from_int64(value));
+}
+
+// 算术右移的显式实现：C++20 之前负数右移是实现定义行为，这里按二补码符号扩展固定下来。
+std::int64_t shift_right_arithmetic(std::int64_t value, unsigned amount) {
+    if (amount == 0) {
+        return value;
+    }
+    const std::uint64_t bits = bits_from_int64(value);
+    if (value >= 0) {
+        return int64_from_bits(bits >> amount);
+    }
+    const std::uint64_t sign_fill = ~std::uint64_t{0} << (64U - amount);
+    return int64_from_bits((bits >> amount) | sign_fill);
+}
+
 /**
  * @brief 整数表达式求值器（仅地址计算所需）。
  *
@@ -492,7 +540,7 @@ class IntExpression {
                 if (rhs < 0 || rhs > 63) {
                     return fail("位移量超出 0..63");
                 }
-                value = value >> static_cast<unsigned>(rhs);
+                value = shift_right_arithmetic(value, static_cast<unsigned>(rhs));
             } else {
                 return true;
             }
@@ -510,13 +558,13 @@ class IntExpression {
                 if (!parse_mul(rhs)) {
                     return false;
                 }
-                value += rhs;
+                value = wrap_add(value, rhs);
             } else if (match("-")) {
                 std::int64_t rhs = 0;
                 if (!parse_mul(rhs)) {
                     return false;
                 }
-                value -= rhs;
+                value = wrap_sub(value, rhs);
             } else {
                 return true;
             }
@@ -534,7 +582,7 @@ class IntExpression {
                 if (!parse_unary(rhs)) {
                     return false;
                 }
-                value *= rhs;
+                value = wrap_mul(value, rhs);
             } else if (match("/")) {
                 std::int64_t rhs = 0;
                 if (!parse_unary(rhs)) {
@@ -543,7 +591,12 @@ class IntExpression {
                 if (rhs == 0) {
                     return fail("公式除以 0");
                 }
-                value /= rhs;
+                if (value == std::numeric_limits<std::int64_t>::min() && rhs == -1) {
+                    // INT64_MIN / -1 数学上溢出，按二补码回绕为 INT64_MIN。
+                    value = std::numeric_limits<std::int64_t>::min();
+                } else {
+                    value /= rhs;
+                }
             } else if (match("%")) {
                 std::int64_t rhs = 0;
                 if (!parse_unary(rhs)) {
@@ -552,7 +605,12 @@ class IntExpression {
                 if (rhs == 0) {
                     return fail("公式取模 0");
                 }
-                value %= rhs;
+                if (value == std::numeric_limits<std::int64_t>::min() && rhs == -1) {
+                    // INT64_MIN % -1 同样溢出，数学结果为 0。
+                    value = 0;
+                } else {
+                    value %= rhs;
+                }
             } else {
                 return true;
             }
@@ -568,7 +626,7 @@ class IntExpression {
             if (!parse_unary(value)) {
                 return false;
             }
-            value = -value;
+            value = wrap_neg(value);
             return true;
         }
         if (match("~")) {
@@ -954,9 +1012,12 @@ class ModelBuilder {
                     add_warning("节点 " + element_name(*element) + " 的 pValue 目标 " +
                                 target_name + " 无法解析");
                 }
-            } else if (element->name == "Integer") {
+            } else if (element->name == "Integer" || element->name == "Enumeration" ||
+                       element->name == "Boolean") {
                 // 注意：这里不能调用 resolve_constant(element)，因为当前元素已经在
                 // push_visit 栈上，会被误判成循环引用；直接读 Value 即可。
+                // Enumeration/Boolean 同样支持 <Value> 常量（GenICam 里常见：枚举常量
+                // 用来标记换算表位置，布尔常量用来固定某条通路）。
                 std::int64_t constant = 0;
                 const std::string value_text = element->child_text("Value");
                 if (parse_i64(value_text, constant)) {
@@ -1034,12 +1095,13 @@ class ModelBuilder {
             std::uint64_t msb = 31;
             parse_u64(element.child_text("LSB"), lsb);
             parse_u64(element.child_text("MSB"), msb);
-            if (lsb <= msb && msb < 32) {
+            if (lsb <= msb && msb < 64) {
                 info.mask_lsb = static_cast<std::uint8_t>(lsb);
                 info.mask_msb = static_cast<std::uint8_t>(msb);
             } else {
                 info.masked = false;
-                add_warning("MaskedIntReg " + info.terminal + " 的 LSB/MSB 非法，按整寄存器处理");
+                add_warning("MaskedIntReg " + info.terminal +
+                            " 的 LSB/MSB 超出 0..63，按整寄存器处理");
             }
         }
 
@@ -1266,7 +1328,8 @@ class ModelBuilder {
             if (!imposed_access.empty()) {
                 access = parse_access(imposed_access, access);
             }
-            node.readable = (access & kRead) != 0 && !info.constant;
+            node.readable = (access & kRead) != 0;
+            // 常量节点没有寄存器，但读取应返回 <Value> 解析出的常量值（GenICam 语义）。
             node.writable = (access & kWrite) != 0 && !info.constant;
         } else {
             node.address_known = false;

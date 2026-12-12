@@ -444,5 +444,101 @@ TEST(u3vFeaturesWarningTest, KeepsOverflowSummaryWhenMoreThanCapWarnings) {
     EXPECT_NE(parsed.value().warnings.back().find("另有 6 条"), std::string::npos);
 }
 
+namespace {
+
+FeatureModel build_model_or_fail(const char* xml) {
+    auto document = parse_xml(xml);
+    EXPECT_TRUE(document.ok()) << document.error().message;
+    if (!document.ok()) {
+        return {};
+    }
+    auto parsed = build_feature_model(document.value());
+    EXPECT_TRUE(parsed.ok()) << parsed.error().message;
+    if (!parsed.ok()) {
+        return {};
+    }
+    return std::move(parsed.value());
+}
+
+bool has_warning(const FeatureModel& model, const std::string& needle) {
+    for (const auto& warning : model.warnings) {
+        if (warning.find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+TEST(u3vFeaturesFormulaTest, SignedOverflowWrapsToTwosComplementInsteadOfUndefinedBehavior) {
+    // 这三个公式在 C++ 里都是未定义行为；GenICam 语义下按二补码 64 位回绕。
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="WrapCam">
+  <IntSwissKnife Name="AddOverflow"><Formula>9223372036854775807 + 1</Formula></IntSwissKnife>
+  <IntSwissKnife Name="DivOverflow"><Formula>(-9223372036854775807 - 1) / -1</Formula></IntSwissKnife>
+  <IntSwissKnife Name="MulOverflow"><Formula>9223372036854775807 * 2</Formula></IntSwissKnife>
+  <IntReg Name="AddOverflow_Reg"><pAddress>AddOverflow</pAddress></IntReg>
+  <IntReg Name="DivOverflow_Reg"><pAddress>DivOverflow</pAddress></IntReg>
+  <IntReg Name="MulOverflow_Reg"><pAddress>MulOverflow</pAddress></IntReg>
+</RegisterDescription>)";
+    FeatureModel model = build_model_or_fail(xml);
+
+    const NodeModel* add = model.find("AddOverflow_Reg");
+    ASSERT_NE(add, nullptr);
+    EXPECT_TRUE(add->address_known);
+    EXPECT_EQ(add->address, 0x8000000000000000ULL); // INT64_MAX + 1 → INT64_MIN
+
+    const NodeModel* div = model.find("DivOverflow_Reg");
+    ASSERT_NE(div, nullptr);
+    EXPECT_TRUE(div->address_known);
+    EXPECT_EQ(div->address, 0x8000000000000000ULL); // INT64_MIN / -1 → INT64_MIN
+
+    const NodeModel* mul = model.find("MulOverflow_Reg");
+    ASSERT_NE(mul, nullptr);
+    EXPECT_TRUE(mul->address_known);
+    EXPECT_EQ(mul->address, 0xFFFFFFFFFFFFFFFEULL); // INT64_MAX * 2 → -2
+
+    EXPECT_FALSE(has_warning(model, "无法解析"));
+}
+
+TEST(u3vFeaturesFormulaTest, RejectsDivisionByZeroAndOutOfRangeShiftWithoutCrash) {
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="BadMathCam">
+  <IntSwissKnife Name="DivZero"><Formula>1 / 0</Formula></IntSwissKnife>
+  <IntSwissKnife Name="ModZero"><Formula>1 % 0</Formula></IntSwissKnife>
+  <IntSwissKnife Name="ShiftTooLarge"><Formula>1 &lt;&lt; 64</Formula></IntSwissKnife>
+  <IntSwissKnife Name="ShiftNegative"><Formula>1 &lt;&lt; -1</Formula></IntSwissKnife>
+  <IntReg Name="DivZero_Reg"><pAddress>DivZero</pAddress></IntReg>
+  <IntReg Name="ModZero_Reg"><pAddress>ModZero</pAddress></IntReg>
+  <IntReg Name="ShiftTooLarge_Reg"><pAddress>ShiftTooLarge</pAddress></IntReg>
+  <IntReg Name="ShiftNegative_Reg"><pAddress>ShiftNegative</pAddress></IntReg>
+</RegisterDescription>)";
+    FeatureModel model = build_model_or_fail(xml);
+
+    for (const char* name :
+         {"DivZero_Reg", "ModZero_Reg", "ShiftTooLarge_Reg", "ShiftNegative_Reg"}) {
+        const NodeModel* node = model.find(name);
+        ASSERT_NE(node, nullptr) << name;
+        EXPECT_FALSE(node->address_known) << name;
+    }
+    EXPECT_TRUE(has_warning(model, "除以 0"));
+    EXPECT_TRUE(has_warning(model, "取模 0"));
+    EXPECT_TRUE(has_warning(model, "位移量超出 0..63"));
+}
+
+TEST(u3vFeaturesFormulaTest, ArithmeticRightShiftSignExtends) {
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="ShiftCam">
+  <IntSwissKnife Name="Shift"><Formula>(-16) >> 2</Formula></IntSwissKnife>
+  <IntReg Name="Shift_Reg"><pAddress>Shift</pAddress></IntReg>
+</RegisterDescription>)";
+    FeatureModel model = build_model_or_fail(xml);
+    const NodeModel* shifted = model.find("Shift_Reg");
+    ASSERT_NE(shifted, nullptr);
+    EXPECT_TRUE(shifted->address_known);
+    EXPECT_EQ(shifted->address, 0xFFFFFFFFFFFFFFFCULL); // -16 >> 2 == -4（符号扩展）
+}
+
 } // namespace
 } // namespace diesel::platform::driver::hikvision::u3v

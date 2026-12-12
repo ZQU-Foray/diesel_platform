@@ -28,6 +28,11 @@ constexpr std::size_t kCentralHeaderFixedSize = 46;
 // 安全上限：真机 GenICam XML 实测 1,119,900 B，解压后留 64 MiB 余量；
 // 目的是让损坏的长度字段直接报错，而不是按 4 GiB 去分配内存。
 constexpr std::size_t kMaxArchiveBytes = 64U * 1024U * 1024U;
+// 整包解压总量上限（防御性，不来自 APPNOTE）：USB3 Vision 的 GenICam 归档只有
+// 1 个 XML + 少量 bin，正常远小于 64 MiB。单条 64 MiB 上限挡不住「多条 24 MiB 可压缩
+// 负载」的放大（实测 0.55 MB 归档可解出 512 MB），因此再按整包累计解压量设一道闸：
+// 超过即拒绝，且检查发生在分配/解压之前。
+constexpr std::size_t kMaxTotalUncompressedBytes = 64U * 1024U * 1024U;
 constexpr std::size_t kMaxEntries = 4096;
 // inflate 输出缓冲分块 16 KiB，避免一次要求 1 MB 连续输出空间。
 constexpr std::size_t kInflateChunk = 16U * 1024U;
@@ -163,6 +168,7 @@ Result<std::vector<ZipEntry>> parse_zip(const std::uint8_t* data, std::size_t si
 
     std::vector<ZipEntry> entries;
     entries.reserve(entry_count);
+    std::size_t total_uncompressed = 0;
     std::size_t cursor = central_offset;
     for (std::uint16_t index = 0; index < entry_count; ++index) {
         if (cursor + kCentralHeaderFixedSize > size) {
@@ -186,6 +192,17 @@ Result<std::vector<ZipEntry>> parse_zip(const std::uint8_t* data, std::size_t si
             return fail("ZIP 中央目录第 " + std::to_string(index) + " 条的名称/扩展字段越界");
         }
         entry.name.assign(reinterpret_cast<const char*>(data + name_offset), name_length);
+
+        // 聚合上限必须在 distribution 之前检查：stored 分支的 assign 同样会按
+        // uncompressed_size 分配内存，只看单条长度挡不住多条目放大。
+        if (entry.uncompressed_size > kMaxTotalUncompressedBytes - total_uncompressed) {
+            return fail("ZIP 归档解压总量超过防御上限 " +
+                        std::to_string(kMaxTotalUncompressedBytes / (1024U * 1024U)) +
+                        " MiB（已累计 " + std::to_string(total_uncompressed) + " B，条目 " +
+                        entry.name + " 声明 " + std::to_string(entry.uncompressed_size) +
+                        " B），拒绝分配");
+        }
+        total_uncompressed += entry.uncompressed_size;
 
         if (static_cast<std::size_t>(local_offset) + kLocalHeaderFixedSize > size) {
             return fail("ZIP 条目 " + entry.name + " 的本地头偏移越界");
