@@ -151,6 +151,15 @@ target_include_directories(diesel_hikvision_backend_objects
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(diesel_hikvision_backend_objects PUBLIC diesel_platform::adapted)
+# camera_public_factory.cpp 在 backend_objects 内编译，必须自己看到这个开关；
+# 主库上的同名公开定义只传播给链接方（camera_up 等），两者不重复。
+if(DIESEL_HIKVISION_NATIVE_USB3)
+    target_compile_definitions(diesel_hikvision_backend_objects
+        PRIVATE DIESEL_HIKVISION_HAS_NATIVE_USB3=1)
+else()
+    target_compile_definitions(diesel_hikvision_backend_objects
+        PRIVATE DIESEL_HIKVISION_HAS_NATIVE_USB3=0)
+endif()
 if(DIESEL_BUILD_DRIVER_HIKVISION)
     target_link_libraries(diesel_hikvision_backend_objects PRIVATE MVS::MvCameraControl)
 endif()
@@ -307,10 +316,12 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
 endif()
 
 if(DIESEL_HIKVISION_BUILD_TOOLS)
-    if(NOT DIESEL_BUILD_DRIVER_HIKVISION)
+    # 原生 USB3 后端不依赖 MVS：没有 MVS 时允许只构建工具，
+    # 这样 `camera_up --transport usb3` 能在未安装 MVS SDK 的机器上验证控制通道。
+    if(NOT DIESEL_BUILD_DRIVER_HIKVISION AND NOT DIESEL_HIKVISION_NATIVE_USB3)
         message(FATAL_ERROR
-            "DIESEL_HIKVISION_BUILD_TOOLS=ON 需要同时设置 "
-            "DIESEL_BUILD_DRIVER_HIKVISION=ON")
+            "DIESEL_HIKVISION_BUILD_TOOLS=ON 需要 DIESEL_BUILD_DRIVER_HIKVISION=ON "
+            "或 DIESEL_HIKVISION_NATIVE_USB3=ON")
     endif()
 
     add_executable(diesel_hikvision_dump apps/camera_dump.cpp apps/viewer.cpp)

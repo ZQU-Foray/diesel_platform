@@ -154,4 +154,13 @@ class MvsApi {
  */
 std::shared_ptr<MvsApi> make_mvs_api();
 
+/**
+ * @brief 取平台默认后端：按设备 transport 把 USB3 Vision 分派给原生 libusb 后端，
+ *        其余（GigE/未知）交给 MVS 或 stub。
+ *
+ * 原生后端未编进产物时等价于 `make_mvs_api()`；编进来后，`kUsb3` 永远走原生
+ * 控制通道，绝不再回退 MVS，避免 USB3 相机被 MVS 打开两次。
+ */
+std::shared_ptr<MvsApi> make_platform_mvs_api();
+
 } // namespace diesel::platform::driver::hikvision::detail

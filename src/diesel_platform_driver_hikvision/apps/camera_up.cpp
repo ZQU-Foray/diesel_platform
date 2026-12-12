@@ -20,6 +20,11 @@
 #include "hikvision/camera_bootstrap.hpp"
 #include "hikvision/mvs_api.hpp"
 
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3
+#include "hikvision/native_mvs_api.hpp"
+#include "hikvision/usb3_permissions.hpp"
+#endif
+
 namespace {
 
 using diesel::platform::ErrorCode;
@@ -52,6 +57,7 @@ struct Options {
     std::string helper = "diesel-net-helper";
     bool dry_run = false;
     bool no_network = false;
+    bool probe = false;
     bool allow_reassign_master = false;
     std::string transport = "gige";
     std::string serial;
@@ -79,7 +85,8 @@ void print_usage(const char* program) {
         "  --ip <地址>               按 IP 选择（GigE）\n"
         "  --frames <n>              取多少帧后退出（默认 3，0 = 不限）\n"
         "  --timeout-ms <n>          单帧读超时毫秒（默认 1000，必须 > 0）\n"
-        "  --transport gige|usb3     传输层（默认 gige；usb3 目前只做可见性检测）\n"
+        "  --transport gige|usb3     传输层（默认 gige；usb3 走原生 U3V 控制通道）\n"
+        "  --probe                   打开相机后尝试 start()，确认 S3 边界（USB3 专用）\n"
         "  --no-network              跳过全部网络自举步骤（链路已手工配好时使用）\n"
         "  --dry-run                 只打印网络计划，不修改系统\n",
         program);
@@ -188,6 +195,8 @@ bool parse_options(int argc, char** argv, Options& options, bool& help) {
                 (options.transport != "gige" && options.transport != "usb3")) {
                 return false;
             }
+        } else if (arg == "--probe") {
+            options.probe = true;
         } else if (arg == "--no-network") {
             options.no_network = true;
         } else if (arg == "--dry-run") {
@@ -254,7 +263,7 @@ std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor> dedup
 
 diesel::platform::Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor> pick_device(
     const std::vector<diesel::platform::driver::hikvision::detail::DeviceDescriptor>& devices,
-    const Options& options) {
+    const Options& options, const char* transport_name) {
     using diesel::platform::ErrorCode;
     using diesel::platform::make_error;
     using diesel::platform::Result;
@@ -323,8 +332,11 @@ diesel::platform::Result<diesel::platform::driver::hikvision::detail::DeviceDesc
     }
 
     if (devices.empty()) {
-        return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(make_error(
-            ErrorCode::kDeviceNotFound, "未枚举到 GigE 相机：检查网线、相机供电与 --iface"));
+        const std::string message =
+            std::string("未枚举到 ") + transport_name +
+            " 相机：检查线缆、相机供电与 udev 权限（USB3）或 --iface（GigE）";
+        return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(
+            make_error(ErrorCode::kDeviceNotFound, message));
     }
     if (devices.size() > 1) {
         return Result<diesel::platform::driver::hikvision::detail::DeviceDescriptor>(make_error(
@@ -406,20 +418,98 @@ int bootstrap_network(const Options& options) {
     return 0;
 }
 
-int run_usb3() {
-    auto api = diesel::platform::driver::hikvision::detail::make_mvs_api();
-    const auto devices = api->enumerate(diesel::platform::adapted::Transport::kUsb3);
-    if (!devices.ok()) {
-        std::fprintf(stderr, "USB3 枚举失败: %s\n", devices.error().message.c_str());
-    } else if (devices.value().empty()) {
-        std::fprintf(stderr, "未发现 USB3 相机：检查线缆、USB3 供电与 udev 权限\n");
+/// @brief USB3 路径：原生 U3V 控制通道打开、打印 info、应用配置，并按需验证 start() 边界。
+int run_usb3(const Options& options) {
+    using diesel::platform::adapted::Transport;
+
+    auto api = diesel::platform::driver::hikvision::detail::make_platform_mvs_api();
+    const auto enumerated = api->enumerate(Transport::kUsb3);
+    if (!enumerated.ok()) {
+        std::fprintf(stderr, "USB3 枚举失败: %s\n", enumerated.error().message.c_str());
+        return kExitEnvironment;
+    }
+    const auto devices = deduplicate_by_serial(enumerated.value());
+    if (devices.empty()) {
+        std::fprintf(stderr, "未发现 USB3 相机：检查 USB3 线缆/供电，并确认 udev 规则已安装"
+                             "（/etc/udev/rules.d/99-diesel-usb3vision.rules）\n");
+        return kExitNoDevice;
+    }
+    const auto picked = pick_device(devices, options, "USB3");
+    if (!picked.ok()) {
+        std::fprintf(stderr, "%s\n", picked.error().message.c_str());
+        return kExitNoDevice;
+    }
+
+    CameraConfig config;
+    config.selector.transport = Transport::kUsb3;
+    if (!options.serial.empty()) {
+        config.selector.serial = options.serial;
+    } else if (!options.name.empty()) {
+        config.selector.user_defined_name = options.name;
+    } else if (!options.model.empty()) {
+        config.selector.model = options.model;
+    } else if (!picked.value().serial.empty()) {
+        config.selector.serial = picked.value().serial;
     } else {
-        for (const auto& device : devices.value()) {
-            std::printf("USB3 相机: %s %s serial=%s\n", device.model.c_str(),
-                        device.user_defined_name.c_str(), device.serial.c_str());
+        config.selector.model = picked.value().model;
+    }
+
+    auto created = diesel::platform::driver::hikvision::make_camera(config);
+    if (!created.ok()) {
+        std::fprintf(stderr, "构造相机失败: %s (code=%s)\n", created.error().message.c_str(),
+                     diesel::platform::to_string(created.error().code));
+        return kExitDriver;
+    }
+    auto camera = std::move(created.value());
+
+    const auto status = camera->open();
+    if (!status.ok()) {
+        diesel::platform::Error error = status.error();
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3
+        if (error.code == ErrorCode::kPermissionDenied &&
+            error.message.find(
+                std::string(diesel::platform::driver::hikvision::detail::kUsb3UdevRuleName)) ==
+                std::string::npos) {
+            error = diesel::platform::driver::hikvision::detail::append_usb3_permission_hint(
+                std::move(error), {});
+        }
+#endif
+        std::fprintf(stderr, "打开 USB3 相机失败: %s (code=%s vendor=0x%08X)\n",
+                     error.message.c_str(), diesel::platform::to_string(error.code),
+                     static_cast<unsigned>(error.vendor_code));
+        (void)camera->close();
+        return kExitDriver;
+    }
+
+    const auto info = camera->info();
+    std::printf("已连接: %s %s serial=%s fw=%s transport=%s\n", info.vendor.c_str(),
+                info.model.c_str(), info.serial.c_str(), info.firmware_version.c_str(),
+                diesel::platform::adapted::to_string(info.transport));
+
+    if (options.probe) {
+        // S3 只打通控制通道：这里主动调用 start()，把 S4 边界变成可观察的退出路径。
+        const auto started = camera->start();
+        if (!started.ok()) {
+            if (started.error().code == ErrorCode::kNotSupported) {
+                std::printf("启动取流: %s\n", started.error().message.c_str());
+                std::printf("probe 结论: 控制通道 OK，GVSP 取流留待 S4（状态未进入 streaming）\n");
+            } else {
+                std::fprintf(stderr, "启动取流失败: %s (code=%s)\n",
+                             started.error().message.c_str(),
+                             diesel::platform::to_string(started.error().code));
+                (void)camera->close();
+                return kExitDriver;
+            }
+        } else {
+            std::fprintf(stderr, "意外: S3 的 start() 返回成功，但 GVSP 取流尚未实现；"
+                                 "请检查后端分派\n");
+            (void)camera->stop();
+            (void)camera->close();
+            return kExitDriver;
         }
     }
-    std::printf("TODO: USB3 协议自举尚未完善（当前只做可见性检测）\n");
+
+    (void)camera->close();
     return 0;
 }
 
@@ -431,7 +521,7 @@ int run_camera(const Options& options) {
         return kExitEnvironment;
     }
     const auto devices = deduplicate_by_serial(enumerated.value());
-    const auto picked = pick_device(devices, options);
+    const auto picked = pick_device(devices, options, "GigE");
     if (!picked.ok()) {
         std::fprintf(stderr, "%s\n", picked.error().message.c_str());
         return kExitNoDevice;
@@ -578,7 +668,7 @@ int main(int argc, char** argv) {
     }
 
     if (options.transport == "usb3") {
-        return run_usb3();
+        return run_usb3(options);
     }
 
     if (!options.no_network) {
