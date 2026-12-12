@@ -48,9 +48,9 @@ Result<Header> decode_header(const std::uint8_t* data, std::size_t size) {
         return make_error(ErrorCode::kInvalidArgument, "解码 U3VCP 帧头失败：数据指针为空");
     }
     if (size < kHeaderSize) {
-        return make_error(ErrorCode::kInternal,
-                          "解码 U3VCP 帧头失败：实收 " + std::to_string(size) +
-                              " B，不足固定头长度 " + std::to_string(kHeaderSize) + " B");
+        return make_error(ErrorCode::kInternal, "解码 U3VCP 帧头失败：实收 " +
+                                                    std::to_string(size) + " B，不足固定头长度 " +
+                                                    std::to_string(kHeaderSize) + " B");
     }
 
     Header header;
@@ -60,9 +60,9 @@ Result<Header> decode_header(const std::uint8_t* data, std::size_t size) {
     header.size = load_u16_le(data + 8);
     header.id = load_u16_le(data + 10);
     if (header.magic != kMagic) {
-        return make_error(ErrorCode::kInternal,
-                          "U3VCP 帧头魔数错误：收到 " + hex32(header.magic) + "，期望 " +
-                              hex32(kMagic) + "（小端字节序 'U3VC'）");
+        return make_error(ErrorCode::kInternal, "U3VCP 帧头魔数错误：收到 " + hex32(header.magic) +
+                                                    "，期望 " + hex32(kMagic) +
+                                                    "（小端字节序 'U3VC'）");
     }
     return header;
 }
@@ -72,16 +72,15 @@ Result<Frame> decode_frame(const std::uint8_t* data, std::size_t size) {
         return make_error(ErrorCode::kInvalidArgument, "解码 U3VCP 帧失败：数据指针为空");
     }
     if (size < kHeaderSize) {
-        return make_error(ErrorCode::kInternal,
-                          "解码 U3VCP 帧失败：实收 " + std::to_string(size) +
-                              " B，不足固定头长度 " + std::to_string(kHeaderSize) + " B");
+        return make_error(ErrorCode::kInternal, "解码 U3VCP 帧失败：实收 " + std::to_string(size) +
+                                                    " B，不足固定头长度 " +
+                                                    std::to_string(kHeaderSize) + " B");
     }
 
     const std::uint32_t magic = load_u32_le(data);
     if (magic == kEventMagic) {
-        return make_error(ErrorCode::kInternal,
-                          "收到事件通道帧（magic " + hex32(kEventMagic) +
-                              "），控制通道只接受 " + hex32(kMagic));
+        return make_error(ErrorCode::kInternal, "收到事件通道帧（magic " + hex32(kEventMagic) +
+                                                    "），控制通道只接受 " + hex32(kMagic));
     }
 
     auto header_result = decode_header(data, size);
@@ -94,8 +93,8 @@ Result<Frame> decode_frame(const std::uint8_t* data, std::size_t size) {
         return make_error(ErrorCode::kInternal,
                           "U3VCP 帧不完整：头声明 payload " + std::to_string(header.size) +
                               " B，实收只有 " + std::to_string(available) + " B（头 id " +
-                              hex16(header.id) + "，命令 " + command_name(
-                                  static_cast<Command>(header.command)) + "）");
+                              hex16(header.id) + "，命令 " +
+                              command_name(static_cast<Command>(header.command)) + "）");
     }
 
     Frame frame;
@@ -108,16 +107,14 @@ Result<void> validate_ack(const Frame& ack, std::uint16_t expected_id, Command e
     const std::uint16_t status = ack.header.field;
     if (ack.header.command != static_cast<std::uint16_t>(expected_command)) {
         return make_error(ErrorCode::kInternal,
-                          "ACK 命令码不匹配：收到 " +
-                              hex16(ack.header.command) + "（" +
+                          "ACK 命令码不匹配：收到 " + hex16(ack.header.command) + "（" +
                               command_name(static_cast<Command>(ack.header.command)) + "），期望 " +
                               hex16(static_cast<std::uint16_t>(expected_command)) + "（" +
                               command_name(expected_command) + "）");
     }
     if (ack.header.id != expected_id) {
-        return make_error(ErrorCode::kInternal,
-                          "ACK id 不匹配：收到 " + hex16(ack.header.id) + "，期望 " +
-                              hex16(expected_id));
+        return make_error(ErrorCode::kInternal, "ACK id 不匹配：收到 " + hex16(ack.header.id) +
+                                                    "，期望 " + hex16(expected_id));
     }
     if (status != static_cast<std::uint16_t>(Status::kSuccess)) {
         return make_status_error(status, "U3VCP 请求");
@@ -173,8 +170,8 @@ Result<std::vector<std::uint8_t>> encode_write_command(std::uint64_t address,
 
 std::vector<std::uint8_t> encode_ack(Command command, std::uint16_t field, std::uint16_t id,
                                      const std::uint8_t* payload, std::size_t payload_size) {
-    const auto size = static_cast<std::uint16_t>(payload_size > kMaxPayloadSize ? kMaxPayloadSize
-                                                                               : payload_size);
+    const auto size =
+        static_cast<std::uint16_t>(payload_size > kMaxPayloadSize ? kMaxPayloadSize : payload_size);
     std::vector<std::uint8_t> frame(kHeaderSize + size, 0);
     write_header(frame.data(), field, static_cast<std::uint16_t>(command), size, id);
     if (payload != nullptr && size > 0) {
@@ -195,160 +192,160 @@ std::vector<std::uint8_t> encode_pending_ack(std::uint16_t timeout_ms, std::uint
 
 const char* command_name(Command command) noexcept {
     switch (command) {
-        case Command::kReadMemoryCmd:
-            return "READ_MEMORY_CMD";
-        case Command::kReadMemoryAck:
-            return "READ_MEMORY_ACK";
-        case Command::kWriteMemoryCmd:
-            return "WRITE_MEMORY_CMD";
-        case Command::kWriteMemoryAck:
-            return "WRITE_MEMORY_ACK";
-        case Command::kPendingAck:
-            return "PENDING_ACK";
-        case Command::kEventCmd:
-            return "EVENT_CMD";
-        case Command::kEventAck:
-            return "EVENT_ACK";
+    case Command::kReadMemoryCmd:
+        return "READ_MEMORY_CMD";
+    case Command::kReadMemoryAck:
+        return "READ_MEMORY_ACK";
+    case Command::kWriteMemoryCmd:
+        return "WRITE_MEMORY_CMD";
+    case Command::kWriteMemoryAck:
+        return "WRITE_MEMORY_ACK";
+    case Command::kPendingAck:
+        return "PENDING_ACK";
+    case Command::kEventCmd:
+        return "EVENT_CMD";
+    case Command::kEventAck:
+        return "EVENT_ACK";
     }
     return "UNKNOWN";
 }
 
 const char* status_name(Status status) noexcept {
     switch (status) {
-        case Status::kSuccess:
-            return "SUCCESS";
-        case Status::kNotImplemented:
-            return "NOT_IMPLEMENTED";
-        case Status::kInvalidParameter:
-            return "INVALID_PARAMETER";
-        case Status::kInvalidAddress:
-            return "INVALID_ADDRESS";
-        case Status::kWriteProtect:
-            return "WRITE_PROTECT";
-        case Status::kBadAlignment:
-            return "BAD_ALIGNMENT";
-        case Status::kAccessDenied:
-            return "ACCESS_DENIED";
-        case Status::kBusy:
-            return "BUSY";
-        case Status::kMsgTimeout:
-            return "MSG_TIMEOUT";
-        case Status::kInvalidHeader:
-            return "INVALID_HEADER";
-        case Status::kWrongConfig:
-            return "WRONG_CONFIG";
-        case Status::kError:
-            return "ERROR";
-        case Status::kResendNotSupported:
-            return "RESEND_NOT_SUPPORTED";
-        case Status::kDsiEndpointHalted:
-            return "DSI_ENDPOINT_HALTED";
-        case Status::kSiPayloadSizeNotAligned:
-            return "SI_PAYLOAD_SIZE_NOT_ALIGNED";
-        case Status::kSiRegistersInconsistent:
-            return "SI_REGISTERS_INCONSISTENT";
-        case Status::kDataDiscarded:
-            return "DATA_DISCARDED";
-        case Status::kDataOverrun:
-            return "DATA_OVERRUN";
+    case Status::kSuccess:
+        return "SUCCESS";
+    case Status::kNotImplemented:
+        return "NOT_IMPLEMENTED";
+    case Status::kInvalidParameter:
+        return "INVALID_PARAMETER";
+    case Status::kInvalidAddress:
+        return "INVALID_ADDRESS";
+    case Status::kWriteProtect:
+        return "WRITE_PROTECT";
+    case Status::kBadAlignment:
+        return "BAD_ALIGNMENT";
+    case Status::kAccessDenied:
+        return "ACCESS_DENIED";
+    case Status::kBusy:
+        return "BUSY";
+    case Status::kMsgTimeout:
+        return "MSG_TIMEOUT";
+    case Status::kInvalidHeader:
+        return "INVALID_HEADER";
+    case Status::kWrongConfig:
+        return "WRONG_CONFIG";
+    case Status::kError:
+        return "ERROR";
+    case Status::kResendNotSupported:
+        return "RESEND_NOT_SUPPORTED";
+    case Status::kDsiEndpointHalted:
+        return "DSI_ENDPOINT_HALTED";
+    case Status::kSiPayloadSizeNotAligned:
+        return "SI_PAYLOAD_SIZE_NOT_ALIGNED";
+    case Status::kSiRegistersInconsistent:
+        return "SI_REGISTERS_INCONSISTENT";
+    case Status::kDataDiscarded:
+        return "DATA_DISCARDED";
+    case Status::kDataOverrun:
+        return "DATA_OVERRUN";
     }
     return "UNKNOWN";
 }
 
 std::string status_message(std::uint16_t status) {
     switch (static_cast<Status>(status)) {
-        case Status::kSuccess:
-            return "成功";
-        case Status::kNotImplemented:
-            return "设备未实现该命令";
-        case Status::kInvalidParameter:
-            return "请求参数非法";
-        case Status::kInvalidAddress:
-            return "地址无效或该寄存器未实现";
-        case Status::kWriteProtect:
-            return "寄存器写保护";
-        case Status::kBadAlignment:
-            return "访问地址未按 4 字节对齐";
-        case Status::kAccessDenied:
-            return "访问权限不足";
-        case Status::kBusy:
-            return "设备忙，稍后重试";
-        case Status::kMsgTimeout:
-            return "设备侧消息通道超时";
-        case Status::kInvalidHeader:
-            return "帧头非法";
-        case Status::kWrongConfig:
-            return "设备配置不匹配";
-        case Status::kError:
-            return "设备一般错误";
-        case Status::kResendNotSupported:
-            return "设备不支持重发";
-        case Status::kDsiEndpointHalted:
-            return "数据流端点已 halted";
-        case Status::kSiPayloadSizeNotAligned:
-            return "payload 长度未对齐";
-        case Status::kSiRegistersInconsistent:
-            return "SI 寄存器不一致";
-        case Status::kDataDiscarded:
-            return "数据被丢弃";
-        case Status::kDataOverrun:
-            return "数据溢出";
+    case Status::kSuccess:
+        return "成功";
+    case Status::kNotImplemented:
+        return "设备未实现该命令";
+    case Status::kInvalidParameter:
+        return "请求参数非法";
+    case Status::kInvalidAddress:
+        return "地址无效或该寄存器未实现";
+    case Status::kWriteProtect:
+        return "寄存器写保护";
+    case Status::kBadAlignment:
+        return "访问地址未按 4 字节对齐";
+    case Status::kAccessDenied:
+        return "访问权限不足";
+    case Status::kBusy:
+        return "设备忙，稍后重试";
+    case Status::kMsgTimeout:
+        return "设备侧消息通道超时";
+    case Status::kInvalidHeader:
+        return "帧头非法";
+    case Status::kWrongConfig:
+        return "设备配置不匹配";
+    case Status::kError:
+        return "设备一般错误";
+    case Status::kResendNotSupported:
+        return "设备不支持重发";
+    case Status::kDsiEndpointHalted:
+        return "数据流端点已 halted";
+    case Status::kSiPayloadSizeNotAligned:
+        return "payload 长度未对齐";
+    case Status::kSiRegistersInconsistent:
+        return "SI 寄存器不一致";
+    case Status::kDataDiscarded:
+        return "数据被丢弃";
+    case Status::kDataOverrun:
+        return "数据溢出";
     }
     return "未知状态码 " + hex16(status);
 }
 
 StatusCategory categorize_status(std::uint16_t status) noexcept {
     switch (static_cast<Status>(status)) {
-        case Status::kSuccess:
-            return StatusCategory::kSuccess;
-        case Status::kNotImplemented:
-        case Status::kInvalidAddress:
-        case Status::kResendNotSupported:
-            return StatusCategory::kUnsupported;
-        case Status::kWriteProtect:
-        case Status::kAccessDenied:
-            return StatusCategory::kPermission;
-        default:
-            return StatusCategory::kGeneralError;
+    case Status::kSuccess:
+        return StatusCategory::kSuccess;
+    case Status::kNotImplemented:
+    case Status::kInvalidAddress:
+    case Status::kResendNotSupported:
+        return StatusCategory::kUnsupported;
+    case Status::kWriteProtect:
+    case Status::kAccessDenied:
+        return StatusCategory::kPermission;
+    default:
+        return StatusCategory::kGeneralError;
     }
 }
 
 const char* status_category_name(StatusCategory category) noexcept {
     switch (category) {
-        case StatusCategory::kSuccess:
-            return "success";
-        case StatusCategory::kUnsupported:
-            return "unsupported";
-        case StatusCategory::kPermission:
-            return "permission";
-        case StatusCategory::kGeneralError:
-            return "general-error";
+    case StatusCategory::kSuccess:
+        return "success";
+    case StatusCategory::kUnsupported:
+        return "unsupported";
+    case StatusCategory::kPermission:
+        return "permission";
+    case StatusCategory::kGeneralError:
+        return "general-error";
     }
     return "unknown";
 }
 
 ErrorCode error_code_for_status(std::uint16_t status) noexcept {
     switch (categorize_status(status)) {
-        case StatusCategory::kSuccess:
-            return ErrorCode::kOk;
-        case StatusCategory::kUnsupported:
-            return ErrorCode::kNotSupported;
-        case StatusCategory::kPermission:
-            return ErrorCode::kPermissionDenied;
-        case StatusCategory::kGeneralError:
-            break;
+    case StatusCategory::kSuccess:
+        return ErrorCode::kOk;
+    case StatusCategory::kUnsupported:
+        return ErrorCode::kNotSupported;
+    case StatusCategory::kPermission:
+        return ErrorCode::kPermissionDenied;
+    case StatusCategory::kGeneralError:
+        break;
     }
     switch (static_cast<Status>(status)) {
-        case Status::kInvalidParameter:
-        case Status::kBadAlignment:
-        case Status::kSiPayloadSizeNotAligned:
-            return ErrorCode::kInvalidArgument;
-        case Status::kBusy:
-            return ErrorCode::kBusy;
-        case Status::kMsgTimeout:
-            return ErrorCode::kTimeout;
-        default:
-            return ErrorCode::kSdkError;
+    case Status::kInvalidParameter:
+    case Status::kBadAlignment:
+    case Status::kSiPayloadSizeNotAligned:
+        return ErrorCode::kInvalidArgument;
+    case Status::kBusy:
+        return ErrorCode::kBusy;
+    case Status::kMsgTimeout:
+        return ErrorCode::kTimeout;
+    default:
+        return ErrorCode::kSdkError;
     }
 }
 

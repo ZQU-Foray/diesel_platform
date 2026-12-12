@@ -38,6 +38,7 @@ Result<std::vector<U3vDeviceInfo>> U3vControl::enumerate() {
         auto channel = open_libusb_channel(info.bus_number, info.device_address);
         if (!channel.ok()) {
             info.open_error = channel.error().message;
+            info.open_error_code = channel.error().code;
             continue;
         }
         TransportOptions options;
@@ -46,11 +47,13 @@ Result<std::vector<U3vDeviceInfo>> U3vControl::enumerate() {
         auto transport = LibusbRegisterIo::create(std::move(channel.value()), options);
         if (!transport.ok()) {
             info.open_error = transport.error().message;
+            info.open_error_code = transport.error().code;
             continue;
         }
         auto abrm = u3v::read_abrm(*transport.value());
         if (!abrm.ok()) {
             info.open_error = abrm.error().message;
+            info.open_error_code = abrm.error().code;
             continue;
         }
         apply_abrm(info, abrm.value());
@@ -70,8 +73,7 @@ Result<void> U3vControl::attach(std::unique_ptr<BulkChannel> channel, U3vDeviceI
     auto abrm = u3v::read_abrm(*transport.value());
     if (!abrm.ok()) {
         Error error = abrm.error();
-        error.message = "打开相机 " + info.describe() + " 成功，但读取 ABRM 失败：" +
-                        error.message;
+        error.message = "打开相机 " + info.describe() + " 成功，但读取 ABRM 失败：" + error.message;
         return error;
     }
 
@@ -120,19 +122,20 @@ Result<void> U3vControl::open_by_serial(std::string_view serial_number) {
                           "找不到序列号为 " + std::string(serial_number) + " 的 U3V 相机");
     }
     if (matches > 1) {
-        return make_error(ErrorCode::kDeviceAmbiguous,
-                          "序列号 " + std::string(serial_number) + " 匹配到 " +
-                              std::to_string(matches) + " 台相机");
+        return make_error(ErrorCode::kDeviceAmbiguous, "序列号 " + std::string(serial_number) +
+                                                           " 匹配到 " + std::to_string(matches) +
+                                                           " 台相机");
     }
     if (!match->open_error.empty()) {
-        return make_error(ErrorCode::kPermissionDenied,
-                          "相机 " + match->describe() + " 无法打开：" + match->open_error);
+        // 保留枚举阶段的真实错误码：-3 权限、-6 BUSY、-4 设备已拔等不能一律当权限问题。
+        const ErrorCode code = match->open_error_code == ErrorCode::kOk ? ErrorCode::kSdkError
+                                                                        : match->open_error_code;
+        return make_error(code, "相机 " + match->describe() + " 无法打开：" + match->open_error);
     }
     return open(*match);
 }
 
-Result<void> U3vControl::open_by_address(std::uint8_t bus_number,
-                                         std::uint8_t device_address) {
+Result<void> U3vControl::open_by_address(std::uint8_t bus_number, std::uint8_t device_address) {
     U3vDeviceInfo info;
     info.bus_number = bus_number;
     info.device_address = device_address;
@@ -161,8 +164,8 @@ RegisterIo& U3vControl::register_io() {
 Result<std::vector<std::uint8_t>> U3vControl::read_register(std::uint64_t address,
                                                             std::size_t size) {
     if (!transport_) {
-        return make_error(ErrorCode::kNotOpen, "读取寄存器 " + std::to_string(address) +
-                                                   " 失败：相机未打开");
+        return make_error(ErrorCode::kNotOpen,
+                          "读取寄存器 " + std::to_string(address) + " 失败：相机未打开");
     }
     return transport_->read(address, size);
 }
@@ -170,8 +173,8 @@ Result<std::vector<std::uint8_t>> U3vControl::read_register(std::uint64_t addres
 Result<void> U3vControl::write_register(std::uint64_t address, const std::uint8_t* data,
                                         std::size_t size) {
     if (!transport_) {
-        return make_error(ErrorCode::kNotOpen, "写寄存器 " + std::to_string(address) +
-                                                   " 失败：相机未打开");
+        return make_error(ErrorCode::kNotOpen,
+                          "写寄存器 " + std::to_string(address) + " 失败：相机未打开");
     }
     return transport_->write(address, data, size);
 }

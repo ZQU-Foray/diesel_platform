@@ -440,6 +440,31 @@ int run_usb3(const Options& options) {
         return kExitNoDevice;
     }
 
+    // P0：非 root 场景枚举能列出设备，但 iSerialNumber / ABRM 都读不到，serial 与
+    // model 全空。此时没有任何 selector 能选中它，走不到 open()；必须在构造前用
+    // 枚举阶段保留的真实错误（bus/address + LIBUSB_ERROR_*）直接给出 udev 诊断。
+    if (!picked.value().open_error.empty() && picked.value().serial.empty() &&
+        picked.value().user_defined_name.empty() && picked.value().model.empty()) {
+        diesel::platform::Error error = diesel::platform::make_error(
+            picked.value().open_error_code == ErrorCode::kOk ? ErrorCode::kSdkError
+                                                             : picked.value().open_error_code,
+            "USB3 相机 bus " + std::to_string(picked.value().bus_number) + " dev " +
+                std::to_string(picked.value().device_address) + " 无法打开：" +
+                picked.value().open_error);
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3
+        if (error.code == ErrorCode::kPermissionDenied &&
+            error.message.find("USB3 权限诊断") == std::string::npos) {
+            error = diesel::platform::driver::hikvision::detail::append_usb3_permission_hint(
+                std::move(error), diesel::platform::driver::hikvision::detail::usb3_device_node(
+                                      picked.value().bus_number, picked.value().device_address));
+        }
+#endif
+        std::fprintf(stderr, "打开 USB3 相机失败: %s (code=%s vendor=0x%08X)\n",
+                     error.message.c_str(), diesel::platform::to_string(error.code),
+                     static_cast<unsigned>(error.vendor_code));
+        return kExitDriver;
+    }
+
     CameraConfig config;
     config.selector.transport = Transport::kUsb3;
     if (!options.serial.empty()) {
@@ -467,11 +492,10 @@ int run_usb3(const Options& options) {
         diesel::platform::Error error = status.error();
 #if DIESEL_HIKVISION_HAS_NATIVE_USB3
         if (error.code == ErrorCode::kPermissionDenied &&
-            error.message.find(
-                std::string(diesel::platform::driver::hikvision::detail::kUsb3UdevRuleName)) ==
-                std::string::npos) {
+            error.message.find("USB3 权限诊断") == std::string::npos) {
             error = diesel::platform::driver::hikvision::detail::append_usb3_permission_hint(
-                std::move(error), {});
+                std::move(error), diesel::platform::driver::hikvision::detail::usb3_device_node(
+                                      picked.value().bus_number, picked.value().device_address));
         }
 #endif
         std::fprintf(stderr, "打开 USB3 相机失败: %s (code=%s vendor=0x%08X)\n",

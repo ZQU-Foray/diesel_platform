@@ -25,6 +25,19 @@ struct DeviceDescriptor {
     adapted::Transport transport = adapted::Transport::kAny;
     std::uint16_t vendor_id = 0;
     std::uint16_t product_id = 0;
+    /**
+     * @brief USB3 设备在 USB 总线上的位置；`0` 表示未知（非 USB3 或枚举失败）。
+     *
+     * 不能只靠 serial 定位：非 root 场景下枚举可能读不到 iSerialNumber/ABRM，
+     * 此时必须能按 bus/address 直接打开，并把 libusb 的真实错误（-3 权限 /
+     * -6 BUSY）原样带给现场。位置随插拔变化，只作为兜底，不作为稳定标识。
+     */
+    std::uint8_t bus_number = 0;
+    std::uint8_t device_address = 0;
+    /// @brief 枚举阶段打开失败的真实原因；为空表示该条目可正常打开。
+    std::string open_error;
+    /// @brief 枚举阶段打开失败的原始错误码（`kOk` 表示可打开）；决定是否补 udev 提示。
+    ErrorCode open_error_code = ErrorCode::kOk;
     std::string ip_address;
     /**
      * @brief GigE 记录里的 `nNetExport`（导出网卡索引）；`-1` 表示非 GigE 或未知。
@@ -33,7 +46,7 @@ struct DeviceDescriptor {
      * 只在 `camera.net_export` 有值时参与过滤，见 `camera.cpp` 的 `matches_net_export()`。
      */
     std::int64_t net_export = -1;
-    /// 在该传输层枚举结果中的下标，仅用于诊断；匹配一律按 serial。
+    /// 在该传输层枚举结果中的下标，仅用于诊断；匹配按 serial，serial 为空时按 bus/address。
     std::uint32_t index = 0;
 };
 

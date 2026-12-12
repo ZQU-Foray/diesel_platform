@@ -82,8 +82,7 @@ class U3vControl {
     Result<std::vector<std::uint8_t>> read_register(std::uint64_t address, std::size_t size);
 
     /// @brief 写寄存器（指针版本）；大块写在内部切片。
-    Result<void> write_register(std::uint64_t address, const std::uint8_t* data,
-                                std::size_t size);
+    Result<void> write_register(std::uint64_t address, const std::uint8_t* data, std::size_t size);
 
     /// @brief 写寄存器（vector 便捷版本）。
     Result<void> write_register(std::uint64_t address, const std::vector<std::uint8_t>& data);

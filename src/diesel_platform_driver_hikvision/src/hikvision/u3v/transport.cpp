@@ -29,30 +29,30 @@ std::string hex64(std::uint64_t value) {
 /// libusb 返回码 → 平台错误码；`opening` 区分「打开时找不到设备」与「传输中断开」。
 ErrorCode map_libusb_error(int rc, bool opening) noexcept {
     switch (rc) {
-        case LIBUSB_ERROR_NO_DEVICE:
-            return opening ? ErrorCode::kDeviceNotFound : ErrorCode::kDisconnected;
-        case LIBUSB_ERROR_NOT_FOUND:
-            return ErrorCode::kDeviceNotFound;
-        case LIBUSB_ERROR_ACCESS:
-            return ErrorCode::kPermissionDenied;
-        case LIBUSB_ERROR_BUSY:
-            return ErrorCode::kBusy;
-        case LIBUSB_ERROR_TIMEOUT:
-            return ErrorCode::kTimeout;
-        case LIBUSB_ERROR_OVERFLOW:
-            return ErrorCode::kFrameTooLarge;
-        case LIBUSB_ERROR_NO_MEM:
-            return ErrorCode::kInternal;
-        case LIBUSB_ERROR_PIPE:
-            return ErrorCode::kInternal;
-        default:
-            return ErrorCode::kSdkError;
+    case LIBUSB_ERROR_NO_DEVICE:
+        return opening ? ErrorCode::kDeviceNotFound : ErrorCode::kDisconnected;
+    case LIBUSB_ERROR_NOT_FOUND:
+        return ErrorCode::kDeviceNotFound;
+    case LIBUSB_ERROR_ACCESS:
+        return ErrorCode::kPermissionDenied;
+    case LIBUSB_ERROR_BUSY:
+        return ErrorCode::kBusy;
+    case LIBUSB_ERROR_TIMEOUT:
+        return ErrorCode::kTimeout;
+    case LIBUSB_ERROR_OVERFLOW:
+        return ErrorCode::kFrameTooLarge;
+    case LIBUSB_ERROR_NO_MEM:
+        return ErrorCode::kInternal;
+    case LIBUSB_ERROR_PIPE:
+        return ErrorCode::kInternal;
+    default:
+        return ErrorCode::kSdkError;
     }
 }
 
 Error libusb_failure(int rc, const std::string& action, bool opening = false) {
-    std::string message = action + "失败：" + libusb_error_name(rc) + "（" +
-                          std::to_string(rc) + "）";
+    std::string message =
+        action + "失败：" + libusb_error_name(rc) + "（" + std::to_string(rc) + "）";
     if (rc == LIBUSB_ERROR_ACCESS) {
         message += "；检查 udev 规则（可选执行 scripts/install_usb3_permissions.sh）与设备占用";
     } else if (rc == LIBUSB_ERROR_BUSY) {
@@ -84,6 +84,23 @@ struct U3vInterface {
     bool found = false;
 };
 
+/// @brief 清除控制接口两条 bulk 端点的 halt 状态；返回第一个非零 libusb 返回码。
+///
+/// claim 之后端点可能因上一次异常传输/切换 alt 残留 halt；这里显式清理一次再
+/// 交给 `LibusbBulkChannel`。真机 probe5 证明 clear_halt 可立即恢复被
+/// SET_INTERFACE 打挂的端点，且对正常端点返回 0。
+int clear_endpoint_halt(libusb_device_handle* handle, const U3vInterface& control) {
+    int first_error = 0;
+    const std::uint8_t endpoints[2] = {control.endpoints.out, control.endpoints.in};
+    for (const std::uint8_t endpoint : endpoints) {
+        const int rc = libusb_clear_halt(handle, endpoint);
+        if (rc != 0 && first_error == 0) {
+            first_error = rc;
+        }
+    }
+    return first_error;
+}
+
 U3vInterface find_u3v_control_interface(const libusb_config_descriptor& config) {
     U3vInterface fallback;
     for (int i = 0; i < config.bNumInterfaces; ++i) {
@@ -100,8 +117,7 @@ U3vInterface find_u3v_control_interface(const libusb_config_descriptor& config) 
                     LIBUSB_TRANSFER_TYPE_BULK) {
                     continue;
                 }
-                if ((endpoint.bEndpointAddress & LIBUSB_ENDPOINT_DIR_MASK) ==
-                    LIBUSB_ENDPOINT_IN) {
+                if ((endpoint.bEndpointAddress & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_IN) {
                     if (pair.in == 0) {
                         pair.in = endpoint.bEndpointAddress;
                     }
@@ -177,10 +193,9 @@ class LibusbBulkChannel final : public BulkChannel {
             return make_error(ErrorCode::kInvalidArgument, "libusb 发送失败：空数据");
         }
         int transferred = 0;
-        const int rc = libusb_bulk_transfer(handle_, out_endpoint_,
-                                            const_cast<unsigned char*>(data),
-                                            static_cast<int>(size), &transferred,
-                                            static_cast<unsigned int>(timeout_ms));
+        const int rc = libusb_bulk_transfer(
+            handle_, out_endpoint_, const_cast<unsigned char*>(data), static_cast<int>(size),
+            &transferred, static_cast<unsigned int>(timeout_ms));
         if (rc != 0) {
             return libusb_failure(rc, "bulk OUT 发送 U3VCP 请求");
         }
@@ -199,9 +214,9 @@ class LibusbBulkChannel final : public BulkChannel {
             return make_error(ErrorCode::kInvalidArgument, "libusb 接收失败：缓冲区为空");
         }
         int transferred = 0;
-        const int rc = libusb_bulk_transfer(handle_, in_endpoint_, buffer,
-                                            static_cast<int>(capacity), &transferred,
-                                            static_cast<unsigned int>(timeout_ms));
+        const int rc =
+            libusb_bulk_transfer(handle_, in_endpoint_, buffer, static_cast<int>(capacity),
+                                 &transferred, static_cast<unsigned int>(timeout_ms));
         if (rc != 0) {
             return libusb_failure(rc, "bulk IN 接收 U3VCP 应答");
         }
@@ -242,23 +257,22 @@ LibusbRegisterIo::LibusbRegisterIo(std::unique_ptr<BulkChannel> channel, Transpo
 
 LibusbRegisterIo::~LibusbRegisterIo() = default;
 
-Result<std::unique_ptr<LibusbRegisterIo>> LibusbRegisterIo::create(
-    std::unique_ptr<BulkChannel> channel, TransportOptions options) {
+Result<std::unique_ptr<LibusbRegisterIo>>
+LibusbRegisterIo::create(std::unique_ptr<BulkChannel> channel, TransportOptions options) {
     if (!channel) {
-        return make_error(ErrorCode::kInvalidArgument,
-                          "创建 U3V 传输失败：BulkChannel 为空");
+        return make_error(ErrorCode::kInvalidArgument, "创建 U3V 传输失败：BulkChannel 为空");
     }
     const std::uint8_t out = channel->out_endpoint();
     const std::uint8_t in = channel->in_endpoint();
     if ((out & LIBUSB_ENDPOINT_DIR_MASK) != 0) {
-        return make_error(ErrorCode::kInvalidArgument,
-                          "创建 U3V 传输失败：OUT 端点 " + format_hex(out, 2) +
-                              " 带 IN 方向位（bit7），拒绝反向端点");
+        return make_error(ErrorCode::kInvalidArgument, "创建 U3V 传输失败：OUT 端点 " +
+                                                           format_hex(out, 2) +
+                                                           " 带 IN 方向位（bit7），拒绝反向端点");
     }
     if ((in & LIBUSB_ENDPOINT_DIR_MASK) == 0) {
-        return make_error(ErrorCode::kInvalidArgument,
-                          "创建 U3V 传输失败：IN 端点 " + format_hex(in, 2) +
-                              " 缺少 IN 方向位（bit7），拒绝反向端点");
+        return make_error(ErrorCode::kInvalidArgument, "创建 U3V 传输失败：IN 端点 " +
+                                                           format_hex(in, 2) +
+                                                           " 缺少 IN 方向位（bit7），拒绝反向端点");
     }
     if (out == in) {
         return make_error(ErrorCode::kInvalidArgument,
@@ -269,8 +283,8 @@ Result<std::unique_ptr<LibusbRegisterIo>> LibusbRegisterIo::create(
                           "创建 U3V 传输失败：端点 0 是控制端点，不能承载 U3VCP bulk 事务");
     }
 
-    auto transport = std::unique_ptr<LibusbRegisterIo>(
-        new LibusbRegisterIo(std::move(channel), options));
+    auto transport =
+        std::unique_ptr<LibusbRegisterIo>(new LibusbRegisterIo(std::move(channel), options));
     return transport;
 }
 
@@ -353,13 +367,12 @@ Result<Frame> LibusbRegisterIo::transact(Command expected_ack, std::vector<std::
                 continue;
             }
             if (is_command_code(frame.header.command)) {
-                return make_error(
-                    ErrorCode::kInternal,
-                    "端点方向错误：在 IN 端点 " + format_hex(channel_->in_endpoint(), 2) +
-                        " 收到请求帧 " +
-                        command_name(static_cast<Command>(frame.header.command)) + "（id " +
-                        format_hex(frame.header.id, 4) +
-                        "）；检查 bulk IN/OUT 端点是否接反");
+                return make_error(ErrorCode::kInternal,
+                                  "端点方向错误：在 IN 端点 " +
+                                      format_hex(channel_->in_endpoint(), 2) + " 收到请求帧 " +
+                                      command_name(static_cast<Command>(frame.header.command)) +
+                                      "（id " + format_hex(frame.header.id, 4) +
+                                      "）；检查 bulk IN/OUT 端点是否接反");
             }
             if (frame.header.id != request_id) {
                 // 上一个请求的迟到 ACK 或串话：丢弃后继续收，不计入命令重试。
@@ -378,7 +391,6 @@ Result<Frame> LibusbRegisterIo::transact(Command expected_ack, std::vector<std::
             }
             return frame;
         }
-
     }
 
     std::string message(context);
@@ -412,17 +424,17 @@ Result<std::vector<std::uint8_t>> LibusbRegisterIo::read_once(std::uint64_t addr
     if (!encoded.ok()) {
         return encoded.error();
     }
-    const std::string context = "读取寄存器 " + hex64(address) + "（" + std::to_string(size) + " B）";
+    const std::string context =
+        "读取寄存器 " + hex64(address) + "（" + std::to_string(size) + " B）";
     auto frame = transact(Command::kReadMemoryAck, std::move(encoded.value()), request_id, context);
     if (!frame.ok()) {
         return frame.error();
     }
     const std::vector<std::uint8_t>& payload = frame.value().payload;
     if (payload.size() != size) {
-        return make_error(ErrorCode::kInternal,
-                          context + "失败：READ_MEMORY_ACK payload 为 " +
-                              std::to_string(payload.size()) + " B，与请求 " +
-                              std::to_string(size) + " B 不符");
+        return make_error(ErrorCode::kInternal, context + "失败：READ_MEMORY_ACK payload 为 " +
+                                                    std::to_string(payload.size()) + " B，与请求 " +
+                                                    std::to_string(size) + " B 不符");
     }
     return payload;
 }
@@ -450,28 +462,28 @@ Result<void> LibusbRegisterIo::write_once(std::uint64_t address, const std::uint
         return encoded.error();
     }
     const std::string context = "写寄存器 " + hex64(address) + "（" + std::to_string(size) + " B）";
-    auto frame = transact(Command::kWriteMemoryAck, std::move(encoded.value()), request_id, context);
+    auto frame =
+        transact(Command::kWriteMemoryAck, std::move(encoded.value()), request_id, context);
     if (!frame.ok()) {
         return frame.error();
     }
     const std::vector<std::uint8_t>& payload = frame.value().payload;
     if (payload.size() < kWriteAckPayloadSize) {
-        return make_error(ErrorCode::kInternal,
-                          context + "失败：WRITE_MEMORY_ACK payload 只有 " +
-                              std::to_string(payload.size()) + " B，期望至少 " +
-                              std::to_string(kWriteAckPayloadSize) + " B");
+        return make_error(ErrorCode::kInternal, context + "失败：WRITE_MEMORY_ACK payload 只有 " +
+                                                    std::to_string(payload.size()) +
+                                                    " B，期望至少 " +
+                                                    std::to_string(kWriteAckPayloadSize) + " B");
     }
     const std::uint16_t written = load_u16_le(payload.data() + 2);
     if (written != size16) {
-        return make_error(ErrorCode::kInternal,
-                          context + "失败：设备报告写入 " + std::to_string(written) + " B，期望 " +
-                              std::to_string(size16) + " B");
+        return make_error(ErrorCode::kInternal, context + "失败：设备报告写入 " +
+                                                    std::to_string(written) + " B，期望 " +
+                                                    std::to_string(size16) + " B");
     }
     return Result<void>::success();
 }
 
-Result<std::vector<std::uint8_t>> LibusbRegisterIo::read(std::uint64_t address,
-                                                         std::size_t size) {
+Result<std::vector<std::uint8_t>> LibusbRegisterIo::read(std::uint64_t address, std::size_t size) {
     if (size == 0) {
         return std::vector<std::uint8_t>{};
     }
@@ -493,9 +505,8 @@ Result<std::vector<std::uint8_t>> LibusbRegisterIo::read(std::uint64_t address,
             Error error = part.error();
             error.message = "读取寄存器 " + hex64(address) + " 共 " + std::to_string(size) +
                             " B 失败（第 " + std::to_string(index + 1) + "/" +
-                            std::to_string(chunks.size()) + " 片，偏移 " +
-                            hex64(address + offset) + "，长度 " + std::to_string(chunk) +
-                            " B）：" + error.message;
+                            std::to_string(chunks.size()) + " 片，偏移 " + hex64(address + offset) +
+                            "，长度 " + std::to_string(chunk) + " B）：" + error.message;
             return error;
         }
         result.insert(result.end(), part.value().begin(), part.value().end());
@@ -523,9 +534,8 @@ Result<void> LibusbRegisterIo::write(std::uint64_t address, const std::uint8_t* 
             Error error = part.error();
             error.message = "写寄存器 " + hex64(address) + " 共 " + std::to_string(size) +
                             " B 失败（第 " + std::to_string(index + 1) + "/" +
-                            std::to_string(chunks.size()) + " 片，偏移 " +
-                            hex64(address + offset) + "，长度 " + std::to_string(chunk) +
-                            " B）：" + error.message;
+                            std::to_string(chunks.size()) + " 片，偏移 " + hex64(address + offset) +
+                            "，长度 " + std::to_string(chunk) + " B）：" + error.message;
             return error;
         }
         offset += chunk;
@@ -546,8 +556,8 @@ std::uint16_t LibusbRegisterIo::current_request_id() const noexcept {
 }
 
 std::string U3vDeviceInfo::describe() const {
-    std::string text = "bus " + std::to_string(bus_number) + " dev " +
-                       std::to_string(device_address);
+    std::string text =
+        "bus " + std::to_string(bus_number) + " dev " + std::to_string(device_address);
     const std::string& model = model_name.empty() ? product : model_name;
     if (!model.empty()) {
         text += " " + model;
@@ -612,7 +622,10 @@ Result<std::vector<U3vDeviceInfo>> enumerate_libusb_devices() {
         rc = libusb_open(device, &handle);
         if (rc != 0 || handle == nullptr) {
             // 权限不足/被占用：仍返回条目，让上层给出可读错误而不是「找不到设备」。
-            info.open_error = libusb_failure(rc, "打开 USB 设备", true).message;
+            // 错误码必须一起保留：-3 才是权限（要补 udev 提示），-6 BUSY 不是。
+            const Error failure = libusb_failure(rc, "打开 USB 设备", true);
+            info.open_error = failure.message;
+            info.open_error_code = failure.code;
             found.push_back(std::move(info));
             continue;
         }
@@ -655,10 +668,10 @@ Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number
     if (target == nullptr) {
         libusb_free_device_list(devices, 1);
         libusb_exit(context);
-        return make_error(ErrorCode::kDeviceNotFound,
-                          "找不到 USB 设备 bus " + std::to_string(bus_number) + " dev " +
-                              std::to_string(device_address) +
-                              "；设备可能已拔出或地址变化，请重新枚举");
+        return make_error(ErrorCode::kDeviceNotFound, "找不到 USB 设备 bus " +
+                                                          std::to_string(bus_number) + " dev " +
+                                                          std::to_string(device_address) +
+                                                          "；设备可能已拔出或地址变化，请重新枚举");
     }
 
     libusb_device_descriptor device_descriptor{};
@@ -667,11 +680,11 @@ Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number
         device_descriptor.idProduct != kProductU3vCamera) {
         libusb_free_device_list(devices, 1);
         libusb_exit(context);
-        return make_error(ErrorCode::kNotSupported,
-                          "USB 设备 bus " + std::to_string(bus_number) + " dev " +
-                              std::to_string(device_address) + " 不是 U3V 相机（期望 " +
-                              format_hex(kVendorHikvision, 4) + ":" +
-                              format_hex(kProductU3vCamera, 4) + "）");
+        return make_error(ErrorCode::kNotSupported, "USB 设备 bus " + std::to_string(bus_number) +
+                                                        " dev " + std::to_string(device_address) +
+                                                        " 不是 U3V 相机（期望 " +
+                                                        format_hex(kVendorHikvision, 4) + ":" +
+                                                        format_hex(kProductU3vCamera, 4) + "）");
     }
 
     libusb_device_handle* handle = nullptr;
@@ -679,8 +692,10 @@ Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number
     if (rc != 0 || handle == nullptr) {
         libusb_free_device_list(devices, 1);
         libusb_exit(context);
-        return libusb_failure(rc, "打开 USB 设备 bus " + std::to_string(bus_number) + " dev " +
-                                      std::to_string(device_address), true);
+        return libusb_failure(rc,
+                              "打开 USB 设备 bus " + std::to_string(bus_number) + " dev " +
+                                  std::to_string(device_address),
+                              true);
     }
 
     libusb_config_descriptor* config = nullptr;
@@ -712,12 +727,23 @@ Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number
         libusb_exit(context);
         return libusb_failure(rc, "claim 控制接口 " + std::to_string(control.number));
     }
-    // alt 0 通常是默认值；alt-settings=no 的设备可能不支持该请求，失败不致命。
-    libusb_set_interface_alt_setting(handle, static_cast<int>(control.number), 0);
+    // 真机证据（.dsh-tmp/hil-20261212/probe4.log、probe5.log）：claim 之后无条件
+    // 调 libusb_set_interface_alt_setting(iface, 0) 虽然 rc=0，却会让该接口的两条
+    // bulk 端点进入 halt，下一次 bulk OUT 必报 LIBUSB_ERROR_IO；clear_halt 立即恢复，
+    // 再发 SET_INTERFACE 又失败。U3V 控制接口本来就工作在 alt 0，claim 不会改 alt
+    // setting，因此这里不发 SET_INTERFACE（alt_setting_change_required() 只在目标
+    // alt 与当前不同时才为真；本机 libusb 1.0.x 没有 get_interface_alt_setting，
+    // 无法查询当前 alt，也说明我们没有任何需要切 alt 的路径）。
+    const int halt_error = clear_endpoint_halt(handle, control);
+    if (halt_error != 0) {
+        libusb_close(handle);
+        libusb_exit(context);
+        return libusb_failure(halt_error, "清理控制接口 bulk 端点的 halt 状态");
+    }
 
-    std::unique_ptr<BulkChannel> channel(new LibusbBulkChannel(
-        context, handle, static_cast<int>(control.number), control.endpoints.out,
-        control.endpoints.in));
+    std::unique_ptr<BulkChannel> channel(
+        new LibusbBulkChannel(context, handle, static_cast<int>(control.number),
+                              control.endpoints.out, control.endpoints.in));
     return channel;
 }
 

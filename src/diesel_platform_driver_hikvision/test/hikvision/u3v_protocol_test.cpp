@@ -69,7 +69,17 @@ TEST(u3vProtocol, DecodeFrameRoundtripAndLengthChecks) {
     EXPECT_EQ(decoded.value().header.size, 11);
     // WRITE_CMD 的 payload = 8 B 地址 + 数据，地址按小端展开。
     const std::vector<std::uint8_t> expected_payload = bytes_of({
-        0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03,
+        0x44,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x02,
+        0x03,
     });
     EXPECT_EQ(decoded.value().payload, expected_payload);
 
@@ -85,7 +95,18 @@ TEST(u3vProtocol, DecodeFrameRoundtripAndLengthChecks) {
 
 TEST(u3vProtocol, DecodeRejectsBadMagicAndEventChannel) {
     std::vector<std::uint8_t> wrong_magic = bytes_of({
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x00, 0x20,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x40,
+        0x00,
+        0x08,
+        0x00,
+        0x00,
+        0x00,
+        0x20,
     });
     auto rejected = decode_frame(wrong_magic.data(), wrong_magic.size());
     ASSERT_FALSE(rejected.ok());
@@ -105,8 +126,7 @@ TEST(u3vProtocol, DecodeRejectsBadMagicAndEventChannel) {
 
 TEST(u3vProtocol, AckStatusLivesAtOffset4AndValidation) {
     const std::vector<std::uint8_t> payload = bytes_of({0x11, 0x22, 0x33, 0x44});
-    auto ack = encode_ack(Command::kReadMemoryAck, 0x0000, 0x2000, payload.data(),
-                          payload.size());
+    auto ack = encode_ack(Command::kReadMemoryAck, 0x0000, 0x2000, payload.data(), payload.size());
 
     // ACK 的 status 在 offset 4（不是 offset 6）；offset 6 是应答命令码。
     EXPECT_EQ(ack[4], 0x00);

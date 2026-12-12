@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "hikvision/u3v/abrm.hpp"
-#include "hikvision/u3v/protocol.hpp"  // store_u32_le / store_u64_le
+#include "hikvision/u3v/protocol.hpp" // store_u32_le / store_u64_le
 #include "hikvision/u3v/register_io.hpp"
 
 namespace diesel::platform::driver::hikvision::u3v {
@@ -34,8 +34,7 @@ class FakeRegisterIo final : public RegisterIo {
         return bytes;
     }
 
-    Result<void> write(std::uint64_t address, const std::uint8_t* data,
-                       std::size_t size) override {
+    Result<void> write(std::uint64_t address, const std::uint8_t* data, std::size_t size) override {
         map[address].assign(data, data + size);
         return Result<void>::success();
     }

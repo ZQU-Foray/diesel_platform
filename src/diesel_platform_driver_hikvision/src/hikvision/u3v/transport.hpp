@@ -46,6 +46,18 @@ inline constexpr std::uint8_t kDefaultBulkOutEndpoint = 0x01;
 /// @brief 控制接口 bulk IN 端点（实测）。
 inline constexpr std::uint8_t kDefaultBulkInEndpoint = 0x81;
 
+/**
+ * @brief 是否需要发 SET_INTERFACE：只有目标 alt 与当前 alt 不同才需要。
+ *
+ * 真机证据（.dsh-tmp/hil-20261212/probe4.log、probe5.log）：对本来就是 alt 0 的
+ * 设备发 `libusb_set_interface_alt_setting(iface, 0)` 会返回 0，但随后该接口的
+ * bulk OUT/IN 全部进入 halt，下一次 bulk OUT 必报 LIBUSB_ERROR_IO。打开路径因此
+ * 从不调用该请求；本函数把「同 alt 不切换」这条规则留成可单测的表达式。
+ */
+inline constexpr bool alt_setting_change_required(int current_alt, int target_alt) noexcept {
+    return current_alt != target_alt;
+}
+
 /// @brief 单次 U3VCP READ 的 payload 硬上限：1500 B（1024/1500 实测成功，2048 必 wedge）。
 inline constexpr std::uint16_t kSingleReadLimit = 1500;
 /// @brief 接收缓冲上限：12 B 头 + 1500 B payload + 余量；超过即视为异常帧。
@@ -157,8 +169,7 @@ class LibusbRegisterIo final : public RegisterIo {
     Result<std::vector<std::uint8_t>> read(std::uint64_t address, std::size_t size) override;
 
     /// @brief 写一段寄存器；大于上限时按 4 B 对齐切片，顺序发送。
-    Result<void> write(std::uint64_t address, const std::uint8_t* data,
-                       std::size_t size) override;
+    Result<void> write(std::uint64_t address, const std::uint8_t* data, std::size_t size) override;
 
     /**
      * @brief 单次事务读（不分片），供 golden 交互与 wedge 防护测试。
@@ -228,6 +239,13 @@ struct U3vDeviceInfo {
     bool abrm_readable = false;
     /// @brief 打开/读 ABRM 失败的可读原因；成功时为空。
     std::string open_error;
+    /**
+     * @brief 打开失败的原始错误码（`kOk` 表示可打开）。
+     *
+     * 必须保留 libusb 的真实归类（`kPermissionDenied` / `kBusy` / `kDisconnected`），
+     * 上层据此决定是否补 udev 提示：BUSY 是占用不是权限，不能误报成 udev 问题。
+     */
+    ErrorCode open_error_code = ErrorCode::kOk;
 
     /// @brief 用于日志的一行描述：bus/address、型号、序列号。
     std::string describe() const;

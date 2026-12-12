@@ -12,8 +12,7 @@ namespace {
 
 std::string hex_addr(std::uint64_t address) {
     std::array<char, 24> buffer{};
-    std::snprintf(buffer.data(), buffer.size(), "0x%llx",
-                  static_cast<unsigned long long>(address));
+    std::snprintf(buffer.data(), buffer.size(), "0x%llx", static_cast<unsigned long long>(address));
     return std::string(buffer.data());
 }
 
@@ -24,8 +23,8 @@ std::string decode_fixed_string(const std::vector<std::uint8_t>& bytes) {
         ++length;
     }
     std::string text(reinterpret_cast<const char*>(bytes.data()), length);
-    while (!text.empty() &&
-           (text.back() == ' ' || text.back() == '\r' || text.back() == '\n' || text.back() == '\t')) {
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\r' || text.back() == '\n' ||
+                             text.back() == '\t')) {
         text.pop_back();
     }
     return text;
@@ -33,9 +32,8 @@ std::string decode_fixed_string(const std::vector<std::uint8_t>& bytes) {
 
 Error wrap_required_failure(const AbrmFieldSpec& field, const Error& cause) {
     return make_error(cause.code,
-                      std::string("读取 ABRM 字段 ") + field.chinese_name + "（" +
-                          field.name + " @ " + hex_addr(field.address) + "）失败：" +
-                          cause.message,
+                      std::string("读取 ABRM 字段 ") + field.chinese_name + "（" + field.name +
+                          " @ " + hex_addr(field.address) + "）失败：" + cause.message,
                       cause.vendor_code);
 }
 
@@ -57,8 +55,8 @@ const AbrmFieldSpec* abrm_fields() noexcept {
          kAbrmManifestAddressAddress, kAbrmManifestAddressSize, false},
         {"SBRMAddress", "SBRM 地址", AbrmFieldId::kSbrmAddress, kAbrmSbrmAddressAddress,
          kAbrmSbrmAddressSize, false},
-        {"HeartbeatTimeout", "心跳超时", AbrmFieldId::kHeartbeatTimeout, kAbrmHeartbeatTimeoutAddress,
-         kAbrmHeartbeatTimeoutSize, false},
+        {"HeartbeatTimeout", "心跳超时", AbrmFieldId::kHeartbeatTimeout,
+         kAbrmHeartbeatTimeoutAddress, kAbrmHeartbeatTimeoutSize, false},
     };
     return kFields;
 }
@@ -109,62 +107,60 @@ Result<AbrmFields> read_abrm(RegisterIo& io) {
         }
 
         switch (spec.id) {
-            case AbrmFieldId::kGencpVersion: {
-                fields.gencp_version = load_u32_le(bytes.data());
-                if (!gencp_version_supported(fields.gencp_version)) {
-                    return make_error(ErrorCode::kNotSupported,
-                                      "设备 GenCP 版本 " +
-                                          gencp_version_string(fields.gencp_version) +
-                                          " 低于本实现要求的 " +
-                                          gencp_version_string(kMinGencpVersion) +
-                                          "，无法使用 U3VCP 读写寄存器");
-                }
-                break;
+        case AbrmFieldId::kGencpVersion: {
+            fields.gencp_version = load_u32_le(bytes.data());
+            if (!gencp_version_supported(fields.gencp_version)) {
+                return make_error(ErrorCode::kNotSupported,
+                                  "设备 GenCP 版本 " + gencp_version_string(fields.gencp_version) +
+                                      " 低于本实现要求的 " +
+                                      gencp_version_string(kMinGencpVersion) +
+                                      "，无法使用 U3VCP 读写寄存器");
             }
-            case AbrmFieldId::kModelName: {
-                fields.model_name = decode_fixed_string(bytes);
-                if (fields.model_name.empty()) {
-                    return make_error(ErrorCode::kInternal,
-                                      "ABRM ModelName（0x44）为空，设备可能未正确初始化");
-                }
-                break;
+            break;
+        }
+        case AbrmFieldId::kModelName: {
+            fields.model_name = decode_fixed_string(bytes);
+            if (fields.model_name.empty()) {
+                return make_error(ErrorCode::kInternal,
+                                  "ABRM ModelName（0x44）为空，设备可能未正确初始化");
             }
-            case AbrmFieldId::kFamilyName:
-                fields.family_name = decode_fixed_string(bytes);
-                break;
-            case AbrmFieldId::kSerialNumber: {
-                fields.serial_number = decode_fixed_string(bytes);
-                if (fields.serial_number.empty()) {
-                    return make_error(ErrorCode::kInternal,
-                                      "ABRM SerialNumber（0x144）为空，无法唯一标识设备");
-                }
-                break;
+            break;
+        }
+        case AbrmFieldId::kFamilyName:
+            fields.family_name = decode_fixed_string(bytes);
+            break;
+        case AbrmFieldId::kSerialNumber: {
+            fields.serial_number = decode_fixed_string(bytes);
+            if (fields.serial_number.empty()) {
+                return make_error(ErrorCode::kInternal,
+                                  "ABRM SerialNumber（0x144）为空，无法唯一标识设备");
             }
-            case AbrmFieldId::kResponseTime: {
-                const std::uint32_t response_time = load_u32_le(bytes.data());
-                // 0 表示设备未声明；退回规范默认 300 ms（实测值），避免超时退化为 0。
-                fields.response_time_ms =
-                    response_time == 0 ? kDefaultResponseTimeMs : response_time;
-                break;
+            break;
+        }
+        case AbrmFieldId::kResponseTime: {
+            const std::uint32_t response_time = load_u32_le(bytes.data());
+            // 0 表示设备未声明；退回规范默认 300 ms（实测值），避免超时退化为 0。
+            fields.response_time_ms = response_time == 0 ? kDefaultResponseTimeMs : response_time;
+            break;
+        }
+        case AbrmFieldId::kManifestAddress: {
+            const std::uint64_t manifest = load_u64_le(bytes.data());
+            // 0 表示设备未声明 manifest 地址：沿用规范默认 0x60000（t1 实测值）。
+            if (manifest != 0) {
+                fields.manifest_address = manifest;
             }
-            case AbrmFieldId::kManifestAddress: {
-                const std::uint64_t manifest = load_u64_le(bytes.data());
-                // 0 表示设备未声明 manifest 地址：沿用规范默认 0x60000（t1 实测值）。
-                if (manifest != 0) {
-                    fields.manifest_address = manifest;
-                }
-                break;
+            break;
+        }
+        case AbrmFieldId::kSbrmAddress: {
+            const std::uint64_t sbrm = load_u64_le(bytes.data());
+            if (sbrm != 0) {
+                fields.sbrm_address = sbrm;
             }
-            case AbrmFieldId::kSbrmAddress: {
-                const std::uint64_t sbrm = load_u64_le(bytes.data());
-                if (sbrm != 0) {
-                    fields.sbrm_address = sbrm;
-                }
-                break;
-            }
-            case AbrmFieldId::kHeartbeatTimeout:
-                fields.heartbeat_timeout_ms = load_u32_le(bytes.data());
-                break;
+            break;
+        }
+        case AbrmFieldId::kHeartbeatTimeout:
+            fields.heartbeat_timeout_ms = load_u32_le(bytes.data());
+            break;
         }
     }
 

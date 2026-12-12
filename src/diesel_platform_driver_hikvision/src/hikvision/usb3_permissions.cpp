@@ -51,12 +51,17 @@ std::string reload_command() {
     return "     sudo udevadm control --reload-rules && sudo udevadm trigger\n";
 }
 
+/// @brief 节点名；调用方不知道具体设备时给可读占位，避免拼出「设备节点  不存在」。
+std::string node_label(const Usb3NodePermission& probe) {
+    return probe.device_node.empty() ? std::string("（未知节点）") : probe.device_node;
+}
+
 /// @brief 提示里的一行现状：节点、权限位、属组、用户组成员资格。
 std::string describe_state(const Usb3NodePermission& probe) {
     if (!probe.node_exists) {
-        return "设备节点 " + probe.device_node + " 不存在";
+        return "设备节点 " + node_label(probe) + " 不存在";
     }
-    std::string text = "设备节点 " + probe.device_node + " 权限 " + octal_mode(probe.mode);
+    std::string text = "设备节点 " + node_label(probe) + " 权限 " + octal_mode(probe.mode);
     text += probe.group_is_plugdev ? "，属组 plugdev" : "，属组不是 plugdev";
     text += probe.user_in_plugdev ? "，当前用户在 plugdev 组" : "，当前用户不在 plugdev 组";
     text += is_writable(probe) ? "，可写" : "，不可写";
@@ -80,7 +85,7 @@ Usb3PermissionReport make_usb3_permission_report(const Usb3NodePermission& probe
 
     std::string hint;
     if (!probe.node_exists) {
-        hint = "USB3 相机设备节点 " + probe.device_node +
+        hint = "USB3 相机设备节点 " + node_label(probe) +
                " 不存在：先确认相机已插入并上电（lsusb -d 2bdf:0001）；"
                "插好后若仍打不开，按下面两步补齐权限。\n";
     } else {

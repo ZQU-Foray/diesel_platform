@@ -42,14 +42,37 @@ class FakeRegisterIo final : public u3v::RegisterIo {
             return Result<void>::failure(
                 make_error(ErrorCode::kInvalidArgument, "写入数据指针为空"));
         }
+        writes_.push_back({address, std::vector<std::uint8_t>(data, data + size)});
         for (std::size_t offset = 0; offset < size; ++offset) {
             memory_[address + offset] = data[offset];
         }
         return Result<void>::success();
     }
 
+    /// @brief 便于断言“配置真的落到寄存器”，而不只断言 open() 成功。
+    std::uint32_t peek_u32(std::uint64_t address) const {
+        std::uint32_t value = 0;
+        for (std::size_t offset = 0; offset < 4; ++offset) {
+            const auto found = memory_.find(address + offset);
+            if (found != memory_.end()) {
+                value |= static_cast<std::uint32_t>(found->second) << (8 * offset);
+            }
+        }
+        return value;
+    }
+
+    struct WriteRecord {
+        std::uint64_t address = 0;
+        std::vector<std::uint8_t> data;
+    };
+
+    const std::vector<WriteRecord>& writes() const {
+        return writes_;
+    }
+
   private:
     std::map<std::uint64_t, std::uint8_t> memory_;
+    std::vector<WriteRecord> writes_;
 };
 
 u3v::NodeModel integer_node(std::string name, std::uint64_t address, bool writable) {
@@ -342,7 +365,101 @@ TEST(NativeMvsApiHints, AppendKeepsOriginalMessageAndAddsDiagnosis) {
 TEST(NativeMvsApiHints, EmptyNodeStillReportsDiagnosis) {
     Error error = make_error(ErrorCode::kPermissionDenied, "LIBUSB_ERROR_ACCESS");
     const Error hinted = detail::append_usb3_permission_hint(std::move(error), {});
-    EXPECT_NE(hinted.message.find("设备节点  不存在"), std::string::npos);
+    // 空节点必须给可读占位，不能拼出「设备节点  不存在」这种双空格。
+    EXPECT_NE(hinted.message.find("设备节点 （未知节点） 不存在"), std::string::npos);
+    EXPECT_EQ(hinted.message.find("设备节点  不存在"), std::string::npos);
+}
+
+TEST(Usb3OpenPlan, SerialPreferredAndAddressFallback) {
+    DeviceDescriptor descriptor = make_descriptor();
+    descriptor.bus_number = 4;
+    descriptor.device_address = 6;
+    auto plan = detail::plan_usb3_open(descriptor);
+    ASSERT_TRUE(plan.ok()) << plan.error().message;
+    EXPECT_TRUE(plan.value().has_serial());
+    EXPECT_EQ(plan.value().serial, "DB2967158");
+    EXPECT_TRUE(plan.value().has_address());
+
+    // 非 root 场景：serial 读不到，只剩 bus/address 也要能开。
+    descriptor.serial.clear();
+    auto address_only = detail::plan_usb3_open(descriptor);
+    ASSERT_TRUE(address_only.ok()) << address_only.error().message;
+    EXPECT_FALSE(address_only.value().has_serial());
+    EXPECT_TRUE(address_only.value().has_address());
+
+    // 两者都缺：不能伪装成参数错误，要说明是枚举信息不完整。
+    DeviceDescriptor blank;
+    blank.transport = Transport::kUsb3;
+    auto missing = detail::plan_usb3_open(blank);
+    ASSERT_FALSE(missing.ok());
+    EXPECT_EQ(missing.error().code, ErrorCode::kInvalidArgument);
+    EXPECT_NE(missing.error().message.find("bus/address"), std::string::npos);
+}
+
+TEST(Usb3OpenPlan, PermissionHintOnlyForAccessDenied) {
+    const std::string node = detail::usb3_device_node(4, 6);
+    EXPECT_EQ(node, "/dev/bus/usb/004/006");
+
+    Error access = make_error(ErrorCode::kPermissionDenied, "LIBUSB_ERROR_ACCESS (-3)");
+    const Error hinted = detail::annotate_usb3_open_error(std::move(access), node);
+    EXPECT_NE(hinted.message.find("/dev/bus/usb/004/006"), std::string::npos);
+    EXPECT_NE(hinted.message.find(std::string(detail::kUsb3UdevRuleName)), std::string::npos);
+    EXPECT_NE(hinted.message.find("udevadm control --reload-rules"), std::string::npos);
+
+    // BUSY(-6) 是占用不是权限：错误码与文案都必须保持原样，不能出现 udev 提示。
+    Error busy = make_error(ErrorCode::kBusy, "LIBUSB_ERROR_BUSY (-6)");
+    const Error untouched = detail::annotate_usb3_open_error(std::move(busy), node);
+    EXPECT_EQ(untouched.code, ErrorCode::kBusy);
+    EXPECT_EQ(untouched.message, "LIBUSB_ERROR_BUSY (-6)");
+}
+
+TEST(Usb3OpenPlan, HidesEmptySerialFromUdevHintButKeepsNode) {
+    DeviceDescriptor descriptor = make_descriptor();
+    descriptor.serial.clear();
+    descriptor.bus_number = 4;
+    descriptor.device_address = 6;
+    auto plan = detail::plan_usb3_open(descriptor);
+    ASSERT_TRUE(plan.ok());
+    // open_real：serial 为空时直接按地址开，地址即 udev 提示里的节点。
+    EXPECT_EQ(detail::usb3_device_node(plan.value().bus_number, plan.value().device_address),
+              "/dev/bus/usb/004/006");
+}
+
+TEST(PlatformDispatch, HandlesStayOnCreatingBackend) {
+    auto api = detail::make_platform_mvs_api();
+    ASSERT_NE(api, nullptr);
+
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3
+    // USB3 句柄：native 专属的「S4」错误文案与 kNotOpen 语义证明后续操作没有跑偏。
+    auto usb3_handle = api->create_handle(make_descriptor());
+    ASSERT_TRUE(usb3_handle.ok()) << usb3_handle.error().message;
+    // 句柄必须留在创建它的后端：未 open 时 stop_grabbing 的文案带「USB3 相机」是
+    // native 专属；若被路由到 MVS，同一调用会是另一套中文错误。
+    auto usb3_stop = api->stop_grabbing(usb3_handle.value());
+    ASSERT_FALSE(usb3_stop.ok());
+    EXPECT_EQ(usb3_stop.error().code, ErrorCode::kNotOpen);
+    EXPECT_NE(usb3_stop.error().message.find("USB3"), std::string::npos);
+    auto usb3_width = api->get_int(usb3_handle.value(), "Width");
+    ASSERT_FALSE(usb3_width.ok());
+    EXPECT_EQ(usb3_width.error().code, ErrorCode::kNotOpen);
+    api->destroy_handle(usb3_handle.value());
+
+    DeviceDescriptor gigE = make_descriptor();
+    gigE.transport = Transport::kGigE;
+    auto gige_handle = api->create_handle(gigE);
+#if DIESEL_DRIVER_HIKVISION_HAS_SDK
+    // SDK 开启时 GigE 句柄落到 MVS：同样的 stop_grabbing 不能出现 native 的
+    // 「USB3 相机」文案，证明句柄没有串后端。
+    ASSERT_TRUE(gige_handle.ok()) << gige_handle.error().message;
+    auto gige_stop = api->stop_grabbing(gige_handle.value());
+    ASSERT_FALSE(gige_stop.ok());
+    EXPECT_EQ(gige_stop.error().message.find("USB3"), std::string::npos);
+    api->destroy_handle(gige_handle.value());
+#else
+    ASSERT_FALSE(gige_handle.ok());
+    EXPECT_EQ(gige_handle.error().code, ErrorCode::kSdkUnavailable);
+#endif
+#endif
 }
 
 TEST(PlatformDispatch, RoutesUsb3AndGigEToDifferentBackends) {
@@ -391,6 +508,23 @@ TEST(NativeMvsApiIntegration, InjectedBackendDrivesCameraOpenAndApplyConfig) {
     EXPECT_EQ(info.serial, "DB2967158");
     EXPECT_EQ(info.model, "MV-CS016-10UC");
     EXPECT_EQ(info.transport, Transport::kUsb3);
+
+    // apply_config 不能只是返回 ok：Width/Height 必须真的写进寄存器（读回值来自
+    // FakeRegisterIo 内存）。把 apply_config 改成空实现时这两条断言会失败。
+    EXPECT_EQ(io->peek_u32(0x100), 720U);
+    EXPECT_EQ(io->peek_u32(0x120), 540U);
+    bool wrote_width = false;
+    bool wrote_height = false;
+    for (const auto& write : io->writes()) {
+        if (write.address == 0x100 && write.data.size() == 4U) {
+            wrote_width = true;
+        }
+        if (write.address == 0x120 && write.data.size() == 4U) {
+            wrote_height = true;
+        }
+    }
+    EXPECT_TRUE(wrote_width);
+    EXPECT_TRUE(wrote_height);
 
     EXPECT_TRUE(camera.value()->close().ok());
     EXPECT_EQ(camera.value()->state(), adapted::DeviceState::kClosed);

@@ -300,8 +300,7 @@ inline std::uint16_t load_u16_le(const std::uint8_t* data) noexcept {
 
 /// @brief 小端读取 u32。
 inline std::uint32_t load_u32_le(const std::uint8_t* data) noexcept {
-    return static_cast<std::uint32_t>(data[0]) |
-           (static_cast<std::uint32_t>(data[1]) << 8) |
+    return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
            (static_cast<std::uint32_t>(data[2]) << 16) |
            (static_cast<std::uint32_t>(data[3]) << 24);
 }

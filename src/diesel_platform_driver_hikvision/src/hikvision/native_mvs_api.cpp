@@ -167,6 +167,10 @@ Result<std::vector<DeviceDescriptor>> NativeMvsApi::enumerate(adapted::Transport
         descriptor.transport = adapted::Transport::kUsb3;
         descriptor.vendor_id = info.vendor_id;
         descriptor.product_id = info.product_id;
+        descriptor.bus_number = info.bus_number;
+        descriptor.device_address = info.device_address;
+        descriptor.open_error = info.open_error;
+        descriptor.open_error_code = info.open_error_code;
         descriptor.net_export = -1;
         descriptor.index = static_cast<std::uint32_t>(i);
 
@@ -324,28 +328,59 @@ Error append_usb3_permission_hint(Error error, std::string_view device_node) {
     return error;
 }
 
+Result<Usb3OpenPlan> plan_usb3_open(const DeviceDescriptor& device) {
+    Usb3OpenPlan plan;
+    plan.serial = device.serial;
+    plan.bus_number = device.bus_number;
+    plan.device_address = device.device_address;
+    if (!plan.has_serial() && !plan.has_address()) {
+        return Result<Usb3OpenPlan>::failure(
+            make_error(ErrorCode::kInvalidArgument,
+                       "USB3 设备缺少序列号，也没有可用的 bus/address（枚举信息不完整），无法打开；"
+                       "请重新枚举，或检查 udev 权限后重试"));
+    }
+    return plan;
+}
+
+Error annotate_usb3_open_error(Error error, std::string_view device_node) {
+    if (error.code != ErrorCode::kPermissionDenied) {
+        return error;
+    }
+    return append_usb3_permission_hint(std::move(error), device_node);
+}
+
 Error NativeMvsApi::annotate_open_error(Error error, const DeviceDescriptor& device) const {
     if (error.code != ErrorCode::kPermissionDenied) {
         return error;
     }
-    const u3v::U3vDeviceInfo info = cached_device(device.serial);
-    return append_usb3_permission_hint(std::move(error),
-                                       usb3_device_node(info.bus_number, info.device_address));
+    // descriptor 自带 bus/address（枚举时填入），优先用它拼 /dev/bus/usb；旧调用方
+    // 只填了 serial 时再回查枚举缓存。
+    std::string node = usb3_device_node(device.bus_number, device.device_address);
+    if (node.empty()) {
+        const u3v::U3vDeviceInfo info = cached_device(device.serial);
+        node = usb3_device_node(info.bus_number, info.device_address);
+    }
+    return annotate_usb3_open_error(std::move(error), node);
 }
 
 Result<void> NativeMvsApi::open_real(Handle& handle) {
     auto control = std::make_unique<u3v::U3vControl>();
     const DeviceDescriptor& descriptor = handle.device;
 
-    Result<void> opened = Result<void>::failure(
-        make_error(ErrorCode::kInvalidArgument, "USB3 设备描述缺少序列号，无法稳定重新打开"));
-    if (!descriptor.serial.empty()) {
-        opened = control->open_by_serial(descriptor.serial);
-    } else {
-        const u3v::U3vDeviceInfo info = cached_device({});
-        if (info.bus_number != 0 && info.device_address != 0) {
-            opened = control->open_by_address(info.bus_number, info.device_address);
-        }
+    const auto plan = plan_usb3_open(descriptor);
+    if (!plan.ok()) {
+        return Result<void>::failure(plan.error());
+    }
+
+    // serial 优先；serial 为空或按 serial 打不开时，落到 bus/address 直开（非 root
+    // 场景枚举读不到序列号时，这是唯一能拿到真实 libusb 错误码的路径）。
+    Result<void> opened =
+        Result<void>::failure(make_error(ErrorCode::kInvalidArgument, "未尝试打开"));
+    if (plan.value().has_serial()) {
+        opened = control->open_by_serial(plan.value().serial);
+    }
+    if (!opened.ok() && plan.value().has_address()) {
+        opened = control->open_by_address(plan.value().bus_number, plan.value().device_address);
     }
     if (!opened.ok()) {
         return Result<void>::failure(annotate_open_error(opened.error(), descriptor));

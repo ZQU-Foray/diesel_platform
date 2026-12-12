@@ -92,6 +92,14 @@ std::unique_ptr<ScriptedChannel> make_channel(std::uint8_t out, std::uint8_t in,
     return channel;
 }
 
+TEST(u3vTransport, AltSettingOnlySwitchedWhenDifferent) {
+    // 真机 probe4/probe5：对本来就是 alt 0 的设备发 SET_INTERFACE(0) 会让 bulk 端点
+    // halt。打开路径只在目标 alt ≠ 当前 alt 时才允许切换，这里把规则钉住。
+    EXPECT_FALSE(alt_setting_change_required(0, 0));
+    EXPECT_TRUE(alt_setting_change_required(1, 0));
+    EXPECT_FALSE(alt_setting_change_required(1, 1));
+}
+
 TEST(u3vTransport, TimeoutDerivation) {
     // 300 ms 响应时间 → 300*3+100 = 1000 ms；下限 500 ms、上限 2000 ms。
     EXPECT_EQ(transaction_timeout_ms(300), 1000U);
@@ -329,7 +337,7 @@ TEST(u3vTransport, WritePathChecksAckCount) {
     ASSERT_TRUE(io.ok());
 
     const std::vector<std::uint8_t> data = make_payload(2, 0xaa);
-    const std::vector<std::uint8_t> write_ack_payload = {0, 0, 2, 0};  // 2 B 保留 + 已写入字节数
+    const std::vector<std::uint8_t> write_ack_payload = {0, 0, 2, 0}; // 2 B 保留 + 已写入字节数
     raw->push(encode_ack(Command::kWriteMemoryAck, 0x0000, kFirstRequestId,
                          write_ack_payload.data(), write_ack_payload.size()));
 

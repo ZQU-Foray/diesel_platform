@@ -154,4 +154,40 @@ Error append_usb3_permission_hint(Error error, std::string_view device_node);
 /// @brief 拼 `/dev/bus/usb/BBB/DDD`；bus/address 为 0 时返回空串。
 std::string usb3_device_node(std::uint8_t bus_number, std::uint8_t device_address);
 
+/**
+ * @brief USB3 打开定位计划：serial 优先，bus/address 兜底。
+ *
+ * 非 root 场景下枚举可能读不到序列号（或 ABRM 打不开），此时只能按 USB 位置直开。
+ * 把「按什么打开」抽成纯函数，是为了让这条链在没有相机的单测里也能被钉住。
+ */
+struct Usb3OpenPlan {
+    /// 非空表示先按 serial 打开。
+    std::string serial;
+    /// 与 `device_address` 同时非 0 表示串号路径失败后可按位置直开。
+    std::uint8_t bus_number = 0;
+    std::uint8_t device_address = 0;
+
+    bool has_serial() const noexcept {
+        return !serial.empty();
+    }
+
+    bool has_address() const noexcept {
+        return bus_number != 0 && device_address != 0;
+    }
+};
+
+/**
+ * @brief 由枚举描述推导打开顺序。
+ * @return 两者都缺失时返回 `kUnavailable`（并说明是枚举信息不完整，不是参数错误）。
+ */
+Result<Usb3OpenPlan> plan_usb3_open(const DeviceDescriptor& device);
+
+/**
+ * @brief 给打开失败补 udev 诊断。
+ *
+ * 只有 `kPermissionDenied` 才追加「设备节点/规则/udevadm」提示；`kBusy`（-6）、
+ * `kDisconnected` 等原样返回，避免把占用误报成权限问题。
+ */
+Error annotate_usb3_open_error(Error error, std::string_view device_node);
+
 } // namespace diesel::platform::driver::hikvision::detail
