@@ -6,7 +6,7 @@
 `docs/`、`.github/` 与构建产物目录（`build/`、`install/`、`log/`，不入库）。
 
 包内骨架固定为：`include/<ns>/` · `src/` · `test/` · `cmake/` · `launch/` · `config/` ·
-`scripts/` · **`apps/`（C++ 可执行小工具）** · **`data/`（polkit 等非源码资产）**。
+`scripts/` · **`apps/`（C++ 可执行小工具）** · **`data/`（polkit / udev 规则等非源码资产）**。
 
 ## 目录结构
 
@@ -32,6 +32,7 @@
 │   ├── driver_hikvision.md      海康 MVS 驱动：接入序列、隔离与时间戳
 │   ├── camera_config.md         相机配置键空间、分级与动态参数契约
 │   ├── driver_deployment.md     SDK2 / 网络 / PPS-PTP 部署
+│   ├── usb3_vision_native_plan.md  USB3 Vision 控制通道脱离 MVS：阶段计划、验收记录与欠账
 │   ├── net_bootstrap.md         特权网络自举与 polkit 动作
 │   ├── sdk_packaging_survey.md  厂商相机 SDK 打包与调用横评
 │   ├── robolink_protocol_review.md  候选 RoboLink 线协议对账（待电控逐字节确认）
@@ -123,20 +124,37 @@
 │       │   └── camera.hpp       公共工厂（无 SDK 类型）
 │       ├── src/hikvision/
 │       │   ├── camera.cpp/.hpp  生命周期、设备选择、取流线程、帧发布
+│       │   ├── camera_impl.hpp  CameraImpl：MvsApi 之上的状态机与配置映射
 │       │   ├── camera_bootstrap.cpp/.hpp  相机地址规划（LLA / 同网段 / 复用桥上地址）
 │       │   ├── camera_factory.cpp/.hpp  注入 MvsApi 的内部工厂
-│       │   ├── camera_public_factory.cpp  公共 make_camera（取后端）
-│       │   ├── mvs_api.hpp      MVS 函数表抽象
+│       │   ├── camera_public_factory.cpp  公共 make_camera + DispatchMvsApi（按 transport 分派后端）
+│       │   ├── mvs_api.hpp      MVS 函数表抽象 + make_platform_mvs_api() 平台入口
 │       │   ├── mvs_api_real.cpp MVS ON 时的真实实现
 │       │   ├── mvs_api_stub.cpp MVS OFF 时的 stub
+│       │   ├── native_mvs_api.cpp/.hpp  NativeMvsApi：U3V 控制通道适配成 MvsApi（取流 kNotSupported）
 │       │   ├── mvs_nodes.cpp/.hpp   CameraConfig/CameraTuning → 节点名与值（含像素格式映射域）
-│       │   ├── mvs_error.cpp/.hpp   MV_E_* → ErrorCode 映射
-│       │   └── timestamp.cpp/.hpp   PTP / 标定偏移 / 主机接收三路径换算
+│       │   ├── usb3_permissions.cpp/.hpp  USB3 设备节点权限判定 + 修复提示（纯函数，不做 IO）
+│       │   ├── timestamp.cpp/.hpp   PTP / 标定偏移 / 主机接收三路径换算
+│       │   └── u3v/              USB3 Vision 控制通道（内部头，不进 include/）
+│       │       ├── register_io.hpp      RegisterIo：64 位地址读写接缝（无依赖）
+│       │       ├── protocol.cpp/.hpp   12 B U3VCP 组帧/解帧、命令与状态码、ACK 校验、请求 id 回绕
+│       │       ├── abrm.cpp/.hpp       ABRM 字段表（Model/Serial/manifest/SBRM/Heartbeat/ResponseTime）
+│       │       ├── transport.cpp/.hpp  libusb 枚举/claim/bulk 事务/超时重试/wedge 防护/LibusbRegisterIo
+│       │       ├── control.cpp/.hpp    U3vControl 门面：enumerate → open → ABRM → 寄存器读写
+│       │       ├── zip.cpp/.hpp        ZIP 目录解析 + raw deflate（zlib inflate，windowBits=-15）
+│       │       ├── xml.cpp/.hpp        够用级 XML 解析（注释/PI/实体/CDATA），不引第三方
+│       │       ├── features.cpp/.hpp   节点树：类型、地址链、枚举、量程、Converter
+│       │       ├── nodes.cpp/.hpp      NodeAccess：类型感知读写 + 写后读回重试 + Gain dB 换算
+│       │       └── manifest.cpp/.hpp   0x60000 manifest 表 → ZIP → 哈希校验（按 1500 B 分片读）
 │       ├── apps/
 │       │   ├── camera_dump.cpp  配置 + 取 N 帧 + 帧率/丢帧统计 + --view 预览
-│       │   ├── camera_up.cpp    一键自举：挂桥 + 地址 + MTU + 取帧健康确认
+│       │   ├── camera_up.cpp    一键自举：挂桥 + 地址 + MTU + 取帧；--transport usb3 走原生控制通道
 │       │   └── viewer.cpp/.hpp  SDL2 预览窗口（8 位 Mono/Bayer → RGB24）
-│       └── test/hikvision/      mock 单测（生命周期/映射/时间戳/地址规划/后端能力）
+│       ├── data/udev/
+│       │   └── 99-diesel-usb3vision.rules  idVendor=2bdf、MODE=0660、GROUP=plugdev（与 MVS 规则共存）
+│       └── test/hikvision/      单测：生命周期/映射/时间戳/地址规划/后端能力（mock）
+│                                + u3v_{protocol,abrm,transport,zip,xml,features,nodes,manifest}_test.cpp
+│                                + usb3_permissions_test.cpp / native_backend_test.cpp
 ├── scripts/
 │   └── ci/                      仓内 CI 门禁脚本（ci.yml 只负责调用）
 │       ├── check-dir-layout.sh  目录规范：包位置/包名/`tools/`/`include`+`test`
@@ -155,11 +173,24 @@
 > 已离线全绿（尚无装配程序，未与 MCU 固件联调）。v0.2 协议对齐后测试数据在
 > `src/diesel_platform_core/test/link/data/`（固件黄金向量 `golden_v0_2.txt` 及其来源说明）；Livox 驱动已落地（mock 全绿，真实 SDK 待部署验证）；
 > Hikvision 驱动已落地（mock 全绿，MV-CS004-10GC 实机取流已验证）；
+> USB3 相机另有原生 U3V 控制通道（`src/hikvision/u3v/`，MV-CS016-10UC 实机 HIL 通过，
+> GVSP 取流留待 S4，见 [docs/usb3_vision_native_plan.md](docs/usb3_vision_native_plan.md)）；
 > Exchange 层包 `diesel_platform_exchange` 已落地（ipc 直通 + 可选 ros 发布，时间语义对照有单测）；
 > `link` 与以上驱动同属 Lower Driver 层。ROS 适配层按计划加入。
 
 > PR #6本地修订：`mvs_nodes`兼容三类tick频率节点；读取异常保留计数和厂商码，
 > 配置映射与相机生命周期测试覆盖回退、非法范围及打开后诊断不丢失。
+
+> USB3 Vision 原生控制通道（Issue #22 / #19）：`src/hikvision/u3v/` 只被
+> `diesel_hikvision_backend_objects` 编译，`protocol` / `abrm` / `zip` / `xml` /
+> `features` / `nodes` / `manifest` 与 `usb3_permissions` 进 `diesel_hikvision_core_objects`
+> （**不依赖 libusb**，无相机也能构建与单测）。CMake 开关
+> `DIESEL_HIKVISION_NATIVE_USB3`（默认 `AUTO`）控制 `transport` / `control` /
+> `native_mvs_api` 是否编入；依赖新增 `ZLIB::ZLIB`（core 侧，manifest 解压）与
+> libusb-1.0（`pkg-config libusb-1.0`，backend 侧）。测试目标：
+> `diesel_platform_driver_hikvision_u3v_tests`（恒存在，8 个 `u3v_*`/`usb3_permissions` 源）
+> 与 `diesel_platform_driver_hikvision_native_tests`（仅 native ON，含 `u3v_transport_test.cpp`
+> 与 `native_backend_test.cpp`）。
 
 ## 目录职责
 
@@ -168,7 +199,7 @@
 | `src/diesel_platform_core/` | L1 基底（时间/时钟、参数系统、配置、错误码、SPSC）+ **Hardware Adapted 层**（`adapted` target：设备抽象、帧池租约、厂商码翻译；`link` target：Lower Driver 层物理链路抽象） | **不得依赖 ROS 2、不得依赖任何业务仓** |
 | `src/diesel_platform_exchange/` | **Exchange 层**：Device→Source 适配；两通道——`exchange_ipc` 零拷贝直通 / `exchange_ros`（仅 `WITH_ROS=ON`）发布，时间字段原样透传 | 只依赖 `diesel_platform::adapted`；只有 `exchange_ros` 可依赖 `rclcpp` / `sensor_msgs` |
 | `src/diesel_platform_driver_livox/` | **Lower Driver 层**：Livox SDK2 驱动 | 只依赖 `diesel_platform::adapted` / `::net` |
-| `src/diesel_platform_driver_hikvision/` | **Lower Driver 层**：海康 MVS 驱动 | 只依赖 `diesel_platform::adapted` / `::net` |
+| `src/diesel_platform_driver_hikvision/` | **Lower Driver 层**：海康 MVS 驱动；USB3 相机可走原生 U3V 控制通道（libusb + ABRM + GenICam，不链 MVS SDK） | 只依赖 `diesel_platform::adapted` / `::net`；原生后端额外依赖 libusb-1.0，manifest 解压依赖 zlib |
 | `docs/` | 设计文档 | — |
 | `scripts/ci/` | 仓内 CI 门禁脚本：目录规范、依赖方向；均带 `--self-test` 负例自检 | 只用 bash + git + grep；不引入第三方依赖 |
 | `.github/workflows/ci.yml` | CI 入口：公共门禁走组织仓可复用工作流，单仓专用门禁在本仓内联 | 不得引用组织仓已删除的 reusable workflow；作业不得以「跳过」掩盖探测失败 |

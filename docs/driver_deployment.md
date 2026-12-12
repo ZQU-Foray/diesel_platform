@@ -327,9 +327,11 @@ cmake -S . -B build -DDIESEL_BUILD_DRIVER_HIKVISION=ON -DDIESEL_MVS_ROOT=/opt/MV
 - 一键自举：`diesel_hikvision_up --iface enp0s13f0u1 --bridge br-camera --frames 3`
   自动完成挂桥 → 主机地址（LLA 推导）→ 巨帧 MTU → 枚举 → 取帧；相机已是
   `br-camera` slave 且地址在位时跳过网络步骤（`--dry-run` 只打印计划）；
-- USB3 Vision 的协议级自举（控制通道）在 `pref/usb3-vision-native` 分支落地；
-  合入前 `--transport usb3` 只枚举并打印设备与 `TODO: USB3 协议自举尚未完善`，
-  随后 0 退出；USB3 相机不经过网桥，GVSP 取流仍未实现（S4 单开 PR）。
+- USB3 Vision 控制通道已由 `pref/usb3-vision-native` 分支落地（原生实现，
+  不依赖 MVS）：构建时 `DIESEL_HIKVISION_NATIVE_USB3=ON`（SDK 开启时默认）后，
+  `diesel_hikvision_up --transport usb3 --probe` 走 ABRM → manifest → GenICam 节点，
+  打印设备信息与控制通道状态后退出；`start()` 仍返回 `kNotSupported`
+  （GVSP 取流属 S4/S5，单开 PR）。USB3 相机不经过网桥。
 
 ## 5. 部署检查清单
 

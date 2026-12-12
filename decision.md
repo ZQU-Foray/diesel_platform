@@ -754,7 +754,8 @@ Decision:
   共用同一套 pkexec/就绪判定/退出码映射；相机独占 `br-camera`，不与雷达共桥；
 - 相机地址按 RFC 3927 规划：桥上已有 `169.254/16` 就复用，否则取
   `169.254.x/16`；固定 IP 相机取同 `/24` 的 `.1`（冲突用 `.254`）；
-- USB3 只做可见性检测并打印 TODO，协议级自举留到后续单元。
+- USB3 只做可见性检测并打印 TODO，协议级自举留到后续单元
+  （2026-12-12 已由原生控制通道实现，见本文档「2026-12-12 USB3 Vision 控制通道脱离 MVS」条）。
 
 Reason:
 - MTU 失败不阻断：2026-10-25 实测 720×540@125 Hz 在 1500 下可正常出图，
@@ -777,6 +778,13 @@ Rejected:
 - 在相机工具里用 shell 调 `ip link set mtu`：绕过 polkit 白名单与回滚；
 - USB3 先做半套控制通道：没有 USB3 Vision 协议栈时只能猜寄存器，
   不如明确 TODO 并保持可检测。
+
+Update (2026-12-12)：本节「USB3 只做可见性检测并打印 TODO，协议级自举留到后续单元」
+与 Rejected 第 3 条的前提（没有 USB3 Vision 协议栈）**已不成立**：协议级控制通道
+（GVCP + ABRM + manifest + GenICam 节点读写）已在 `pref/usb3-vision-native` 落地并通过
+真机 HIL，见本文档「2026-12-12 USB3 Vision 控制通道脱离 MVS」条。Rejected 的结论仍有
+约束力——**不得靠猜寄存器扩展字段**，字段表以 t1/t2 实测与 U3V 1.0 为依据；
+GVSP 取流仍未实现（S4），`--transport usb3` 的现状不再是「只枚举 + TODO」。
 
 ## 2026-10-25 目录布局与包命名规范化（src/ 布局 + `_core` 更名 + 资产归位）
 
@@ -1870,3 +1878,127 @@ Consequence:
 - 合并后 `cxx-cmake` 覆盖 4 个包（core / exchange / livox / hikvision），
   `ros2` 作业覆盖 `WITH_ROS=ON` 形态；两种形态各有独立作业，不再互相顶替。
 - 冲突解决只在合并提交里发生一次，后续 `dev → 分支` 的合并不再触碰这些段落。
+
+## 2026-12-12 USB3 Vision 控制通道脱离 MVS：边界、依赖与设备红线
+
+Date: 2026-12-12
+
+Context: [Issue #22](https://github.com/ZQU-Foray/diesel_platform/issues/22) 与
+[#19](https://github.com/ZQU-Foray/diesel_platform/issues/19) 要求 USB3 相机在**不安装
+Hikvision MVS SDK** 的前提下可用。t1/t2 两轮独立真机探路（`.dsh-tmp/usb3-probe/`、
+`.dsh-tmp/usb3-verify/`）确认 MV-CS016-10UC 的 U3VCP/ABRM/manifest/GenICam 子集可复现，
+同时暴露三条设备侧硬事实：2048 B READ 会把固件打进 wedge（只能拔插）；对本来就是 alt 0 的
+控制接口发 `SET_INTERFACE` 会让 bulk 端点 halt；`HeartbeatTimeout` 字段设备返回 `0x8003`
+（未实现，45 s 空闲未掉线，更长未测）。落地前 `MvsApi` 是
+控制面与取流面绑在一起的 SDK 全量面，`diesel_hikvision_up --transport usb3` 只枚举后打
+TODO。本轮分支 `pref/usb3-vision-native`（HEAD `c8d4f17`）按 S0–S3 交付代码。
+
+Decision:
+
+1. **后端边界**：原生通道只接管**控制面**（枚举 / open / ABRM / GenICam 节点读写），
+   通过 `detail::NativeMvsApi`（`src/hikvision/native_mvs_api.{hpp,cpp}`）适配到既有
+   `MvsApi`；GVSP 取流留待 S4，本轮 `start_grabbing()` / `get_frame()` 恒返回
+   `kNotSupported`，错误文案直指 S4、状态机不进入 streaming。**GigE 仍走 MVS**，
+   不因本分支改变。暂不把 `CameraImpl` 拆成 `ControlApi` + `StreamApi`：控制-only
+   阶段适配器已足够，拆接口等 S4 拿到真实取流需求再冻结，避免空转重构。
+2. **后端分派语义**：`detail::make_platform_mvs_api()` 返回 `DispatchMvsApi`，按
+   `DeviceDescriptor.transport` 路由——`kUsb3` 只走原生后端、`kGigE` 只走 MVS/stub、
+   `kAny` 合并两侧枚举（一侧失败时优先保留非 `kSdkUnavailable` 的真实原因）；
+   句柄内记录 backend + inner，后续操作回到创建它的后端。**不新增 `kNative` 传输枚举**：
+   `adapted::Transport` 描述设备所在传输层，不是后端选择器；原生后端是否编入由 CMake
+   开关 `DIESEL_HIKVISION_NATIVE_USB3`（`AUTO`/`ON`/`OFF`）决定，`AUTO` 找到 libusb 即 ON。
+3. **依赖引入**：新增 **libusb-1.0**（backend objects，`pkg-config libusb-1.0`）与
+   **zlib**（core objects，manifest 的 stored/deflate 解压）。理由：USB3 Vision 必须直接
+   收发 U3VCP 帧，libusb 是唯一稳定的用户态通道；zlib 是 manifest ZIP 的最小依赖。
+   许可证为 libusb **LGPL-2.1**、zlib **zlib License**，均为动态链接、不修改上游源码。
+   版本基线（本机实测）：libusb **1.0.25**（Ubuntu `2:1.0.25-1ubuntu2`，
+   `pkg-config --modversion libusb-1.0`）、zlib **1.2.11**（Ubuntu `1:1.2.11.dfsg-2ubuntu9.2`）；
+   CI 已安装 `libusb-1.0-0-dev` / `zlib1g-dev`。**不 fork 现成 U3V 库**（如 Aravis）：
+   它们带 GStreamer/glib 与自有取流栈，体积与许可面都超出「只做控制通道」的需要，
+   而上游 churn 会把驱动绑到第三方节奏；本仓只移植经两轮实测验证的协议子集。
+   注意 zlib 在 `diesel_hikvision_core_objects` 上**无条件链接**（native OFF 也链接），
+   因为 manifest 解压属语义层；这是有意的可接受项，不是遗漏。
+4. **单次 READ 硬上限 1500 B**：实测单次 READ 2048 B 会让 MV-CS016-10UC 固件 wedge——
+   之后所有 U3VCP 事务超时，`libusb_reset_device` / `clear_halt` / drain 全部无效，必须
+   物理拔插（`.dsh-tmp/usb3-verify/REPORT.md` §5.2）。因此 `u3v::kSingleReadLimit = 1500`
+   （1024/1500 实测稳定，2048 必挂），`LibusbRegisterIo::read()` 在**发帧前**拒绝超限请求
+   （`kInvalidArgument`），更大的逻辑读（manifest 100,375 B、XML 1,119,900 B）由上层按
+   1500 B 分片。HIL 断言「拒绝时 `commands_sent` 不变」，确保坏请求没有真的发给设备。
+5. **ACK 不置 Resend 位、不做自动重发**：t2 在 228+145 条命令上实测 0 次重试，
+   设备对 RESEND 的语义未验证。本轮只做：ACK id 错配 → 丢弃并重试（上限 3 次）、
+   PENDING → 继续等 ACK、超时 → 有限重试 + 连续超时 wedge 判定并提示拔插。
+   风险：真出现链路丢包时只能报错，不能自愈；S5 拿到证据后再决定是否启用 Resend。
+6. **claim 后不得对 alt 0 设备发 `SET_INTERFACE`**：`libusb_set_interface_alt_setting(iface, 0)`
+   返回 0 之后该接口 bulk OUT/IN 全部 halt，下一次 bulk OUT 报 `LIBUSB_ERROR_IO`；
+   `clear_halt` 可恢复，但没有任何理由去发它（U3V 控制接口本来就工作在 alt 0，
+   claim 不改 alt setting）。证据：`.dsh-tmp/hil-20261212/probe4.log`（`set_alt0 rc=0` →
+   `[B] OUT rc=-1(LIBUSB_ERROR_IO)`）与 `probe5.log`（set_alt 后 clear_halt 恢复、
+   再发一次又坏）。打开路径因此从不调用该请求，只保留纯函数
+   `alt_setting_change_required(current_alt, target_alt)` 表达「同 alt 不切换」并可单测。
+7. **udev 规则与 MVS 共存**：仓内规则 `data/udev/99-diesel-usb3vision.rules` 只匹配
+   `SUBSYSTEM=="usb", ATTR{idVendor}=="2bdf"`，设 `MODE="0660"`、`GROUP="plugdev"`；
+   不写 `OWNER`/`SYMLINK`/`ENV`、不按 serial 收窄，因此不夺走官方
+   `99-hikrobot-usb3.rules` 已匹配设备的归属（本仓文件排序在前，后者最后生效，最终仍是
+   `root:plugdev 0660`，实测节点 `/dev/bus/usb/004/006`）。**安装不写 `/etc`**：
+   `cmake --install` 只放到 `<prefix>/share/diesel/udev/`，由部署方 `sudo install -m 644`
+   + `udevadm control --reload-rules && udevadm trigger` 两条命令完成，提示文案由
+   `usb3_permissions` 纯函数生成。规则路径在**配置期**确定：CMake 注入
+   `DIESEL_USB3_UDEV_RULE_DIR="${CMAKE_INSTALL_FULL_DATADIR}/diesel/udev"`，运行时按
+   环境变量 → 安装目录 → `data/udev/` → 系统目录依次查找；硬编码 `/usr/local` 在 colcon
+   前缀下会指错（`c8d4f17` 修）。
+8. **PR 目标分支的例外**：本分支的 PR 目标暂为 `refactor/three-layer-architecture`
+   而不是 `dev`（AGENTS.md 默认要求 `dev`）。理由：三层重构尚未合入 `dev`，`dev` 上仍是
+   `hal::` 旧结构，而 issue #22 通篇按 `adapted::` 与新目录描述；指向 `dev` 会让 diff 里
+   混入整次改名。三层重构合入 `dev` 后，本分支 PR 立即改指 `dev`（`git rebase dev` 同步），
+   此例外随该次合入一起消失。
+
+Reason:
+- 控制面先行的收益最大：枚举/打开/调参是「相机能不能用」的前置，GVSP 是独立的大工程，
+  两者混在一个 PR 里既不可独立回滚，也无法在无取流需求时先交付；
+- 保留 `MvsApi` 抽象而不是另起一套 API：`CameraImpl`、`camera_up`、现有 mock 单测与
+  GigE 路径可以原样复用，原生后端只是同一接口的另一个实现；
+- libusb + zlib 都是系统级小依赖，比 MVS SDK 小两个量级、无需 root 安装、可动态链接，
+  符合「不装厂商 SDK」的目标；且 udev 权限交给部署方，运行期不需要特权；
+- 1500 B 上限与「发帧前拒绝」把一次不可恢复的设备 wedge 变成一次可读的参数错误，
+  代价只是大读多几个事务（HIL 1000 次 READ 90 ms，可接受）；
+- 不发 Resend、不发 SET_INTERFACE 是**用证据换确定性**：两个语义都未在设备上验证过，
+  宁可少做一步，也不把未验证的请求写进打开路径；
+- udev 规则只放宽到 `plugdev` 可读写、不夺权，是为了让 MVS 与原生后端能在同一台机器上
+  共存，现场可以逐台迁移而不必二选一。
+
+Alternatives:
+- 在 `adapted::Transport` 里加 `kNative`：会让「设备在哪条总线上」和「用哪个后端」两个
+  正交概念耦合，GigE/未来其它后端都要跟着改；否决；
+- 直接 fork Aravis 或包一层厂商 SDK：前者引入 GStreamer/glib 与自有取流栈，后者正是
+  本轮要脱离的对象；都不满足「最小控制通道」；
+- READ 2048 失败后重试/reset：实测 reset/clear_halt/drain 全部无效，重试只会把设备
+  留在 wedge 里并拖长故障时间；
+- 让 CMake `install()` 直接写 `/etc/udev/rules.d/`：越过部署方权限边界，且 colcon/用户
+  前缀安装时会污染宿主系统；
+- 把权限提示做成 shell 脚本模板：无法单测、路径与文件名容易和规则文件漂移；
+  `usb3_permissions` 纯函数 + 共用常量（`kUsb3UdevRuleName`/`kUsb3UdevGroup`）更稳。
+
+Rejected:
+- 用 MVS SDK 的 USB3 支持「先跑起来」再替换：与本 issue 目标相反，且无法在无 SDK 机器
+  上验证协议层；
+- 把 GVSP 取流塞进本轮：工作量最大且完全未验证，会让控制通道的验收被取流风险绑架；
+- 用 `/dev/bus/usb` 的 root-only 权限 + `sudo` 运行相机程序：把权限问题转成提权运行，
+  与「普通用户设备自举」相悖；
+- 以 serial 收窄 udev 规则：换机/换线即失效，且会与官方规则争抢同一设备；
+- 把 1500 B 上限做成运行时配置项：现场调大一次就可能 wedge 一台相机，不提供这个口子。
+
+Consequence:
+- 现状：`diesel_hikvision_up --transport usb3` 可枚举、open、`apply_config`、读写 GenICam
+  节点并给出可读权限诊断；`start()` 明确报 S4。2026-12-12 真机 HIL 47/47 + 15/15、
+  `--probe` EXIT=0（`.dsh-tmp/hil-20261212/{hil_attempt2,hil2_attempt2,probe_attempt2}.log`）；
+  默认构建 222/222、native OFF 189/189（`.dsh-tmp/reports/verification.md`）。
+- 限制：GVSP 取流、事件通道 `0x82`、心跳/会话、拔插恢复、多相机、时间戳语义均未实现
+  或未验证；GigE 路径只做了构建回归。
+- 已知技术债（`audit.md` 的 P2 共 21 条，下列 8 条与 USB3 直接相关）：
+  `FloatReg` 缺 `register_type` 门；
+  `plan_usb3_open` 返回码与头注释不符；未知节点占位文案自相矛盾；factory 内 `fprintf`
+  写 stderr；PENDING 超时未按 payload 缩放；ZIP data descriptor/EOCD 无 fixture；
+  wedge 统计不对称；`apply_config` 无回滚。
+- 文档：`docs/usb3_vision_native_plan.md`（计划 + 验收记录）、`README.md`（设备自举）、
+  `docs/driver_deployment.md`（规则与共存）、`docs/driver_hikvision.md`（通道现状）、
+  `tree.md` / `plan.md` 同批更新。
