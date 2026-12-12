@@ -29,8 +29,7 @@ const XmlElement* XmlElement::child(std::string_view child_name) const {
     return nullptr;
 }
 
-std::vector<const XmlElement*> XmlElement::children_named(
-    std::string_view child_name) const {
+std::vector<const XmlElement*> XmlElement::children_named(std::string_view child_name) const {
     std::vector<const XmlElement*> matches;
     for (const auto& item : children) {
         if (item.name == child_name) {
@@ -63,13 +62,12 @@ std::string trim_copy(std::string_view value) {
 }
 
 bool is_name_start(char value) {
-    return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') ||
-           value == '_' || value == ':';
+    return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') || value == '_' ||
+           value == ':';
 }
 
 bool is_name_char(char value) {
-    return is_name_start(value) || (value >= '0' && value <= '9') || value == '-' ||
-           value == '.';
+    return is_name_start(value) || (value >= '0' && value <= '9') || value == '-' || value == '.';
 }
 
 void append_utf8(std::string& target, std::uint32_t code_point) {
@@ -148,8 +146,7 @@ class Parser {
     }
 
     Result<XmlElement> failure() const {
-        return Result<XmlElement>::failure(
-            make_error(ErrorCode::kInvalidArgument, error_));
+        return Result<XmlElement>::failure(make_error(ErrorCode::kInvalidArgument, error_));
     }
 
     Result<XmlElement> fail(const std::string& message) {
@@ -256,12 +253,10 @@ class Parser {
                 continue;
             }
             const std::size_t semicolon = raw.find(';', cursor + 1);
-            if (semicolon == std::string_view::npos ||
-                semicolon - cursor > kMaxEntityLength) {
+            if (semicolon == std::string_view::npos || semicolon - cursor > kMaxEntityLength) {
                 return fail_bool("XML 实体缺少分号或过长");
             }
-            const std::string_view entity =
-                raw.substr(cursor + 1, semicolon - cursor - 1);
+            const std::string_view entity = raw.substr(cursor + 1, semicolon - cursor - 1);
             if (entity == "amp") {
                 out.push_back('&');
             } else if (entity == "lt") {
@@ -285,10 +280,8 @@ class Parser {
                     return fail_bool("数字字符引用为空");
                 }
                 char* end = nullptr;
-                const unsigned long parsed =
-                    std::strtoul(digits.c_str(), &end, base);
-                if (end == nullptr || *end != '\0' || parsed == 0 ||
-                    parsed > 0x10FFFFUL ||
+                const unsigned long parsed = std::strtoul(digits.c_str(), &end, base);
+                if (end == nullptr || *end != '\0' || parsed == 0 || parsed > 0x10FFFFUL ||
                     (parsed >= 0xD800UL && parsed <= 0xDFFFUL)) {
                     return fail_bool("非法数字字符引用 &" + std::string(entity) + ";");
                 }

@@ -31,16 +31,15 @@ void put_u32(Bytes& out, std::uint32_t value) {
 
 std::uint32_t zip_crc(const Bytes& data) {
     return static_cast<std::uint32_t>(
-        crc32(0L, data.empty() ? Z_NULL : data.data(),
-              static_cast<uInt>(data.size())));
+        crc32(0L, data.empty() ? Z_NULL : data.data(), static_cast<uInt>(data.size())));
 }
 
 /// 用 zlib compress2 生成 zlib 流，再剥掉 2 B 头和 4 B Adler-32，得到 raw deflate。
 Bytes raw_deflate(const Bytes& data) {
     uLongf bound = compressBound(static_cast<uLong>(data.size()));
     Bytes zlib_stream(bound, 0);
-    const int rc = compress2(zlib_stream.data(), &bound, data.data(),
-                             static_cast<uLong>(data.size()), 6);
+    const int rc =
+        compress2(zlib_stream.data(), &bound, data.data(), static_cast<uLong>(data.size()), 6);
     EXPECT_EQ(rc, Z_OK);
     zlib_stream.resize(bound);
     EXPECT_GE(zlib_stream.size(), 6U);
@@ -75,8 +74,7 @@ Bytes build_zip(const std::vector<EntrySpec>& specs) {
         if (spec.override_method != 0) {
             record.method = spec.override_method;
         }
-        const Bytes compressed =
-            spec.deflate ? raw_deflate(spec.data) : spec.data;
+        const Bytes compressed = spec.deflate ? raw_deflate(spec.data) : spec.data;
         record.crc = zip_crc(spec.data);
         if (spec.corrupt_crc) {
             record.crc ^= 0xFFFFFFFFU;
@@ -122,8 +120,7 @@ Bytes build_zip(const std::vector<EntrySpec>& specs) {
         put_u32(out, record.local_offset);
         out.insert(out.end(), record.name.begin(), record.name.end());
     }
-    const std::uint32_t central_size =
-        static_cast<std::uint32_t>(out.size()) - central_offset;
+    const std::uint32_t central_size = static_cast<std::uint32_t>(out.size()) - central_offset;
 
     put_u32(out, kEocdSignature);
     put_u16(out, 0); // disk
@@ -167,8 +164,8 @@ TEST(u3vZipTest, ParsesDeflateEntry) {
 }
 
 TEST(u3vZipTest, ParsesMultipleEntriesAndExtractsFirst) {
-    const Bytes archive = build_zip({{"first.xml", text("first"), false},
-                                     {"second.bin", text("second-second"), true}});
+    const Bytes archive = build_zip(
+        {{"first.xml", text("first"), false}, {"second.bin", text("second-second"), true}});
     auto parsed = parse_zip(archive.data(), archive.size());
     ASSERT_TRUE(parsed.ok()) << parsed.error().message;
     ASSERT_EQ(parsed.value().size(), 2U);
@@ -195,8 +192,7 @@ TEST(u3vZipTest, RejectsTruncatedArchive) {
     truncated.resize(truncated.size() - 8);
     auto parsed = parse_zip(truncated.data(), truncated.size());
     EXPECT_FALSE(parsed.ok());
-    EXPECT_NE(parsed.error().message.find("EOCD"), std::string::npos)
-        << parsed.error().message;
+    EXPECT_NE(parsed.error().message.find("EOCD"), std::string::npos) << parsed.error().message;
 }
 
 TEST(u3vZipTest, RejectsBadEocdSignature) {
@@ -211,8 +207,7 @@ TEST(u3vZipTest, RejectsBadLocalHeader) {
     archive[0] = 0;
     auto parsed = parse_zip(archive.data(), archive.size());
     EXPECT_FALSE(parsed.ok());
-    EXPECT_NE(parsed.error().message.find("本地头"), std::string::npos)
-        << parsed.error().message;
+    EXPECT_NE(parsed.error().message.find("本地头"), std::string::npos) << parsed.error().message;
 }
 
 TEST(u3vZipTest, RejectsUnsupportedMethod) {
@@ -221,16 +216,14 @@ TEST(u3vZipTest, RejectsUnsupportedMethod) {
     auto parsed = parse_zip(archive.data(), archive.size());
     EXPECT_FALSE(parsed.ok());
     EXPECT_EQ(parsed.error().code, ErrorCode::kNotSupported);
-    EXPECT_NE(parsed.error().message.find("压缩方式"), std::string::npos)
-        << parsed.error().message;
+    EXPECT_NE(parsed.error().message.find("压缩方式"), std::string::npos) << parsed.error().message;
 }
 
 TEST(u3vZipTest, RejectsCrcMismatch) {
     const Bytes archive = build_zip({{"a.xml", text("payload"), false, 0, true}});
     auto parsed = parse_zip(archive.data(), archive.size());
     EXPECT_FALSE(parsed.ok());
-    EXPECT_NE(parsed.error().message.find("CRC"), std::string::npos)
-        << parsed.error().message;
+    EXPECT_NE(parsed.error().message.find("CRC"), std::string::npos) << parsed.error().message;
 }
 
 TEST(u3vZipTest, RejectsEmptyInputAndEmptyArchive) {

@@ -16,7 +16,8 @@ inline constexpr std::uint64_t kManifestTableAddress = 0x60000;
 
 /// @brief manifest 表头长度：u64 entry count。
 inline constexpr std::size_t kManifestTableHeaderSize = 8;
-/// @brief 每个 manifest 条目 64 B（版本 4 + schema 4 + 地址 8 + 大小 8 + 哈希 16 + 算法 8 + 保留 16）。
+/// @brief 每个 manifest 条目 64 B（版本 4 + schema 4 + 地址 8 + 大小 8 + 哈希 16 + 算法 8 + 保留
+/// 16）。
 inline constexpr std::size_t kManifestEntrySize = 64;
 /// @brief 条目数安全上限：真机为 1，留 32 条余量。
 inline constexpr std::uint64_t kManifestMaxEntries = 32;
@@ -40,15 +41,15 @@ inline constexpr std::uint32_t kManifestSchemaTypeZip = 1;
  * +0x18 16 B hash、+0x28 u64 hash algorithm。
  */
 struct ManifestFile {
-    std::uint8_t version_major = 0;    ///< 文件版本主号（u32 的最高字节）。
-    std::uint8_t version_minor = 0;    ///< 文件版本次号（u32 的 16..23 位）。
-    std::uint16_t version_subminor = 0; ///< 文件版本子号（u32 的低 16 位）。
-    std::uint32_t schema = 0;          ///< 原始 schema 字。
-    std::uint32_t schema_type = 0;     ///< schema 的 bits 10..15：0=XML，1=ZIP。
-    std::uint64_t address = 0;         ///< 文件在设备内存中的地址。
-    std::uint64_t size = 0;            ///< 文件字节数。
+    std::uint8_t version_major = 0;      ///< 文件版本主号（u32 的最高字节）。
+    std::uint8_t version_minor = 0;      ///< 文件版本次号（u32 的 16..23 位）。
+    std::uint16_t version_subminor = 0;  ///< 文件版本子号（u32 的低 16 位）。
+    std::uint32_t schema = 0;            ///< 原始 schema 字。
+    std::uint32_t schema_type = 0;       ///< schema 的 bits 10..15：0=XML，1=ZIP。
+    std::uint64_t address = 0;           ///< 文件在设备内存中的地址。
+    std::uint64_t size = 0;              ///< 文件字节数。
     std::array<std::uint8_t, 16> hash{}; ///< 16 B 哈希；S2 不做 SHA-256 校验。
-    std::uint64_t hash_algorithm = 0;  ///< 哈希算法编号（SHA-256 通常为 1）。
+    std::uint64_t hash_algorithm = 0;    ///< 哈希算法编号（SHA-256 通常为 1）。
 
     /// @brief 条目描述的是否是 ZIP（schema type 1）。
     bool is_zip() const {
@@ -58,8 +59,8 @@ struct ManifestFile {
 
 /// @brief manifest 表（尚未读取负载）。
 struct Manifest {
-    std::uint64_t entry_count = 0;      ///< 表里的条目数。
-    std::vector<ManifestFile> entries;  ///< 条目列表。
+    std::uint64_t entry_count = 0;     ///< 表里的条目数。
+    std::vector<ManifestFile> entries; ///< 条目列表。
 };
 
 /// @brief 一次读取的结果：manifest 条目 + 解包后的 GenICam 文件。
@@ -77,8 +78,7 @@ struct GenicamArchive {
  * @param table_address manifest 表地址，默认 0x60000。
  * @return 条目表；读失败、条目数越界、地址/大小非法时返回可读错误。
  */
-Result<Manifest> read_manifest(RegisterIo& io,
-                               std::uint64_t table_address = kManifestTableAddress);
+Result<Manifest> read_manifest(RegisterIo& io, std::uint64_t table_address = kManifestTableAddress);
 
 /**
  * @brief 按条目地址分块读取文件负载（每块 ≤1500 B）。
@@ -89,8 +89,7 @@ Result<Manifest> read_manifest(RegisterIo& io,
  * @param file manifest 条目（用 address/size）。
  * @return 负载字节；越界、读失败或超过 16 MiB 上限时返回错误。
  */
-Result<std::vector<std::uint8_t>> read_manifest_payload(
-    RegisterIo& io, const ManifestFile& file);
+Result<std::vector<std::uint8_t>> read_manifest_payload(RegisterIo& io, const ManifestFile& file);
 
 /**
  * @brief 读取 manifest、分块取回负载并解包成 GenICam 文件。
@@ -101,11 +100,11 @@ Result<std::vector<std::uint8_t>> read_manifest_payload(
  * @param io 寄存器读写接缝。
  * @param table_address manifest 表地址，默认 0x60000。
  */
-Result<GenicamArchive> read_genicam_archive(
-    RegisterIo& io, std::uint64_t table_address = kManifestTableAddress);
+Result<GenicamArchive> read_genicam_archive(RegisterIo& io,
+                                            std::uint64_t table_address = kManifestTableAddress);
 
 /// @brief 读取并解包，返回 GenICam XML 文本（UTF-8）。
-Result<std::string> read_genicam_xml(
-    RegisterIo& io, std::uint64_t table_address = kManifestTableAddress);
+Result<std::string> read_genicam_xml(RegisterIo& io,
+                                     std::uint64_t table_address = kManifestTableAddress);
 
 } // namespace diesel::platform::driver::hikvision::u3v

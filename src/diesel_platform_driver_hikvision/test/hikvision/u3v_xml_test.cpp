@@ -45,12 +45,11 @@ TEST(u3vXmlTest, ParsesElementsAttributesAndText) {
 }
 
 TEST(u3vXmlTest, HandlesEntitiesAndCdata) {
-    const std::string document =
-        "<root a=\"1 &amp; 2\" b='&lt;tag&gt;'>"
-        "A&amp;B &quot;quoted&quot; &#65;&#x42;"
-        "<cdata><![CDATA[<raw>&not-parsed</raw>]]></cdata>"
-        "<![CDATA[<raw2>&also-not-parsed</raw2>]]>"
-        "</root>";
+    const std::string document = "<root a=\"1 &amp; 2\" b='&lt;tag&gt;'>"
+                                 "A&amp;B &quot;quoted&quot; &#65;&#x42;"
+                                 "<cdata><![CDATA[<raw>&not-parsed</raw>]]></cdata>"
+                                 "<![CDATA[<raw2>&also-not-parsed</raw2>]]>"
+                                 "</root>";
     auto parsed = parse_xml(document);
     ASSERT_TRUE(parsed.ok()) << parsed.error().message;
     ASSERT_NE(parsed.value().attribute("a"), nullptr);
@@ -60,8 +59,7 @@ TEST(u3vXmlTest, HandlesEntitiesAndCdata) {
     const XmlElement* cdata = parsed.value().child("cdata");
     ASSERT_NE(cdata, nullptr);
     EXPECT_EQ(cdata->text, "<raw>&not-parsed</raw>");
-    EXPECT_EQ(parsed.value().text,
-              "A&B \"quoted\" AB<raw2>&also-not-parsed</raw2>");
+    EXPECT_EQ(parsed.value().text, "A&B \"quoted\" AB<raw2>&also-not-parsed</raw2>");
 }
 
 TEST(u3vXmlTest, HandlesNamespacesAndBom) {
@@ -124,8 +122,7 @@ TEST(u3vXmlTest, RejectsTooDeepNesting) {
     }
     auto parsed = parse_xml(document);
     EXPECT_FALSE(parsed.ok());
-    EXPECT_NE(parsed.error().message.find("嵌套"), std::string::npos)
-        << parsed.error().message;
+    EXPECT_NE(parsed.error().message.find("嵌套"), std::string::npos) << parsed.error().message;
 }
 
 } // namespace

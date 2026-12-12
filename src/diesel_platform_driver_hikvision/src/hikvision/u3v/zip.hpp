@@ -16,12 +16,12 @@ namespace diesel::platform::driver::hikvision::u3v {
  * 本结构是解析结果：文件名、压缩方式、大小与解压后的字节。
  */
 struct ZipEntry {
-    std::string name;                  ///< 中央目录里的文件名，原样保留（通常是一个 .xml）。
-    std::uint16_t method = 0;          ///< 0 = stored，8 = deflate。
-    std::uint32_t crc32 = 0;           ///< 中央目录记录的 CRC-32（解压后已校验）。
-    std::uint32_t compressed_size = 0; ///< 负载在归档里的字节数。
+    std::string name;                    ///< 中央目录里的文件名，原样保留（通常是一个 .xml）。
+    std::uint16_t method = 0;            ///< 0 = stored，8 = deflate。
+    std::uint32_t crc32 = 0;             ///< 中央目录记录的 CRC-32（解压后已校验）。
+    std::uint32_t compressed_size = 0;   ///< 负载在归档里的字节数。
     std::uint32_t uncompressed_size = 0; ///< 解压后的字节数。
-    std::vector<std::uint8_t> data;    ///< 解压后的内容。
+    std::vector<std::uint8_t> data;      ///< 解压后的内容。
 };
 
 /**
@@ -39,8 +39,7 @@ struct ZipEntry {
 Result<std::vector<ZipEntry>> parse_zip(const std::uint8_t* data, std::size_t size);
 
 /// @brief `parse_zip` 的 vector 便捷重载。
-inline Result<std::vector<ZipEntry>> parse_zip(
-    const std::vector<std::uint8_t>& archive) {
+inline Result<std::vector<ZipEntry>> parse_zip(const std::vector<std::uint8_t>& archive) {
     return parse_zip(archive.data(), archive.size());
 }
 
@@ -52,8 +51,7 @@ inline Result<std::vector<ZipEntry>> parse_zip(
 Result<ZipEntry> extract_first_file(const std::uint8_t* data, std::size_t size);
 
 /// @brief `extract_first_file` 的 vector 便捷重载。
-inline Result<ZipEntry> extract_first_file(
-    const std::vector<std::uint8_t>& archive) {
+inline Result<ZipEntry> extract_first_file(const std::vector<std::uint8_t>& archive) {
     return extract_first_file(archive.data(), archive.size());
 }
 
@@ -67,8 +65,7 @@ inline Result<ZipEntry> extract_first_file(
  * @param expected_size 期望的解压字节数（来自中央目录）；0 表示不校验。
  * @return 解压结果；数据损坏或超过安全上限时返回 `kInvalidArgument`。
  */
-Result<std::vector<std::uint8_t>> inflate_raw(const std::uint8_t* compressed,
-                                              std::size_t size,
+Result<std::vector<std::uint8_t>> inflate_raw(const std::uint8_t* compressed, std::size_t size,
                                               std::size_t expected_size);
 
 } // namespace diesel::platform::driver::hikvision::u3v

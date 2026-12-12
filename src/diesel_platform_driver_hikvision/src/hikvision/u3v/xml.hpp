@@ -28,10 +28,10 @@ struct XmlAttribute {
  * 文本按原样保存（不 trim）；取值时用 `child_text()` 或自行 trim。
  */
 struct XmlElement {
-    std::string name;                            ///< 元素名（已去掉前缀）。
-    std::vector<XmlAttribute> attributes;        ///< 属性表，按出现顺序。
-    std::string text;                            ///< 直接文本（已解码，按原样）。
-    std::vector<XmlElement> children;            ///< 子元素，按文档顺序。
+    std::string name;                     ///< 元素名（已去掉前缀）。
+    std::vector<XmlAttribute> attributes; ///< 属性表，按出现顺序。
+    std::string text;                     ///< 直接文本（已解码，按原样）。
+    std::vector<XmlElement> children;     ///< 子元素，按文档顺序。
 
     /// @brief 查找属性；不存在返回 nullptr。
     const std::string* attribute(std::string_view attribute_name) const;

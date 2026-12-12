@@ -16,8 +16,7 @@ namespace {
 using Bytes = std::vector<std::uint8_t>;
 
 std::uint32_t read_u32(const std::uint8_t* data) {
-    return static_cast<std::uint32_t>(data[0]) |
-           (static_cast<std::uint32_t>(data[1]) << 8) |
+    return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
            (static_cast<std::uint32_t>(data[2]) << 16) |
            (static_cast<std::uint32_t>(data[3]) << 24);
 }
@@ -41,16 +40,15 @@ Result<Bytes> read_bytes(RegisterIo& io, std::uint64_t address, std::size_t size
         if (!result.ok()) {
             return Result<Bytes>::failure(make_error(
                 result.error().code,
-                std::string(what) + "：读取 0x" + std::to_string(address + offset) +
-                    " 失败（" + std::to_string(chunk) + " B）：" +
-                    result.error().message));
+                std::string(what) + "：读取 0x" + std::to_string(address + offset) + " 失败（" +
+                    std::to_string(chunk) + " B）：" + result.error().message));
         }
         if (result.value().size() != chunk) {
-            return Result<Bytes>::failure(make_error(
-                ErrorCode::kInvalidArgument,
-                std::string(what) + "：0x" + std::to_string(address + offset) +
-                    " 期望返回 " + std::to_string(chunk) + " B，实际 " +
-                    std::to_string(result.value().size()) + " B"));
+            return Result<Bytes>::failure(
+                make_error(ErrorCode::kInvalidArgument,
+                           std::string(what) + "：0x" + std::to_string(address + offset) +
+                               " 期望返回 " + std::to_string(chunk) + " B，实际 " +
+                               std::to_string(result.value().size()) + " B"));
         }
         output.insert(output.end(), result.value().begin(), result.value().end());
         offset += chunk;
@@ -73,18 +71,18 @@ Result<ManifestFile> parse_entry(const std::uint8_t* raw) {
     file.hash_algorithm = read_u64(raw + 0x28);
 
     if (file.size == 0) {
-        return Result<ManifestFile>::failure(make_error(
-            ErrorCode::kInvalidArgument, "manifest 条目的文件大小为 0，无法读取"));
+        return Result<ManifestFile>::failure(
+            make_error(ErrorCode::kInvalidArgument, "manifest 条目的文件大小为 0，无法读取"));
     }
     if (file.size > kManifestMaxPayloadBytes) {
-        return Result<ManifestFile>::failure(make_error(
-            ErrorCode::kInvalidArgument,
-            "manifest 条目大小 " + std::to_string(file.size) +
-                " B 超过 16 MiB 上限（真机 ZIP 100,375 B / XML 1,119,900 B）"));
+        return Result<ManifestFile>::failure(
+            make_error(ErrorCode::kInvalidArgument,
+                       "manifest 条目大小 " + std::to_string(file.size) +
+                           " B 超过 16 MiB 上限（真机 ZIP 100,375 B / XML 1,119,900 B）"));
     }
     if (file.address > std::numeric_limits<std::uint64_t>::max() - file.size) {
-        return Result<ManifestFile>::failure(make_error(
-            ErrorCode::kInvalidArgument, "manifest 条目的地址 + 大小溢出 64 位"));
+        return Result<ManifestFile>::failure(
+            make_error(ErrorCode::kInvalidArgument, "manifest 条目的地址 + 大小溢出 64 位"));
     }
     return Result<ManifestFile>::success(file);
 }
@@ -101,9 +99,9 @@ Result<ManifestFile> select_file(const Manifest& manifest) {
             return Result<ManifestFile>::success(file);
         }
     }
-    return Result<ManifestFile>::failure(make_error(
-        ErrorCode::kNotSupported,
-        "manifest 里没有可用的 GenICam 文件（既不是 ZIP 也不是 raw XML）"));
+    return Result<ManifestFile>::failure(
+        make_error(ErrorCode::kNotSupported,
+                   "manifest 里没有可用的 GenICam 文件（既不是 ZIP 也不是 raw XML）"));
 }
 
 } // namespace
@@ -113,15 +111,13 @@ Result<Manifest> read_manifest(RegisterIo& io, std::uint64_t table_address) {
     auto header = io.read(table_address, kManifestTableHeaderSize);
     if (!header.ok()) {
         return Result<Manifest>::failure(make_error(
-            header.error().code,
-            "读取 manifest 表头（0x" + std::to_string(table_address) +
-                "）失败：" + header.error().message));
+            header.error().code, "读取 manifest 表头（0x" + std::to_string(table_address) +
+                                     "）失败：" + header.error().message));
     }
     if (header.value().size() != kManifestTableHeaderSize) {
         return Result<Manifest>::failure(make_error(
             ErrorCode::kInvalidArgument,
-            "manifest 表头应返回 8 B，实际 " +
-                std::to_string(header.value().size()) + " B"));
+            "manifest 表头应返回 8 B，实际 " + std::to_string(header.value().size()) + " B"));
     }
     manifest.entry_count = read_u64(header.value().data());
     if (manifest.entry_count == 0) {
@@ -129,10 +125,9 @@ Result<Manifest> read_manifest(RegisterIo& io, std::uint64_t table_address) {
             ErrorCode::kInvalidArgument, "manifest 表的条目数为 0，设备没有发布 GenICam 文件"));
     }
     if (manifest.entry_count > kManifestMaxEntries) {
-        return Result<Manifest>::failure(make_error(
-            ErrorCode::kInvalidArgument,
-            "manifest 条目数 " + std::to_string(manifest.entry_count) +
-                " 超过上限 32"));
+        return Result<Manifest>::failure(
+            make_error(ErrorCode::kInvalidArgument,
+                       "manifest 条目数 " + std::to_string(manifest.entry_count) + " 超过上限 32"));
     }
 
     manifest.entries.reserve(static_cast<std::size_t>(manifest.entry_count));
@@ -154,20 +149,18 @@ Result<Manifest> read_manifest(RegisterIo& io, std::uint64_t table_address) {
 
 Result<Bytes> read_manifest_payload(RegisterIo& io, const ManifestFile& file) {
     if (file.size > kManifestMaxPayloadBytes) {
-        return Result<Bytes>::failure(make_error(
-            ErrorCode::kInvalidArgument,
-            "manifest 负载 " + std::to_string(file.size) + " B 超过 16 MiB 上限"));
+        return Result<Bytes>::failure(
+            make_error(ErrorCode::kInvalidArgument,
+                       "manifest 负载 " + std::to_string(file.size) + " B 超过 16 MiB 上限"));
     }
     if (file.size == 0) {
         return Result<Bytes>::failure(
             make_error(ErrorCode::kInvalidArgument, "manifest 负载大小为 0"));
     }
-    return read_bytes(io, file.address, static_cast<std::size_t>(file.size),
-                      "manifest 负载");
+    return read_bytes(io, file.address, static_cast<std::size_t>(file.size), "manifest 负载");
 }
 
-Result<GenicamArchive> read_genicam_archive(RegisterIo& io,
-                                            std::uint64_t table_address) {
+Result<GenicamArchive> read_genicam_archive(RegisterIo& io, std::uint64_t table_address) {
     auto manifest = read_manifest(io, table_address);
     if (!manifest.ok()) {
         return Result<GenicamArchive>::failure(manifest.error());
@@ -186,16 +179,14 @@ Result<GenicamArchive> read_genicam_archive(RegisterIo& io,
     if (file.value().is_zip()) {
         auto entry = extract_first_file(payload.value());
         if (!entry.ok()) {
-            return Result<GenicamArchive>::failure(make_error(
-                entry.error().code,
-                "解包 manifest ZIP 失败：" + entry.error().message));
+            return Result<GenicamArchive>::failure(
+                make_error(entry.error().code, "解包 manifest ZIP 失败：" + entry.error().message));
         }
         archive.entry = std::move(entry.value());
     } else {
         archive.entry.name.clear();
         archive.entry.method = 0;
-        archive.entry.uncompressed_size =
-            static_cast<std::uint32_t>(payload.value().size());
+        archive.entry.uncompressed_size = static_cast<std::uint32_t>(payload.value().size());
         archive.entry.compressed_size = archive.entry.uncompressed_size;
         archive.entry.data = std::move(payload.value());
     }
@@ -208,8 +199,8 @@ Result<std::string> read_genicam_xml(RegisterIo& io, std::uint64_t table_address
         return Result<std::string>::failure(archive.error());
     }
     if (archive.value().entry.data.empty()) {
-        return Result<std::string>::failure(make_error(
-            ErrorCode::kInvalidArgument, "GenICam 文件内容为空"));
+        return Result<std::string>::failure(
+            make_error(ErrorCode::kInvalidArgument, "GenICam 文件内容为空"));
     }
     const auto& data = archive.value().entry.data;
     return Result<std::string>::success(

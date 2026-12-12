@@ -38,10 +38,8 @@ std::uint16_t read_u16(const std::uint8_t* p) {
 }
 
 std::uint32_t read_u32(const std::uint8_t* p) {
-    return static_cast<std::uint32_t>(p[0]) |
-           (static_cast<std::uint32_t>(p[1]) << 8) |
-           (static_cast<std::uint32_t>(p[2]) << 16) |
-           (static_cast<std::uint32_t>(p[3]) << 24);
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
 Result<std::vector<ZipEntry>> fail(std::string message) {
@@ -50,14 +48,12 @@ Result<std::vector<ZipEntry>> fail(std::string message) {
 }
 
 Result<ZipEntry> fail_entry(std::string message) {
-    return Result<ZipEntry>::failure(
-        make_error(ErrorCode::kInvalidArgument, std::move(message)));
+    return Result<ZipEntry>::failure(make_error(ErrorCode::kInvalidArgument, std::move(message)));
 }
 
 } // namespace
 
-Result<std::vector<std::uint8_t>> inflate_raw(const std::uint8_t* compressed,
-                                              std::size_t size,
+Result<std::vector<std::uint8_t>> inflate_raw(const std::uint8_t* compressed, std::size_t size,
                                               std::size_t expected_size) {
     using ResultBytes = Result<std::vector<std::uint8_t>>;
     if (compressed == nullptr && size != 0) {
@@ -66,9 +62,8 @@ Result<std::vector<std::uint8_t>> inflate_raw(const std::uint8_t* compressed,
     }
     if (expected_size > kMaxArchiveBytes) {
         return ResultBytes::failure(make_error(
-            ErrorCode::kInvalidArgument,
-            "deflate 期望解压长度 " + std::to_string(expected_size) +
-                " B 超过安全上限 64 MiB，拒绝分配"));
+            ErrorCode::kInvalidArgument, "deflate 期望解压长度 " + std::to_string(expected_size) +
+                                             " B 超过安全上限 64 MiB，拒绝分配"));
     }
 
     z_stream stream{};
@@ -83,8 +78,8 @@ Result<std::vector<std::uint8_t>> inflate_raw(const std::uint8_t* compressed,
     std::vector<std::uint8_t> chunk(kInflateChunk);
 
     stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(compressed));
-    stream.avail_in = static_cast<uInt>(std::min<std::size_t>(
-        size, static_cast<std::size_t>(0xFFFFFFFFU)));
+    stream.avail_in =
+        static_cast<uInt>(std::min<std::size_t>(size, static_cast<std::size_t>(0xFFFFFFFFU)));
 
     int rc = Z_OK;
     while (rc != Z_STREAM_END) {
@@ -96,34 +91,33 @@ Result<std::vector<std::uint8_t>> inflate_raw(const std::uint8_t* compressed,
             if (output.size() + produced > kMaxArchiveBytes) {
                 inflateEnd(&stream);
                 return ResultBytes::failure(make_error(
-                    ErrorCode::kInvalidArgument,
-                    "deflate 解压结果超过安全上限 64 MiB，拒绝继续"));
+                    ErrorCode::kInvalidArgument, "deflate 解压结果超过安全上限 64 MiB，拒绝继续"));
             }
-            output.insert(output.end(), chunk.begin(), chunk.begin() +
-                                                       static_cast<std::ptrdiff_t>(produced));
+            output.insert(output.end(), chunk.begin(),
+                          chunk.begin() + static_cast<std::ptrdiff_t>(produced));
         }
         if (rc == Z_STREAM_END) {
             break;
         }
         if (rc != Z_OK && rc != Z_BUF_ERROR) {
             inflateEnd(&stream);
-            return ResultBytes::failure(make_error(
-                ErrorCode::kInvalidArgument,
-                "deflate 解压失败（zlib rc=" + std::to_string(rc) + "），归档可能损坏"));
+            return ResultBytes::failure(
+                make_error(ErrorCode::kInvalidArgument,
+                           "deflate 解压失败（zlib rc=" + std::to_string(rc) + "），归档可能损坏"));
         }
         if (stream.avail_in == 0 && produced == 0) {
             inflateEnd(&stream);
-            return ResultBytes::failure(make_error(
-                ErrorCode::kInvalidArgument, "deflate 数据在流结束前耗尽，归档被截断"));
+            return ResultBytes::failure(
+                make_error(ErrorCode::kInvalidArgument, "deflate 数据在流结束前耗尽，归档被截断"));
         }
     }
     inflateEnd(&stream);
 
     if (expected_size != 0 && output.size() != expected_size) {
-        return ResultBytes::failure(make_error(
-            ErrorCode::kInvalidArgument,
-            "deflate 解压长度 " + std::to_string(output.size()) + " B 与中央目录记录 " +
-                std::to_string(expected_size) + " B 不一致"));
+        return ResultBytes::failure(make_error(ErrorCode::kInvalidArgument,
+                                               "deflate 解压长度 " + std::to_string(output.size()) +
+                                                   " B 与中央目录记录 " +
+                                                   std::to_string(expected_size) + " B 不一致"));
     }
     return ResultBytes::success(std::move(output));
 }
@@ -163,9 +157,8 @@ Result<std::vector<ZipEntry>> parse_zip(const std::uint8_t* data, std::size_t si
         return fail("ZIP 条目数 " + std::to_string(entry_count) + " 超过安全上限 4096");
     }
     if (static_cast<std::size_t>(central_offset) + central_size > size) {
-        return fail("ZIP 中央目录越界（offset=" + std::to_string(central_offset) +
-                    "，size=" + std::to_string(central_size) + "，归档=" +
-                    std::to_string(size) + " B）");
+        return fail("ZIP 中央目录越界（offset=" + std::to_string(central_offset) + "，size=" +
+                    std::to_string(central_size) + "，归档=" + std::to_string(size) + " B）");
     }
 
     std::vector<ZipEntry> entries;
@@ -176,8 +169,7 @@ Result<std::vector<ZipEntry>> parse_zip(const std::uint8_t* data, std::size_t si
             return fail("ZIP 中央目录第 " + std::to_string(index) + " 条被截断");
         }
         if (read_u32(data + cursor) != kCentralHeaderSignature) {
-            return fail("ZIP 中央目录第 " + std::to_string(index) +
-                        " 条签名错误，期望 0x02014b50");
+            return fail("ZIP 中央目录第 " + std::to_string(index) + " 条签名错误，期望 0x02014b50");
         }
         ZipEntry entry;
         entry.method = read_u16(data + cursor + 10);
@@ -203,36 +195,34 @@ Result<std::vector<ZipEntry>> parse_zip(const std::uint8_t* data, std::size_t si
         }
         const std::uint16_t local_name_length = read_u16(data + local_offset + 26);
         const std::uint16_t local_extra_length = read_u16(data + local_offset + 28);
-        const std::size_t data_offset =
-            static_cast<std::size_t>(local_offset) + kLocalHeaderFixedSize + local_name_length +
-            local_extra_length;
+        const std::size_t data_offset = static_cast<std::size_t>(local_offset) +
+                                        kLocalHeaderFixedSize + local_name_length +
+                                        local_extra_length;
         if (data_offset + entry.compressed_size > size) {
-            return fail("ZIP 条目 " + entry.name + " 的负载越界（data_offset=" +
-                        std::to_string(data_offset) + "，compressed=" +
-                        std::to_string(entry.compressed_size) + "）");
+            return fail("ZIP 条目 " + entry.name +
+                        " 的负载越界（data_offset=" + std::to_string(data_offset) +
+                        "，compressed=" + std::to_string(entry.compressed_size) + "）");
         }
 
         if (entry.method == 0) {
             if (entry.compressed_size != entry.uncompressed_size) {
-                return fail("ZIP 条目 " + entry.name +
-                            " 是 stored 但压缩/原始长度不一致（" +
+                return fail("ZIP 条目 " + entry.name + " 是 stored 但压缩/原始长度不一致（" +
                             std::to_string(entry.compressed_size) + " vs " +
                             std::to_string(entry.uncompressed_size) + "）");
             }
-            entry.data.assign(data + data_offset,
-                              data + data_offset + entry.compressed_size);
+            entry.data.assign(data + data_offset, data + data_offset + entry.compressed_size);
         } else if (entry.method == 8) {
-            auto inflated = inflate_raw(data + data_offset, entry.compressed_size,
-                                        entry.uncompressed_size);
+            auto inflated =
+                inflate_raw(data + data_offset, entry.compressed_size, entry.uncompressed_size);
             if (!inflated.ok()) {
                 return fail("ZIP 条目 " + entry.name + " 解压失败：" + inflated.error().message);
             }
             entry.data = std::move(inflated.value());
         } else {
-            return Result<std::vector<ZipEntry>>::failure(make_error(
-                ErrorCode::kNotSupported,
-                "ZIP 条目 " + entry.name + " 使用不支持的压缩方式 " +
-                    std::to_string(entry.method) + "（只支持 stored=0 / deflate=8）"));
+            return Result<std::vector<ZipEntry>>::failure(
+                make_error(ErrorCode::kNotSupported,
+                           "ZIP 条目 " + entry.name + " 使用不支持的压缩方式 " +
+                               std::to_string(entry.method) + "（只支持 stored=0 / deflate=8）"));
         }
 
         if (entry.data.size() != entry.uncompressed_size) {
@@ -240,9 +230,8 @@ Result<std::vector<ZipEntry>> parse_zip(const std::uint8_t* data, std::size_t si
                         std::to_string(entry.data.size()) + " B 与目录记录 " +
                         std::to_string(entry.uncompressed_size) + " B 不一致");
         }
-        const uLong actual_crc =
-            crc32(0L, entry.data.empty() ? Z_NULL : entry.data.data(),
-                  static_cast<uInt>(entry.data.size()));
+        const uLong actual_crc = crc32(0L, entry.data.empty() ? Z_NULL : entry.data.data(),
+                                       static_cast<uInt>(entry.data.size()));
         if (static_cast<std::uint32_t>(actual_crc) != entry.crc32) {
             return fail("ZIP 条目 " + entry.name + " CRC-32 校验失败（记录 0x" +
                         std::to_string(entry.crc32) + "，实际 0x" +

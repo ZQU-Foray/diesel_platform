@@ -25,8 +25,7 @@ constexpr std::uint64_t kBigXmlAddress = 0x30000;
 
 class SparseRegisterIo : public RegisterIo {
   public:
-    Result<std::vector<std::uint8_t>> read(std::uint64_t address,
-                                           std::size_t size) override {
+    Result<std::vector<std::uint8_t>> read(std::uint64_t address, std::size_t size) override {
         ++read_count;
         max_read_size = std::max(max_read_size, size);
         std::vector<std::uint8_t> output;
@@ -34,9 +33,9 @@ class SparseRegisterIo : public RegisterIo {
         for (std::size_t index = 0; index < size; ++index) {
             const auto found = memory.find(address + index);
             if (found == memory.end()) {
-                return Result<std::vector<std::uint8_t>>::failure(make_error(
-                    ErrorCode::kInternal,
-                    "伪寄存器未初始化：0x" + std::to_string(address + index)));
+                return Result<std::vector<std::uint8_t>>::failure(
+                    make_error(ErrorCode::kInternal,
+                               "伪寄存器未初始化：0x" + std::to_string(address + index)));
             }
             output.push_back(found->second);
         }
@@ -85,9 +84,8 @@ void put_u32(Bytes& out, std::uint32_t value) {
 
 /// 单文件 stored ZIP：local header + 数据 + central directory + EOCD。
 Bytes build_stored_zip(const std::string& name, const std::string& payload) {
-    const std::uint32_t crc = static_cast<std::uint32_t>(
-        crc32(0L, reinterpret_cast<const Bytef*>(payload.data()),
-              static_cast<uInt>(payload.size())));
+    const std::uint32_t crc = static_cast<std::uint32_t>(crc32(
+        0L, reinterpret_cast<const Bytef*>(payload.data()), static_cast<uInt>(payload.size())));
     Bytes out;
     put_u32(out, 0x04034B50U);
     put_u16(out, 20);
@@ -135,9 +133,8 @@ Bytes build_stored_zip(const std::string& name, const std::string& payload) {
 }
 
 void put_entry(SparseRegisterIo& io, std::uint64_t address, std::uint32_t version,
-               std::uint32_t schema, std::uint64_t file_address,
-               std::uint64_t size, std::uint8_t hash_fill,
-               std::uint64_t hash_algorithm) {
+               std::uint32_t schema, std::uint64_t file_address, std::uint64_t size,
+               std::uint8_t hash_fill, std::uint64_t hash_algorithm) {
     io.put_u32(address, version);
     io.put_u32(address + 4, schema);
     io.put_u64(address + 8, file_address);
@@ -162,8 +159,8 @@ struct Fixture {
         io.put_u64(kTable, 2);
         put_entry(io, kTable + 8, 0x01000000U, 0x0403U, kZipAddress,
                   static_cast<std::uint64_t>(zip.size()), 0x11, 1);
-        put_entry(io, kTable + 8 + kManifestEntrySize, 0x02000305U, 0x0003U,
-                  kXmlAddress, static_cast<std::uint64_t>(xml.size()), 0x22, 0);
+        put_entry(io, kTable + 8 + kManifestEntrySize, 0x02000305U, 0x0003U, kXmlAddress,
+                  static_cast<std::uint64_t>(xml.size()), 0x22, 0);
         io.put_bytes(kZipAddress, zip);
         io.put_text(kXmlAddress, xml);
     }
@@ -209,8 +206,7 @@ TEST(u3vManifestTest, ReadsZipPayloadAndExtractsGenicamXml) {
     ASSERT_TRUE(archive.ok()) << archive.error().message;
     EXPECT_TRUE(archive.value().manifest_file.is_zip());
     EXPECT_EQ(archive.value().entry.name, "genicam.xml");
-    EXPECT_EQ(std::string(archive.value().entry.data.begin(),
-                          archive.value().entry.data.end()),
+    EXPECT_EQ(std::string(archive.value().entry.data.begin(), archive.value().entry.data.end()),
               "<RegisterDescription/>");
 
     auto xml = read_genicam_xml(fixture.io);
@@ -228,9 +224,8 @@ TEST(u3vManifestTest, PrefersZipOverRawXml) {
 
 TEST(u3vManifestTest, ReadsRawXmlInChunksOfAtMost1500Bytes) {
     SparseRegisterIo io;
-    const std::string xml =
-        "<RegisterDescription ModelName=\"Chunked\"><!--" +
-        std::string(4000, 'x') + "--></RegisterDescription>";
+    const std::string xml = "<RegisterDescription ModelName=\"Chunked\"><!--" +
+                            std::string(4000, 'x') + "--></RegisterDescription>";
     ASSERT_GT(xml.size(), 1500U);
     io.put_u64(kTable, 1);
     put_entry(io, kTable + 8, 0x01000000U, 0x0003U, kBigXmlAddress,
@@ -258,15 +253,13 @@ TEST(u3vManifestTest, RejectsEmptyOrOversizedEntryCount) {
     empty.put_u64(kTable, 0);
     auto zero = read_manifest(empty);
     EXPECT_FALSE(zero.ok());
-    EXPECT_NE(zero.error().message.find("条目数为 0"), std::string::npos)
-        << zero.error().message;
+    EXPECT_NE(zero.error().message.find("条目数为 0"), std::string::npos) << zero.error().message;
 
     SparseRegisterIo too_many;
     too_many.put_u64(kTable, kManifestMaxEntries + 1);
     auto many = read_manifest(too_many);
     EXPECT_FALSE(many.ok());
-    EXPECT_NE(many.error().message.find("超过上限"), std::string::npos)
-        << many.error().message;
+    EXPECT_NE(many.error().message.find("超过上限"), std::string::npos) << many.error().message;
 }
 
 TEST(u3vManifestTest, RejectsInvalidEntrySizeAndTruncatedTable) {
@@ -275,8 +268,7 @@ TEST(u3vManifestTest, RejectsInvalidEntrySizeAndTruncatedTable) {
     put_entry(zero_size, kTable + 8, 0x01000000U, 0x0403U, kZipAddress, 0, 0x11, 0);
     auto parsed = read_manifest(zero_size);
     EXPECT_FALSE(parsed.ok());
-    EXPECT_NE(parsed.error().message.find("大小为 0"), std::string::npos)
-        << parsed.error().message;
+    EXPECT_NE(parsed.error().message.find("大小为 0"), std::string::npos) << parsed.error().message;
 
     SparseRegisterIo oversized;
     oversized.put_u64(kTable, 1);
@@ -284,8 +276,7 @@ TEST(u3vManifestTest, RejectsInvalidEntrySizeAndTruncatedTable) {
               kManifestMaxPayloadBytes + 1, 0x11, 0);
     auto too_big = read_manifest(oversized);
     EXPECT_FALSE(too_big.ok());
-    EXPECT_NE(too_big.error().message.find("16 MiB"), std::string::npos)
-        << too_big.error().message;
+    EXPECT_NE(too_big.error().message.find("16 MiB"), std::string::npos) << too_big.error().message;
 
     SparseRegisterIo truncated;
     truncated.put_u64(kTable, 1); // 没有 entry 64 B
@@ -305,8 +296,7 @@ TEST(u3vManifestTest, RejectsCorruptZipPayload) {
 
     auto archive = read_genicam_archive(io);
     EXPECT_FALSE(archive.ok());
-    EXPECT_NE(archive.error().message.find("解包"), std::string::npos)
-        << archive.error().message;
+    EXPECT_NE(archive.error().message.find("解包"), std::string::npos) << archive.error().message;
 }
 
 TEST(u3vManifestTest, RejectsManifestWithoutUsableFile) {

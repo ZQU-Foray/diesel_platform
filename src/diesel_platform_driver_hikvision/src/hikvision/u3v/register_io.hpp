@@ -31,21 +31,18 @@ class RegisterIo {
      * @param size 期望字节数，允许 0（返回空向量）。
      * @return 恰好 `size` 字节；失败时带地址与原因。
      */
-    virtual Result<std::vector<std::uint8_t>> read(std::uint64_t address,
-                                                   std::size_t size) = 0;
+    virtual Result<std::vector<std::uint8_t>> read(std::uint64_t address, std::size_t size) = 0;
 
     /**
      * @brief 写一段寄存器。
      * @param address 64 位目标地址。
      * @param data 待写字节；实现可按单次事务上限分片，但必须保持顺序。
      */
-    virtual Result<void> write(std::uint64_t address,
-                               const std::uint8_t* data,
+    virtual Result<void> write(std::uint64_t address, const std::uint8_t* data,
                                std::size_t size) = 0;
 
     /// 便捷重载：把整段 vector 写出去，子类只需实现指针版本。
-    Result<void> write(std::uint64_t address,
-                       const std::vector<std::uint8_t>& data) {
+    Result<void> write(std::uint64_t address, const std::vector<std::uint8_t>& data) {
         return write(address, data.data(), data.size());
     }
 };
