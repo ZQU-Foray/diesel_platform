@@ -1,11 +1,12 @@
 #include "diesel/platform/driver/hikvision/camera.hpp"
 
 #include <cstdint>
-#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <new>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -20,7 +21,20 @@ namespace diesel::platform::driver::hikvision::detail {
 
 namespace {
 
+/// @brief 现场切回 MVS 的开关；默认（未设置）由原生 USB3 后端接管。
+constexpr const char* kUsb3BackendEnv = "DIESEL_HIKVISION_USB3_BACKEND";
+
+/// @brief 错误文案里说明「为什么又走了 MVS」，避免现场误以为是后端丢了设备。
+constexpr const char* kUsb3BackendSwitchNote =
+    "USB3 已由环境变量 DIESEL_HIKVISION_USB3_BACKEND=mvs 切回 MVS 后端（默认由原生 "
+    "USB3 后端接管）";
+
 using adapted::Transport;
+
+/// @brief 该传输层是否涉及 USB3（切回 MVS 的提示只对这两者有语义）。
+bool involves_usb3(Transport transport) noexcept {
+    return transport == Transport::kUsb3 || transport == Transport::kAny;
+}
 
 /// @brief 把一侧枚举结果转成可嵌进错误消息的短描述（保留失败侧来源）。
 std::string describe_enum_side(const Result<std::vector<DeviceDescriptor>>& result,
@@ -31,6 +45,24 @@ std::string describe_enum_side(const Result<std::vector<DeviceDescriptor>>& resu
     return std::string(side) + "：枚举失败（" + result.error().message + "）";
 }
 
+/**
+ * @brief 在失败结果上追加「被环境变量切回 MVS」的说明（成功路径无 message 可挂）。
+ *
+ * 保持原错误码不变：切回 MVS 只是缩小了后端范围，真正的失败原因（SDK 未编入、
+ * 无权限、无设备）仍由原错误码与消息承载。
+ */
+template <typename T> Result<T> annotate_backend_switch(Result<T> result, Transport transport) {
+    if (result.ok() || !involves_usb3(transport)) {
+        return result;
+    }
+    auto error = result.error();
+    if (!error.message.empty()) {
+        error.message += "；";
+    }
+    error.message += kUsb3BackendSwitchNote;
+    return Result<T>::failure(std::move(error));
+}
+
 } // namespace
 
 /**
@@ -38,8 +70,11 @@ std::string describe_enum_side(const Result<std::vector<DeviceDescriptor>>& resu
  *
  * 语义（审计 P1-5）：
  * - 任一侧有设备即成功，USB3 设备排在前面；
- * - 只有一侧有设备、另一侧失败时，成功结果保留，同时把失败侧原因打到
- *   stderr（Result 无法同时携带成功值和诊断，因此用日志留痕，不再静默丢弃）；
+ * - 合并按 `serial` 去重：非空 serial 只保留首次出现（USB3 侧优先），serial
+ *   为空（读不到 iSerialNumber）的条目不去重，避免误并不同相机；
+ * - 只有一侧有设备、另一侧失败时，成功结果保留。成功分支的 `Result` 不携带
+ *   message，因此这里不再向 stderr 打印诊断（库代码不写标准流）；需要失败侧
+ *   原因时分别 `enumerate(kUsb3)` / `enumerate(kGigE)`；
  * - 两侧都没有设备时返回错误：错误码取第一个非 `kSdkUnavailable` 的真实
  *   错误（USB3 优先）；两侧都是「未发现设备」或「SDK 未启用」时用
  *   `kDeviceNotFound`；错误消息始终带 USB3/GigE 两侧来源。
@@ -48,24 +83,22 @@ Result<std::vector<DeviceDescriptor>>
 merge_any_enumerations(Result<std::vector<DeviceDescriptor>> usb3,
                        Result<std::vector<DeviceDescriptor>> gige) {
     std::vector<DeviceDescriptor> merged;
+    std::unordered_set<std::string> seen_serials;
+    const auto append = [&merged, &seen_serials](std::vector<DeviceDescriptor>& devices) {
+        for (auto& device : devices) {
+            if (!device.serial.empty() && !seen_serials.insert(device.serial).second) {
+                continue;
+            }
+            merged.push_back(std::move(device));
+        }
+    };
     if (usb3.ok()) {
-        merged.insert(merged.end(), std::make_move_iterator(usb3.value().begin()),
-                      std::make_move_iterator(usb3.value().end()));
+        append(usb3.value());
     }
     if (gige.ok()) {
-        merged.insert(merged.end(), std::make_move_iterator(gige.value().begin()),
-                      std::make_move_iterator(gige.value().end()));
+        append(gige.value());
     }
     if (!merged.empty()) {
-        // 成功路径没有 message 字段：把失败侧原因写到 stderr，避免静默丢弃。
-        if (!usb3.ok()) {
-            std::fprintf(stderr, "[hikvision] kAny 枚举：USB3 侧失败：code=%d message=%s\n",
-                         static_cast<int>(usb3.error().code), usb3.error().message.c_str());
-        }
-        if (!gige.ok()) {
-            std::fprintf(stderr, "[hikvision] kAny 枚举：GigE 侧失败：code=%d message=%s\n",
-                         static_cast<int>(gige.error().code), gige.error().message.c_str());
-        }
         return Result<std::vector<DeviceDescriptor>>::success(std::move(merged));
     }
 
@@ -96,10 +129,15 @@ constexpr std::uint32_t kDispatchHandleMagic = 0x44495350U;
 class DispatchMvsApi final : public MvsApi {
   public:
     DispatchMvsApi(std::shared_ptr<MvsApi> native_backend, std::shared_ptr<MvsApi> fallback)
-        : native_(std::move(native_backend)), fallback_(std::move(fallback)) {
+        : native_(std::move(native_backend)), fallback_(std::move(fallback)),
+          native_takeover_usb3_(!usb3_mvs_backend_requested()) {
     }
 
     Result<std::vector<DeviceDescriptor>> enumerate(adapted::Transport transport) override {
+        if (!native_takeover_usb3_) {
+            // 全场切回 MVS：完全不接管 USB3，也不做 kAny 合并（与引入原生后端前一致）。
+            return annotate_backend_switch(fallback_->enumerate(transport), transport);
+        }
         if (transport == adapted::Transport::kUsb3) {
             return (native_ != nullptr ? native_ : fallback_)->enumerate(transport);
         }
@@ -114,7 +152,7 @@ class DispatchMvsApi final : public MvsApi {
         MvsApi* backend = backend_for(device.transport);
         auto inner = backend->create_handle(device);
         if (!inner.ok()) {
-            return inner;
+            return annotate_backend_switch(std::move(inner), device.transport);
         }
         auto* handle = new (std::nothrow) Handle();
         if (handle == nullptr) {
@@ -300,7 +338,7 @@ class DispatchMvsApi final : public MvsApi {
     };
 
     MvsApi* backend_for(adapted::Transport transport) const {
-        if (transport == adapted::Transport::kUsb3 && native_ != nullptr) {
+        if (transport == adapted::Transport::kUsb3 && native_takeover_usb3_ && native_ != nullptr) {
             return native_.get();
         }
         return fallback_.get();
@@ -321,13 +359,38 @@ class DispatchMvsApi final : public MvsApi {
 
     std::shared_ptr<MvsApi> native_;
     std::shared_ptr<MvsApi> fallback_;
+    /// 是否由原生后端接管 USB3；`DIESEL_HIKVISION_USB3_BACKEND=mvs` 时为 false。
+    bool native_takeover_usb3_ = true;
 };
 
 } // namespace
 
+bool usb3_mvs_backend_requested() {
+    const char* raw = std::getenv(kUsb3BackendEnv);
+    if (raw == nullptr) {
+        return false;
+    }
+    std::string value(raw);
+    // 大小写不敏感：`MVS`/`Mvs` 都算，避免现场因大小写误判而仍被原生后端接管。
+    for (char& c : value) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return value == "mvs";
+}
+
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3
+std::shared_ptr<MvsApi> make_dispatch_mvs_api(std::shared_ptr<MvsApi> native_backend,
+                                              std::shared_ptr<MvsApi> fallback) {
+    return std::make_shared<DispatchMvsApi>(std::move(native_backend), std::move(fallback));
+}
+#endif
+
 std::shared_ptr<MvsApi> make_platform_mvs_api() {
 #if DIESEL_HIKVISION_HAS_NATIVE_USB3
-    // 原生后端与 MVS 共存：USB3 走 libusb 控制通道，GigE 继续交给 MVS（或 stub）。
+    // 原生后端与 MVS 共存：默认由原生后端接管 USB3（libusb 控制通道），GigE 继续交给
+    // MVS（或 stub）；`DIESEL_HIKVISION_USB3_BACKEND=mvs` 可把 USB3 切回 MVS。
     return std::make_shared<DispatchMvsApi>(make_native_mvs_api(), make_mvs_api());
 #else
     return make_mvs_api();

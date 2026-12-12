@@ -10,6 +10,12 @@
   <buildtool_depend>cmake</buildtool_depend>
 
   <depend>diesel_platform_core</depend>
+  <!-- core 对象无条件链接 zlib（rosdep 键 zlib → Debian zlib1g-dev）。 -->
+  <depend>zlib</depend>
+  <!-- 原生 USB3 Vision 控制通道用 libusb-1.0（rosdep 键 libusb-1.0-dev →
+       Debian libusb-1.0-0-dev）。DIESEL_HIKVISION_NATIVE_USB3=AUTO 在无 libusb
+       时自动关闭该后端，故这里是编译依赖而非运行期强依赖。 -->
+  <depend>libusb-1.0-dev</depend>
 
   <test_depend>gtest</test_depend>
 

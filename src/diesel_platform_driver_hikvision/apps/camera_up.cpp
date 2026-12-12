@@ -48,6 +48,28 @@ constexpr int kMaxMtu = 65535;
 constexpr int kDefaultFrames = 3;
 constexpr int kDefaultTimeoutMs = 1000;
 
+/**
+ * @brief 默认（GigE）流程没找到相机时的提示。
+ *
+ * 默认流程只枚举 GigE（保持既有行为），但产物里编进原生 USB3 后端后，现场
+ * 最常见的失败其实是「USB3 相机没被枚举到」，只报「MVS SDK 未启用」会误导。
+ * 空串在未编入原生后端的产物里让提示彻底消失。
+ */
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3
+constexpr const char* kUsb3CameraHint =
+    "提示：本产物已编入原生 USB3 后端，USB3 相机请加 --transport usb3；"
+    "若设置了 DIESEL_HIKVISION_USB3_BACKEND=mvs，请先 unset 再试";
+#else
+constexpr const char* kUsb3CameraHint = "";
+#endif
+
+/// @brief 默认 GigE 流程没找到相机时补一句 USB3 指引（未编入原生后端时什么都不打）。
+void print_usb3_camera_hint() {
+    if (kUsb3CameraHint[0] != '\0') {
+        std::fprintf(stderr, "%s\n", kUsb3CameraHint);
+    }
+}
+
 struct Options {
     std::string iface;
     std::string bridge = "br-camera";
@@ -542,12 +564,14 @@ int run_camera(const Options& options) {
     const auto enumerated = api->enumerate(diesel::platform::adapted::Transport::kGigE);
     if (!enumerated.ok()) {
         std::fprintf(stderr, "枚举相机失败: %s\n", enumerated.error().message.c_str());
+        print_usb3_camera_hint();
         return kExitEnvironment;
     }
     const auto devices = deduplicate_by_serial(enumerated.value());
     const auto picked = pick_device(devices, options, "GigE");
     if (!picked.ok()) {
         std::fprintf(stderr, "%s\n", picked.error().message.c_str());
+        print_usb3_camera_hint();
         return kExitNoDevice;
     }
 

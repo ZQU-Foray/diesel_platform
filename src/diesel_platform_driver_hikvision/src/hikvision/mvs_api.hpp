@@ -171,9 +171,31 @@ std::shared_ptr<MvsApi> make_mvs_api();
  * @brief 取平台默认后端：按设备 transport 把 USB3 Vision 分派给原生 libusb 后端，
  *        其余（GigE/未知）交给 MVS 或 stub。
  *
- * 原生后端未编进产物时等价于 `make_mvs_api()`；编进来后，`kUsb3` 永远走原生
- * 控制通道，绝不再回退 MVS，避免 USB3 相机被 MVS 打开两次。
+ * 原生后端未编进产物时等价于 `make_mvs_api()`；编进来后默认由原生后端接管
+ * `kUsb3`（以及 `kAny` 的 USB3 侧枚举），避免 USB3 相机被 MVS 打开两次。
+ * 现场需要切回 MVS 时设 `DIESEL_HIKVISION_USB3_BACKEND=mvs`：此时 `kUsb3`
+ * 交回 MVS（SDK 未编入时自然是 `kSdkUnavailable` 失败），与引入原生后端前的
+ * 行为一致。见 `usb3_mvs_backend_requested()`。
  */
 std::shared_ptr<MvsApi> make_platform_mvs_api();
+
+/**
+ * @brief 环境变量 `DIESEL_HIKVISION_USB3_BACKEND=mvs` 是否要求把 USB3 交回 MVS。
+ *
+ * 取值不区分大小写；只有 `mvs` 生效，其余（含未设置/空/未知值）保持默认的
+ * native 接管。读取是幂等的，便于单测与诊断打印。
+ */
+bool usb3_mvs_backend_requested();
+
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3
+/**
+ * @brief 用给定后端构造分派器（公开以便单测注入假后端，不依赖真 SDK/硬件）。
+ *
+ * @param native_backend 原生 USB3 后端；`nullptr` 时退化为全部交给 fallback。
+ * @param fallback       MVS 或 stub 后端。
+ */
+std::shared_ptr<MvsApi> make_dispatch_mvs_api(std::shared_ptr<MvsApi> native_backend,
+                                              std::shared_ptr<MvsApi> fallback);
+#endif
 
 } // namespace diesel::platform::driver::hikvision::detail
