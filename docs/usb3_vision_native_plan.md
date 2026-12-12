@@ -165,9 +165,11 @@ S3 写 `native_mvs_api` 与 `camera_public_factory.cpp`；`CMakeLists.txt` 只�
   多相机、DMA 大缓冲均未实现或未验证（S5）。
 - 时间戳语义、GigE 路径回归、Windows 构建未覆盖。
 - 已知技术债（审计共 21 条 P2，下列 8 条与 USB3 直接相关）：`FloatReg` 缺 `register_type` 门；
-  `plan_usb3_open` 返回码与头注释不符；未知节点占位文案自相矛盾；factory 内 `fprintf`
-  写 stderr；PENDING 超时未按 payload 缩放；wedge 统计不对称（只计接收超时）；
-  ZIP data descriptor / EOCD 无 fixture；`apply_config` 无回滚。
+  `plan_usb3_open` 返回码与头注释不符；未知节点占位文案自相矛盾；
+  `mvs_nodes.cpp` 的可选节点写入失败仍写 stderr（该文件不在本 PR 变更内，属既存欠账；
+  USB3 路径的 stderr 输出已删除）；PENDING 超时未按 payload 缩放；wedge 诊断只统计接收
+  超时（写失败/设备错误不计入）；ZIP data descriptor / EOCD 无 fixture；
+  `apply_config` 无回滚。
 
 ## 8. 验收记录（2026-12-12）
 
