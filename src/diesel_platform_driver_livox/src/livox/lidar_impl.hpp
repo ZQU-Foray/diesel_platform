@@ -6,12 +6,12 @@
 #include <mutex>
 #include <thread>
 
+#include "diesel/platform/adapted/config.hpp"
+#include "diesel/platform/adapted/frame_pool.hpp"
+#include "diesel/platform/adapted/lidar.hpp"
+#include "diesel/platform/adapted/sensor_info.hpp"
+#include "diesel/platform/adapted/sensor_stats.hpp"
 #include "diesel/platform/container/spsc_queue.hpp"
-#include "diesel/platform/hal/config.hpp"
-#include "diesel/platform/hal/frame_pool.hpp"
-#include "diesel/platform/hal/lidar.hpp"
-#include "diesel/platform/hal/sensor_info.hpp"
-#include "diesel/platform/hal/sensor_stats.hpp"
 #include "livox/frame_assembler.hpp"
 #include "livox/livox_api.hpp"
 #include "livox/livox_runtime.hpp"
@@ -20,7 +20,7 @@
 namespace diesel::platform::driver::livox::detail {
 
 /**
- * @brief `hal::Lidar` 的 Livox SDK2 实现。
+ * @brief `adapted::Lidar` 的 Livox SDK2 实现。
  *
  * 线程布局：
  * - SDK 回调线程：`CallbackSink::push()`，只做长度校验、时间戳与一次拷贝；
@@ -28,9 +28,9 @@ namespace diesel::platform::driver::livox::detail {
  * - 消费线程：`read()` / `read_imu()`，每实例只允许一个消费者线程；
  * - 控制线程：`open/start/stop/close/recover`。
  */
-class LidarImpl final : public hal::Lidar {
+class LidarImpl final : public adapted::Lidar {
   public:
-    LidarImpl(const hal::LidarConfig& config, std::shared_ptr<LivoxApi> api);
+    LidarImpl(const adapted::LidarConfig& config, std::shared_ptr<LivoxApi> api);
     ~LidarImpl() override;
 
     LidarImpl(const LidarImpl&) = delete;
@@ -42,12 +42,13 @@ class LidarImpl final : public hal::Lidar {
     Result<void> close() override;
     Result<void> recover() override;
 
-    hal::DeviceState state() const noexcept override;
-    hal::SensorInfo info() const override;
-    hal::SensorStats stats() const noexcept override;
+    adapted::DeviceState state() const noexcept override;
+    adapted::SensorInfo info() const override;
+    adapted::SensorStats stats() const noexcept override;
 
-    Result<void> read(hal::FrameLease<hal::PointCloudFrame>& out, time::Duration timeout) override;
-    Result<void> read_imu(hal::ImuSample& out, time::Duration timeout) override;
+    Result<void> read(adapted::FrameLease<adapted::PointCloudFrame>& out,
+                      time::Duration timeout) override;
+    Result<void> read_imu(adapted::ImuSample& out, time::Duration timeout) override;
 
   private:
     Result<void> open_locked();
@@ -68,25 +69,25 @@ class LidarImpl final : public hal::Lidar {
     std::uint8_t data_type_value() const noexcept;
     std::uint8_t scan_pattern_value() const noexcept;
 
-    hal::LidarConfig config_;
+    adapted::LidarConfig config_;
     std::shared_ptr<LivoxApi> api_;
     LivoxRuntime* runtime_ = &LivoxRuntime::instance();
 
     std::shared_ptr<CallbackSink> sink_;
     std::shared_ptr<container::SpscQueue<PacketSlot>> queue_;
-    std::shared_ptr<container::SpscQueue<hal::ImuSample>> imu_queue_;
-    std::shared_ptr<hal::FramePool<hal::PointCloudFrame>> pool_;
+    std::shared_ptr<container::SpscQueue<adapted::ImuSample>> imu_queue_;
+    std::shared_ptr<adapted::FramePool<adapted::PointCloudFrame>> pool_;
 
     std::thread parse_thread_;
     std::atomic<bool> stop_{false};
-    std::atomic<hal::DeviceState> state_{hal::DeviceState::kClosed};
+    std::atomic<adapted::DeviceState> state_{adapted::DeviceState::kClosed};
     std::atomic<std::uint32_t> handle_{0};
     std::uint8_t line_num_ = 1;
     bool runtime_acquired_ = false;
 
     mutable std::mutex control_mutex_;
     mutable std::mutex info_mutex_;
-    hal::SensorInfo info_;
+    adapted::SensorInfo info_;
 
     std::atomic<std::uint64_t> frames_received_{0};
     std::atomic<std::uint64_t> frames_delivered_{0};

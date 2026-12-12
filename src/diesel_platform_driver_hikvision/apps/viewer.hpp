@@ -5,8 +5,8 @@
 #include <memory>
 #include <string>
 
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/sensor_stats.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/sensor_stats.hpp"
 #include "diesel/platform/result/error.hpp"
 #include "diesel/platform/result/result.hpp"
 
@@ -51,7 +51,7 @@ class Viewer {
      *
      * @return 是否真的画上了
      */
-    bool show(const hal::ImageFrame& frame);
+    bool show(const adapted::ImageFrame& frame);
 
     /**
      * @brief 处理待处理事件。

@@ -87,7 +87,7 @@ target_include_directories(diesel_livox_core_objects
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(diesel_livox_core_objects PUBLIC diesel_platform::hal)
+target_link_libraries(diesel_livox_core_objects PUBLIC diesel_platform::adapted)
 
 # 后端对象：真实 SDK 或 stub，二选一。
 add_library(diesel_livox_backend_objects OBJECT ${DIESEL_LIVOX_BACKEND_SOURCES})
@@ -97,7 +97,7 @@ target_include_directories(diesel_livox_backend_objects
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(diesel_livox_backend_objects PUBLIC diesel_platform::hal)
+target_link_libraries(diesel_livox_backend_objects PUBLIC diesel_platform::adapted)
 if(DIESEL_BUILD_DRIVER_LIVOX)
     target_link_libraries(diesel_livox_backend_objects PRIVATE LivoxSDK2::shared)
 endif()
@@ -127,7 +127,7 @@ target_include_directories(diesel_platform_driver_livox
 )
 
 target_link_libraries(diesel_platform_driver_livox
-    PUBLIC diesel_platform::hal
+    PUBLIC diesel_platform::adapted
     PRIVATE Threads::Threads
 )
 if(DIESEL_BUILD_DRIVER_LIVOX)
@@ -161,7 +161,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
     target_link_libraries(diesel_platform_driver_livox_tests
         PRIVATE
             diesel_livox_core_objects
-            diesel_platform::hal
+            diesel_platform::adapted
             GTest::gtest_main
             Threads::Threads)
 

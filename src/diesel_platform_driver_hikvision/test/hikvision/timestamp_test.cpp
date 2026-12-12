@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <limits>
 
-#include "diesel/platform/hal/config.hpp"
+#include "diesel/platform/adapted/config.hpp"
 
 #include "hikvision/mvs_nodes.hpp"
 #include "hikvision/timestamp.hpp"
@@ -33,14 +33,14 @@ constexpr std::uint32_t kTicksPerSecond = 100'000'000U;
  */
 TEST(HikvisionTiming, AutoPrefersPtpWhenSlave) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kAuto;
+    config.source = adapted::TimestampSource::kAuto;
     config.ptp_slave = true;
     config.tick_frequency_hz = kTicksPerSecond;
     config.device_to_host_offset_ns = 12'345; // 应被 PTP 覆盖
 
     const auto result = compute_timing(make_sample(kTicksPerSecond), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kPtp);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kPtp);
     EXPECT_EQ(result.device_time_ns, 1'000'000'000);
     EXPECT_EQ(result.device_tick_frequency_hz, kTicksPerSecond);
     EXPECT_EQ(result.stamp.nanoseconds_since_epoch(), 1'000'000'000);
@@ -51,13 +51,13 @@ TEST(HikvisionTiming, AutoPrefersPtpWhenSlave) {
  */
 TEST(HikvisionTiming, AutoFallsBackToCalibratedOffset) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kAuto;
+    config.source = adapted::TimestampSource::kAuto;
     config.device_to_host_offset_ns = 5'000;
     config.exposure_to_host_latency_ns = 900; // 只有路径③才用
 
     const auto result = compute_timing(make_sample(0), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kDeviceCalibrated);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kDeviceCalibrated);
     EXPECT_EQ(result.stamp.nanoseconds_since_epoch(), kWallNs + 5'000);
 }
 
@@ -66,24 +66,24 @@ TEST(HikvisionTiming, AutoFallsBackToCalibratedOffset) {
  */
 TEST(HikvisionTiming, AutoFallsBackToHostReceive) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kAuto;
+    config.source = adapted::TimestampSource::kAuto;
     config.exposure_to_host_latency_ns = 1'000;
 
     const auto result = compute_timing(make_sample(0), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kHostReceive);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kHostReceive);
     EXPECT_EQ(result.stamp.nanoseconds_since_epoch(), kWallNs - 1'000);
 }
 
 /// @brief 无同步且禁止兜底：宁可为零，也不给一个不可信的时间。
 TEST(HikvisionTiming, AutoKeepsZeroStampWhenUnsyncedDisallowed) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kAuto;
+    config.source = adapted::TimestampSource::kAuto;
     config.allow_unsynced_stamp = false;
 
     const auto result = compute_timing(make_sample(kTicksPerSecond), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kNoSync);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kNoSync);
     EXPECT_TRUE(result.stamp.is_zero());
 }
 
@@ -94,13 +94,13 @@ TEST(HikvisionTiming, AutoKeepsZeroStampWhenUnsyncedDisallowed) {
  */
 TEST(HikvisionTiming, DeviceSourceWithoutTicksDoesNotFallBack) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kDevice;
+    config.source = adapted::TimestampSource::kDevice;
     config.tick_frequency_hz = 0;
     config.allow_unsynced_stamp = true; // 也应被忽略
 
     const auto result = compute_timing(make_sample(123'456), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kNoSync);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kNoSync);
     EXPECT_TRUE(result.stamp.is_zero());
     EXPECT_EQ(result.device_time_ns, 0);
 }
@@ -108,33 +108,33 @@ TEST(HikvisionTiming, DeviceSourceWithoutTicksDoesNotFallBack) {
 /// @brief `kDevice` 有 tick 时按设备时间出 stamp。
 TEST(HikvisionTiming, DeviceSourceUsesDeviceClock) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kDevice;
+    config.source = adapted::TimestampSource::kDevice;
     config.tick_frequency_hz = kTicksPerSecond;
 
     const auto result = compute_timing(make_sample(2 * kTicksPerSecond), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kDeviceCalibrated);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kDeviceCalibrated);
     EXPECT_EQ(result.stamp.nanoseconds_since_epoch(), 2'000'000'000);
 }
 
 /// @brief `kHostReceive` 强制走路径③，即使 PTP 是 Slave。
 TEST(HikvisionTiming, HostReceiveIgnoresPtp) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kHostReceive;
+    config.source = adapted::TimestampSource::kHostReceive;
     config.ptp_slave = true;
     config.tick_frequency_hz = kTicksPerSecond;
     config.exposure_to_host_latency_ns = 2'500;
 
     const auto result = compute_timing(make_sample(kTicksPerSecond), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kHostReceive);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kHostReceive);
     EXPECT_EQ(result.stamp.nanoseconds_since_epoch(), kWallNs - 2'500);
 }
 
 /// @brief `receive_stamp` 与来源策略无关，任何分支都必须记录。
 TEST(HikvisionTiming, ReceiveStampAlwaysRecorded) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kAuto;
+    config.source = adapted::TimestampSource::kAuto;
 
     const auto result = compute_timing(make_sample(0), config);
 
@@ -144,7 +144,7 @@ TEST(HikvisionTiming, ReceiveStampAlwaysRecorded) {
 /// @brief 余数按向下取整换算，不能因为整数除法把小数部分吃掉。
 TEST(HikvisionTiming, TickRemainderIsRoundedDown) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kDevice;
+    config.source = adapted::TimestampSource::kDevice;
     config.tick_frequency_hz = 3;
 
     // 10 / 3 = 3 秒 + 1/3 秒 → 3'333'333'333 ns
@@ -156,20 +156,20 @@ TEST(HikvisionTiming, TickRemainderIsRoundedDown) {
 /// @brief tick 溢出 int64 纳秒时视为时钟不可信，降级而非回绕。
 TEST(HikvisionTiming, TickOverflowYieldsNoSync) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kDevice;
+    config.source = adapted::TimestampSource::kDevice;
     config.tick_frequency_hz = 1;
 
     const auto result =
         compute_timing(make_sample(std::numeric_limits<std::uint64_t>::max()), config);
 
-    EXPECT_EQ(result.sync, hal::TimestampSync::kNoSync);
+    EXPECT_EQ(result.sync, adapted::TimestampSync::kNoSync);
     EXPECT_EQ(result.device_time_ns, 0);
 }
 
 /// @brief 1 MHz 的亚秒余数也要保留精度。
 TEST(HikvisionTiming, SubSecondTicksKeepPrecision) {
     TimestampConfig config;
-    config.source = hal::TimestampSource::kDevice;
+    config.source = adapted::TimestampSource::kDevice;
     config.tick_frequency_hz = 1'000'000;
 
     const auto result = compute_timing(make_sample(1'500'000), config);
@@ -183,7 +183,7 @@ TEST(HikvisionTiming, SubSecondTicksKeepPrecision) {
  * 理由：设备单方面进入 Slave 不该让驱动打上 `kPtp` 标记，否则上层会误信时基。
  */
 TEST(HikvisionTiming, PtpRequiresExplicitEnable) {
-    hal::CameraConfig camera_config;
+    adapted::CameraConfig camera_config;
     camera_config.enable_ptp = false;
 
     const auto disabled = make_timestamp_config(camera_config, true, kTicksPerSecond);
@@ -196,7 +196,7 @@ TEST(HikvisionTiming, PtpRequiresExplicitEnable) {
 
 /// @brief 配置里的 `double` 延迟换算成整数纳秒，不能出现截断丢失到 0 的意外。
 TEST(HikvisionTiming, MakeConfigConvertsLatencyToNanoseconds) {
-    hal::CameraConfig camera_config;
+    adapted::CameraConfig camera_config;
     camera_config.exposure_to_host_latency_ns = 1'234.0;
     camera_config.device_to_host_offset_ns = -4'000;
     camera_config.allow_unsynced_stamp = false;

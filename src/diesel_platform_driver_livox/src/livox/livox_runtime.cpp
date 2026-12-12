@@ -60,7 +60,7 @@ LivoxRuntime::LivoxRuntime() noexcept {
     clear_slots();
 }
 
-Result<void> LivoxRuntime::acquire(const hal::LidarConfig& config,
+Result<void> LivoxRuntime::acquire(const adapted::LidarConfig& config,
                                    const std::shared_ptr<LivoxApi>& api) {
     if (api == nullptr) {
         return make_error(ErrorCode::kInvalidArgument, "Livox SDK 函数表为空");

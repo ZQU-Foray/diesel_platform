@@ -14,16 +14,16 @@
 #include <cstring>
 #include <string>
 
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/lidar.hpp"
 #include "diesel/platform/driver/livox/lidar.hpp"
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/lidar.hpp"
 #include "diesel/platform/net/bootstrap.hpp"
 #include "diesel/platform/time/clock.hpp"
 #include "diesel/platform/time/duration.hpp"
 
 namespace {
 
-namespace hal = diesel::platform::hal;
+namespace adapted = diesel::platform::adapted;
 namespace net = diesel::platform::net;
 namespace time = diesel::platform::time;
 
@@ -165,7 +165,7 @@ int run(const Options& options) {
         return 0;
     }
 
-    hal::LidarConfig config;
+    adapted::LidarConfig config;
     config.selector.ip_address = options.lidar_ip;
     config.host_ip = options.host_ip;
     config.config_json_path = options.config_json;
@@ -178,7 +178,7 @@ int run(const Options& options) {
         std::fprintf(stderr, "make_lidar 失败: %s\n", created.error().message.c_str());
         return 2;
     }
-    std::unique_ptr<hal::Lidar> lidar = std::move(created.value());
+    std::unique_ptr<adapted::Lidar> lidar = std::move(created.value());
     if (auto opened = lidar->open(); !opened.ok()) {
         std::fprintf(stderr, "open 失败: %s\n", opened.error().message.c_str());
         return 3;
@@ -194,19 +194,19 @@ int run(const Options& options) {
     std::uint64_t points = 0;
     const time::Timestamp begin = time::SteadyClock{}.now();
     while (options.frames == 0 || frames < static_cast<std::uint64_t>(options.frames)) {
-        hal::FrameLease<hal::PointCloudFrame> lease;
+        adapted::FrameLease<adapted::PointCloudFrame> lease;
         const auto read = lidar->read(lease, timeout);
         if (!read.ok()) {
             std::fprintf(stderr, "读帧失败: %s\n", read.error().message.c_str());
             break;
         }
-        const hal::PointCloudFrame& frame = *lease;
+        const adapted::PointCloudFrame& frame = *lease;
         ++frames;
         points += frame.count;
         std::printf("frame=%llu seq=%llu points=%zu dropped=%u sync=%s\n",
                     static_cast<unsigned long long>(frames),
                     static_cast<unsigned long long>(frame.sequence), frame.count,
-                    frame.dropped_packets, hal::to_string(frame.sync));
+                    frame.dropped_packets, adapted::to_string(frame.sync));
     }
 
     const auto stats = lidar->stats();

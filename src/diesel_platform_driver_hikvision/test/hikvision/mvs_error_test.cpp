@@ -3,9 +3,18 @@
 #include <cstdint>
 #include <string>
 
-#include "hikvision/mvs_error.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 
+// 映射已上移到 Adapted 层：驱动的 mvs_error_test 现在只验证「经 Adapted 映射后，
+// 驱动看到的 vendor_code 与错误码符合预期」，映射表本身由 core 的
+// test/adapted/mvs_error_test.cpp 全量覆盖。
 namespace diesel::platform::driver::hikvision::detail {
+
+namespace mvs_error = adapted::mvs_error;
+using adapted::make_mvs_error;
+using adapted::map_mvs_error;
+using adapted::mvs_failure;
+
 namespace {
 
 /**

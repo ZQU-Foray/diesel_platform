@@ -1,6 +1,6 @@
 # Livox 驱动（diesel_platform_driver_livox）
 
-> 依赖：`diesel_platform::hal` · Livox SDK2 v1.3.1（可选）
+> 依赖：`diesel_platform::adapted` · Livox SDK2 v1.3.1（可选）
 > 目标机型：Mid-360 / Mid-360s（4 线）、HAP（6 线）
 
 ## 1. 包结构
@@ -27,7 +27,7 @@ src/diesel_platform_driver_livox/
     └── backend_test.cpp        后端能力（OFF 断言 kSdkUnavailable）
 ```
 
-公共头只暴露 `make_lidar(const hal::LidarConfig&)`，不出现任何 SDK 类型。
+公共头只暴露 `make_lidar(const adapted::LidarConfig&)`，不出现任何 SDK 类型。
 
 构建目标：
 

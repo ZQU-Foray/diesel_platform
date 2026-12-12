@@ -68,7 +68,7 @@ jobs:
           # 只有仓里确实一个包都没有（模板意义上的空仓）才跳过。
           found=false
           pkg_count=0
-          for pkg in diesel_platform_core diesel_platform_driver_livox diesel_platform_driver_hikvision; do
+          for pkg in diesel_platform_core diesel_platform_exchange diesel_platform_driver_livox diesel_platform_driver_hikvision; do
             if [ -f "src/$pkg/CMakeLists.txt" ]; then
               found=true
               pkg_count=$((pkg_count + 1))
@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           PREFIX="$PWD/build/cmake-prefix"
 
-          # 核心包：core + hal + net + link 一次构建/测试/安装。
+          # 核心包：core + adapted + net + link 一次构建/测试/安装。
           # 驱动包 find_package(diesel_platform_core)，故必须先 install 到 PREFIX。
           if [ -f src/diesel_platform_core/CMakeLists.txt ]; then
             cmake -S src/diesel_platform_core -B build/platform \
@@ -114,8 +114,12 @@ jobs:
             cmake --install build/platform
           fi
 
-          # 驱动包：SDK 默认 OFF，逐个探测；不存在则跳过
-          for pkg in diesel_platform_driver_livox diesel_platform_driver_hikvision; do
+          # 驱动包：SDK 默认 OFF，逐个探测；不存在则跳过。
+          # exchange 也在这个循环里编（纯 C++ 形态）：它是独立包、带 ipc 单测，
+          # 不编等于这些单测在无 ROS 环境零覆盖 —— ros2 作业只 colcon build 不跑
+          # ctest，且那里 WITH_ROS=ON 会把 rclcpp 拉进来。这里显式 OFF 是闸门：
+          # rclcpp 一旦渗进无 ROS 作业，configure 就会因为找不到 rclcpp 而失败。
+          for pkg in diesel_platform_exchange diesel_platform_driver_livox diesel_platform_driver_hikvision; do
             if [ ! -f "src/$pkg/CMakeLists.txt" ]; then
               echo "跳过 $pkg（尚未落地）"
               continue
@@ -125,6 +129,7 @@ jobs:
               -DCMAKE_INSTALL_PREFIX="$PREFIX" \
               -DCMAKE_PREFIX_PATH="$PREFIX" \
               -DDIESEL_PLATFORM_BUILD_TESTS=ON \
+              -DDIESEL_PLATFORM_WITH_ROS=OFF \
               -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
               -DDIESEL_BUILD_DRIVER_LIVOX=OFF
             cmake --build "build/$pkg" -j"$(nproc)"
@@ -353,6 +358,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # 把 SDK 的 lib 显式放进 ld 搜索路径：下面既断言「该链的链上了」，
+          # 也断言「没有解析不到的依赖」，两条都要求 ld 能找到 PREBUILT SDK。
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/livox-sdk2-prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           CORE_TESTS=build/livox-on/diesel_platform_driver_livox_tests
           BACKEND_TESTS=build/livox-on/diesel_platform_driver_livox_backend_tests
 
@@ -360,6 +368,13 @@ jobs:
           # core 侧断言就退化成静默放行；显式断言存在，杜绝空路径上的恒绿。
           for b in "$CORE_TESTS" "$BACKEND_TESTS"; do
             [ -x "$b" ] || { echo "缺少测试二进制：$b" >&2; exit 1; }
+            # ldd 打印 "not found" = 链接期通过、运行期缺库：ctest 可能因进程
+            # 起不来而假绿，必须当成失败。
+            if ldd "$b" 2>/dev/null | grep -q 'not found'; then
+              echo "存在未解析的共享库依赖：$b" >&2
+              ldd "$b" | grep 'not found' >&2
+              exit 1
+            fi
           done
 
           if grep -q 'livox_lidar_sdk' <<< "$(ldd "$CORE_TESTS" 2>/dev/null || true)"; then
@@ -383,8 +398,15 @@ jobs:
     with:
       ros2-build-run: |
         source /opt/ros/humble/setup.bash
+        # DIESEL_PLATFORM_WITH_ROS=ON 必须在这里打开：本作业是整个 workflow 中
+        # 唯一有 ROS 2 环境的作业。exchange 包的 ros target 默认 OFF（见
+        # src/diesel_platform_exchange/CMakeLists.txt 的 option 默认值），若不显式
+        # 打开，则 ros_source.cpp 与 RosTimeTest 在 CI 上零覆盖 —— 有 ROS 的地方
+        # 不编 ROS 代码，编 ROS 代码的地方没有 ROS。cxx-cmake 作业相反，那里显式
+        # OFF 是防止 rclcpp 渗进无 ROS 作业的闸门，两处不要互相「对齐」。
         colcon build --symlink-install --cmake-args \
           -DCMAKE_BUILD_TYPE=Release \
+          -DDIESEL_PLATFORM_WITH_ROS=ON \
           -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
           -DDIESEL_BUILD_DRIVER_LIVOX=OFF
 

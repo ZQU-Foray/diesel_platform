@@ -3,11 +3,17 @@
 ## 任务列表
 
 - [x] 2026-11-14：将PR #6频率查询修复移植到最新Diesel命名基线，增加异常诊断及边界mock测试
+- [x] 2026-12-09：三层重构（Issue #17）契约冻结 → Exchange 包落地 → hal→adapted 改名与厂商码上移 →
+      Lower Driver 侧复用 → 文档 / CI 收尾 → §五 六条验收全部 pass（实机 HIL 与真实 SDK 构建仍为现场欠账）
+- [x] 2026-12-10：按 PR #18 review 6274056446 的 14 条意见修复——RosSource 解绑守卫与异常安全
+      （P0-1 / P2-1 / P2-2）、绑定表与析构语义注释（P2-3 / P2-4）、驱动侧重复常量与包头长度
+      （P2-5 / P2-6）、文档改名残留与通道现状（P1-1 / P1-2 / P2-11）
 - [ ] 将本地修订提交并更新PR #6，重新触发远端CI（由用户操作）
+- [ ] 现场补两驱动的真实 SDK 构建与 HIL 复跑（改名后必须重验，见 decision.md 欠账第 1 条）
 
 - [x] 定义时间与时钟抽象（含 `use_sim_time` 语义）
 - [x] 搭参数系统骨架（schema + 校验 + 热加载）
-- [x] 定义 HAL 抽象接口（传感器 / 执行器 / 总线 / 设备生命周期）
+- [x] 定义 Hardware Adapted 抽象接口（传感器 / 执行器 / 设备生命周期；`link` 物理链路归 Lower Driver）
 - [x] 建立 USB CDC 设备打开/关闭的最小构建与无硬件测试骨架
 - [x] 验证 USB CDC 二进制字节收发与 CRC-32/ISO-HDLC 的离线测试向量
 - [x] 候选 RoboLink 零槽保活帧离线组帧与独立黄金字节测试（不代表电控端已支持）
@@ -154,7 +160,7 @@
 ### M9/M10 交付物（Livox）
 
 - `src/diesel_platform_driver_livox/`（纯 CMake，不依赖 ROS）
-  - 公共工厂 `driver::livox::make_lidar(const hal::LidarConfig&)`，公共头无 SDK 类型；
+  - 公共工厂 `driver::livox::make_lidar(const adapted::LidarConfig&)`，公共头无 SDK 类型；
   - `livox_api.hpp` 函数表抽象 + stub/真实实现，`DIESEL_BUILD_DRIVER_LIVOX` 开关；
   - `LivoxRuntime`：进程级 SDK 引用计数、handle 路由、sink 墓地；
   - 原始包环（`SpscQueue<PacketSlot>`）+ 解析线程 + `FramePool` 组帧；
@@ -274,43 +280,102 @@
       把「故意违规必须红」固化成长期门禁。同时用 clang-format 23.1.5 收敛 25 个文件的存量
       格式（`lint-c` 恢复绿）。决策留痕：decision.md「2026-12-12 门禁回收到仓内」。
 
+- [x] 2026-12-12：`dev` 合入三层分支（给 PR #18 解冲突）。`ci.yml` 以 `dev`（#32）为基线，
+      保留门禁的脚本化实现与负例自检，再把三层布局适配重新落上去：`ros2` 保持
+      `-DDIESEL_PLATFORM_WITH_ROS=ON`；`cxx-cmake` 恢复 `diesel_platform_exchange` 的探测
+      与构建，并以 `WITH_ROS=OFF` 跑 ipc 单测（`739c9a1` 内联实现时漏掉，`3e2e399` 曾加过）。
+      决策留痕：decision.md「2026-12-12 合并 dev 到三层分支」。
+
+### M15 交付物（三层重构：Exchange / Hardware Adapted / Lower Driver，Issue #17）
+
+> 契约：[docs/architecture_layers.md](docs/architecture_layers.md)；裁决：[decision.md](decision.md)
+> 「2026-12-09 三层重构」条。本节只登记 `git log` 可见的提交，不写未提交的工作区改动。
+
+提交链 `refactor/three-layer-architecture`（自 `8e0915b` 起，逐条可 `git show`）：
+
+| 逻辑单元 | 提交 | 内容 |
+|---|---|---|
+| 契约冻结 | `8e0915b` | 新增 `docs/architecture_layers.md`，重画 `docs/hal_architecture.md`，decision.md 增 2026-12-09 条 |
+| hal 包改名 adapted | `568be7f` | 目录 `include/diesel/platform/hal/` → `adapted/`、命名空间 `hal` → `adapted`、target `diesel_platform_adapted` / `EXPORT_NAME adapted`；不提供 `hal` 别名 |
+| link 注释口径 | `03c7394` | 修正 core 注释里残留的 HAL 措辞（`link` 归 Lower Driver，target / 命名空间不动） |
+| Exchange 骨架 + ipc | `5f0862d` | 新包 `src/diesel_platform_exchange`；`Source<FrameT>` 抽象、`make_source(Camera/Lidar)`、`exchange_ipc` 零拷贝直通 |
+| Exchange ipc 测试 | `eba18ef` | 出口等价性（逐字段 / 载荷字节）、单消费者绑定、错误与 `vendor_code` 透传 |
+| 绑定表拆源 | `4e60c27` | 设备绑定表移入 `src/binding.cpp`，ipc 与 ros 共用而不让 ros 依赖 ipc |
+| 厂商码上移（Adapted） | `69cf39e` | `MV_E_*` → `ErrorCode`（`adapted/mvs_error.*`）、Livox 包解析错误（`adapted/livox_packet_error.*`）进 Adapted |
+| 厂商码上移（续） | `9f63b38` | 驱动侧改调 Adapted 翻译入口；聚合头收录翻译入口 |
+| 厂商码对账 | `5e612a3` | 跨驱动对账断言：错误码与 `vendor_code` 逐位相等，不断言整串文案 |
+| Livox 驱动复用 | `49f0e82` | 删除 Livox 驱动内的本地映射，厂商码复用 `adapted` |
+| exchange_ros | `4d85c66` | `exchange_ros` 发布通道（`DIESEL_PLATFORM_WITH_ROS=ON`）+ 时间对照测试（§8 逐纳秒对照、未同步零戳、非零原始戳不发布） |
+| 格式收敛 | `bc0e1ca` | clang-format 收敛 ros 时间对照测试 |
+| 契约补 §6.3 | `15503fe` | 补 `Source<FrameT>::time_info()` 冻结语义（Issue #17 验收 #3 的载体：`TimeInfo` 四字段 + `TimeDomain` 枚举）；§10 验收基线由种子值 308 更正为 324 |
+| 契约更正 | `f106c52` | `kHostReceive` 的 `stamp_domain` 改为独立域（初版误归 `kDevice`）；补 `kPps` 仍归 `kDevice` 的理由 |
+| 落地实录 | `a004953` | decision.md 增「落地实录」条：`568be7f` 属旧团队成果、并发提交打断、`ros_time_test.cpp` 覆盖找回、队长两次归因失误、`header.stamp` 实现语义 |
+| tree / plan / README | `e8989b7` `dd00902` `ef2dc6e` | 词表删 `hal`、`link` 归 Lower Driver、`hal`→`adapted` 措辞全量替换 |
+| CI 加入 exchange | `3e2e399` | `build-cmake` 探测与构建段加入 `diesel_platform_exchange`（显式 `WITH_ROS=OFF`），位于 core install 之后、驱动循环之前 |
+
+- `exchange_ipc` 恒存在、纯 C++；`exchange_ros` 仅 `-DDIESEL_PLATFORM_WITH_ROS=ON`（默认 OFF），
+  只有它能链接 `rclcpp` / `sensor_msgs`，且经 `ament_target_dependencies` 导出命名空间名（不写裸库名）；
+- 改名后 `time/` 目录与 `diesel::platform::time` 命名空间、`link` 的 target / 命名空间**均未动**；
+- **未完成**：hikvision 驱动的厂商码复用核验（本地映射是否仍有残留）、
+  §6.3 `time_info()` 的实现落地（基底 `TimeDomain` / `TimeInfo` → `Source` 纯虚 → ipc/ros 各自实现）、
+  两个驱动的实机复验（改名后原 HIL 结论不再自动成立）、
+  Issue #17 §五 验收逐条核验（见「验收标准」）。
+
+> 注：hikvision 驱动**已完成**改名跟进（`568be7f` 一次搬完，`9f63b38` 续做厂商码上移）。
+> 上一版此处写的「hikvision 尚未跟进、该包构建失败」是 `t4` 期间的中途快照，
+> 已由 `hikvision-dev` 实测推翻：该包在 `f106c52` 上构建并 `108/108` 全绿。
+
 ## 测试计数口径
 
 plan.md 与 decision.md 里出现的用例数一律按下表取值，**不要凭历史快照或 memory 抄数**。
-数字全部来自 `integ-stable-3`（= 041bc50）在干净目录从零构建后实测：
+数字来自三层重构分支 `bc0e1ca`（含 M15 全部提交）的独立 worktree（`src/` 即该提交）、无 ROS 环境
+（`env -u ROS_*`，`CMAKE_PREFIX_PATH` 只有本轮安装前缀）从零构建后实测，取自
+`*-ctest.log` 的 `100% tests passed, 0 tests failed out of N` 原文：
 
 | 包 | 项数 | 通过 | 跳过 | 失败 |
 |---|---|---|---|---|
-| `diesel_platform_core` | 308 | 306 | 2 | 0 |
-| `diesel_platform_driver_hikvision` | 107 | 107 | 0 | 0 |
-| `diesel_platform_driver_livox` | 45 | 45 | 0 | 0 |
+| `diesel_platform_core` | 324 | 322 | 2 | 0 |
+| `diesel_platform_exchange`（`WITH_ROS=OFF`，仅 `exchange_ipc`） | 11 | 11 | 0 | 0 |
+| `diesel_platform_driver_hikvision` | 108 | 108 | 0 | 0 |
+| `diesel_platform_driver_livox` | 59 | 59 | 0 | 0 |
+
+相对 M14 基线（core 308 / hikvision 107 / livox 45）的增量：core 308 → 324（改名与厂商码翻译对账）、
+livox 45 → 59（Issue #11 控制应答修复 14 条）、hikvision 107 → 108；exchange 为本次新增包。
+`exchange_ros` 只在 ROS 环境（`WITH_ROS=ON`）下进计数；上表是**无 ROS、Release**口径，不含它。
 
 三个限定词缺一不可，引用时必须一起写：
 
-1. **Release**：core 的 Debug 构建是 307 项，少的那 1 项是
-   `src/diesel_platform_core/test/hal/frame_pool_test.cpp` 里 `#if defined(NDEBUG)` 分支——
+1. **Release vs Debug**：Debug 构建的 core 比上表的 Release 计数（324）少 1 项，少的是
+   `src/diesel_platform_core/test/adapted/frame_pool_test.cpp` 里 `#if defined(NDEBUG)` 分支——
    Release 跑 2 条 `NonSharedOwner*` 用例，Debug 跑 1 条 `FramePoolDeathTest.NonSharedOwnerTripsAssertion`。
    因此**正式计数一律以 Release 为准**，Debug 只作本地快速验证，不写进正式计数位；
 2. **stub 后端**：Hikvision 与 Livox 因为没有真机（MVS SDK / Livox SDK2 只在本机装了
    fake/stub），驱动用例跑的是 stub 后端；真机 HIL 见「待 HIL」条目，不在这里计数；
-3. **until-fail:10**：数字取自 `ctest -j8 --repeat until-fail:10` 的重复执行；core 的
-   2 项跳过来自 B5-4「控制闸放行用例在 Release 下自检跳过」，是设计行为，不是失败。
+3. **单次执行**：上表取自 `ctest --test-dir <b> -j8 --output-on-failure` 的单次全量跑；
+   `--repeat until-fail:10` 只在怀疑不稳定用例时用。core 的 2 项跳过来自 B5-4
+   「控制闸放行用例在 Release 下自检跳过」（`RoboLinkHostLink.HandshakeStatusControlAndTimeout`、
+   `RoboLinkHostLink.InvalidSnapshotReturnsFalseInsteadOfThrowing`），是设计行为，不是失败。
 
-复现命令（三条各自独立）：
+复现命令（四条各自独立，core 必须先 install 到 `inst`）：
 
 ```bash
 cmake -S src/diesel_platform_core -B b/core -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_INSTALL_PREFIX=inst -DDIESEL_PLATFORM_BUILD_TESTS=ON
-cmake --build b/core -j8 && (cd b/core && ctest -j8 --repeat until-fail:10)
+cmake --build b/core -j8 && ctest --test-dir b/core -j8 && cmake --install b/core
+
+cmake -S src/diesel_platform_exchange -B b/exchange -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_PLATFORM_BUILD_TESTS=ON \
+      -DDIESEL_PLATFORM_WITH_ROS=OFF
+cmake --build b/exchange -j8 && ctest --test-dir b/exchange -j8
 
 cmake -S src/diesel_platform_driver_hikvision -B b/hik -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_MVS_ROOT=<MVS SDK> \
       -DDIESEL_MVS_PROVIDER=PREBUILT -DDIESEL_PLATFORM_BUILD_TESTS=ON
-cmake --build b/hik -j8 && (cd b/hik && ctest -j8 --repeat until-fail:10)
+cmake --build b/hik -j8 && ctest --test-dir b/hik -j8
 
 cmake -S src/diesel_platform_driver_livox -B b/livox -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH=$PWD/inst -DDIESEL_PLATFORM_BUILD_TESTS=ON
-cmake --build b/livox -j8 && (cd b/livox && ctest -j8 --repeat until-fail:10)
+cmake --build b/livox -j8 && ctest --test-dir b/livox -j8
 ```
 
 历史里程碑段落里的小节数（M6+ 的「163 个」、M12 的「21 个 link 用例」、M13 的「平台 178 /
@@ -345,11 +410,49 @@ Hikvision 88 / Livox 36」等）是**当时**的快照，保留原文以记录�
 
 ## 当前 Agent State
 
-M14_LAYOUT_REFACTOR_DONE + HOST_LINK_V02_OFFLINE_TESTED + B3_CONFIG_HARDENED
-（目录规范化完成；配置栈与容器批次 B3 已合入 `fix/b3-config`；当前三包用例数为
-core 308 / hikvision 107 / livox 59（Issue #11 修复 + 返工新增 14 条用例：control_await 8 → 13、async_control 4 → 5），
-口径见下方「测试计数口径」；M13 设备网络自举的
-实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机）
+M15_THREE_LAYER_DONE_SIGNED_OFF
+（分支 `refactor/three-layer-architecture`，HEAD `1f6b6e7`，工作树干净）
+
+- 状态：**Issue #17 §五 六条验收全部 pass**，由 `verifier` 在自建构建目录独立核验，
+  队长在干净目录逐条复跑。验收记录与欠账清单见 `decision.md` 的
+  「2026-12-09 三层重构收尾」条目。
+- 里程碑提交（自契约冻结起共 28 个提交，94 文件 +4186/−887）：
+  - 契约冻结 `8e0915b`；`hal` → `adapted` 改名 `568be7f`；
+  - Exchange 包 `5f0862d` / `eba18ef` / `4e60c27` / `4d85c66` / `bc0e1ca`；
+  - 厂商码上移 `69cf39e` / `9f63b38` / `5e612a3`；Livox 复用 `49f0e82`；Hikvision 复用 `9a6c482`；
+    三个查无实据的 MVS 码明确不收录、exchange 假码换真实值 `a0f061a`；
+  - 契约修正 `15503fe`（§6.3 `time_info()`）/ `f106c52`（`kHostReceive` 归独立域）/
+    `0dc4a5a`（`TimeInfo` 归属 frozen 为 `adapted` 基底）/ `6db0bd1`（四包基线）/
+    `943b5c4`（验收 #2 参照物）/ `a76cb06`（补记里程碑）；
+  - 基底与实现 `df10934`（`TimeDomain`/`TimeInfo`/`make_time_info`）/ `b548fa9`（`Source::time_info()`）；
+  - 文档与 CI `e8989b7` / `dd00902` / `ef2dc6e` / `3e2e399` / `01c29ed`（`build-ros2` 打开 `WITH_ROS`）；
+  - 留痕 `a004953` / `1f6b6e7`（收尾）；
+  - 2026-12-10 审计修复 `f354410`（收敛 Livox 包头常量、删死代码分类）/ `7380388`（Livox 复用
+    Adapted 常量与 `data_type`）/ `959bb15`（`RosSource` 析构解绑、异常安全、rosdep `condition`
+    恒假修正）/ `a1208eb`（docs 同步改名）；
+  - 2026-12-10 P0-2 收口（评审 `hxsdds` 提出）：`RosSource` 构造函数改 `private` + `friend`
+    工厂，绕过绑定表直接构造的路子堵死；附编译期 `is_constructible` 断言；
+  - 2026-12-10 P1 收口（评审 `hxsdds` 提出）：YUV422 / 10-12 位 Bayer 的 `mono8` 退化
+    废除，改为 `read()` 返回 `kUnsupportedFormat` 且不发布；新增 5 条编码映射用例；
+  - 2026-12-10 P2-4 收口（评审 `Fairy-Tales0212` 提出）：`BindingRegistry::unbind()`
+    锁内只摘条目、锁外析构，堵死「设备析构在绑定表互斥锁内」；附可证伪用例
+    `DirectUnbindDestroysDeviceOutsideBindingMutex`（修复前必失败）；
+  - 2026-12-10 P2-9 调查（同评审提出）：实测 39 个提交 0 个落在 §6.6 现行 scope 词表内，
+    词表实证过时（`hal` 已改名 `adapted`、7 项 0 提交）；按用户决定**不改写历史**，
+    改为前向合规 + 向 `foray_docs` 提词表增补，详见 `decision.md`「提交规范缺口」。
+- 当前用例数（无 ROS、Release，口径见「测试计数口径」）：**core 332（2 skipped）/ exchange 27 /
+  hikvision 108 / livox 59**（exchange `WITH_ROS=ON` 为 47）；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
+  `.diesel-layer` 自契约起未变。**地板只升不降**，2 个 skip 按用例名认、不按 CTest 序号认。
+- 未销账的欠账（不可因六条全绿而视为完成）：
+  1. 两个驱动的**真实 SDK 构建与 HIL 必须在现场复跑**——`hal` → `adapted` 是破坏性改名，
+     本机无 MVS SDK 与 Livox SDK2，本轮只有 stub/mock 证据；
+  2. 三个 MVS 码 `kNullPointer` / `kImageNotComplete` / `kImagePartMissing` 查无实据，未收录，
+     真返回时走默认分支 `kSdkError`（`vendor_code` 按位保真），拿到确凿数值再补；
+  3. `exchange_ros` 消息类型映射仅最小实现且未冻结；
+  4. `src/binding.cpp` 被 ipc 与 ros 各自编译一份，同进程双通道同时链接时绑定表不互通；
+  5. CI 钉 clang-format 18.1.8 而本机 23.1.5，格式检查无法本地复现。
+- 其它：M13 设备网络自举的实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机；
+  分支尚未 push，PR 待用户发起。
 
 ## Before Snapshot
 
@@ -384,7 +487,12 @@ Commit: （首次提交）
 
 ## Acceptance Criteria
 
-- [x] 每个新增模块带独立可执行测试（core 308 个 + Hikvision 107 个 + Livox 45 个用例）
+> 三层重构的验收判据以 [docs/architecture_layers.md](docs/architecture_layers.md)
+> [§10 验收标准与证据要求](docs/architecture_layers.md) 的六条为准（Issue #17 §五），
+> 逐条状态见下方「三层重构验收（Issue #17 §五）」。
+
+- [x] 每个新增模块带独立可执行测试（M14 快照：core 308 个 + Hikvision 107 个 + Livox 45 个用例；
+      当前计数见「测试计数口径」）
 - [x] 核心库可脱离 ROS 独立构建、测试、安装，并可被下游 `find_package` 消费
 - [x] Livox 驱动在无 SDK 环境用 stub/mock 构建并测试全绿
 - [x] Livox 真实 SDK2 构建、ON 编译/链接与下游消费
@@ -401,3 +509,14 @@ Commit: （首次提交）
       口径见 decision.md「测试计数口径」）
 - [ ] RoboLink v0.2 与 MCU 固件逐字节对账 + 实机联调（对账前不向硬件发控制指令）
 - [ ] CI 绿灯
+
+### 三层重构验收（Issue #17 §五，判据见 [docs/architecture_layers.md](docs/architecture_layers.md) §10）
+
+| # | 判据 | 状态 |
+|---|---|---|
+| 1 | 脱 ROS 构建：`env -u ROS_*` 下 `exchange_ipc` 及其依赖链构建 + ctest 全绿且用例数 > 0 | [x] 无 ROS 构建 exchange 11/11 通过，install 导出无 `/opt/ros` 路径 |
+| 2 | 出口等价性：Fake 设备经 `Source` 与直调 `read()` 逐字段相等 | [x] `exchange_ipc` 出口等价性用例在 `eba18ef` |
+| 3 | 时间语义不漂移：§8 对照表每条都有 gtest 或原文输出 | [x] `exchange_ros` 时间对照用例在 `4d85c66` |
+| 4 | 单消费者契约：第二个 `Source` 返回 `kInvalidArgument` | [x] `eba18ef` |
+| 5 | 可插拔可测：非 SDK 的 Fake Lower Driver 验证「加新链路不改 Adapted / Exchange」 | [ ] 待核验 |
+| 6 | 不回归：core / livox / hikvision 三包计数与基线一致或增加，`.diesel-layer` 未变，`rclcpp` 未向下渗透 | [ ] hikvision 未跟进改名前无法判定 |

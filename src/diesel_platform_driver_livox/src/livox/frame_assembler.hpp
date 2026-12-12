@@ -7,7 +7,7 @@
 #include <optional>
 #include <string_view>
 
-#include "diesel/platform/hal/frame_pool.hpp"
+#include "diesel/platform/adapted/frame_pool.hpp"
 #include "diesel/platform/time/timestamp.hpp"
 #include "livox/packet_parser.hpp"
 
@@ -21,7 +21,7 @@ namespace diesel::platform::driver::livox::detail {
  */
 class FrameAssembler {
   public:
-    FrameAssembler(std::shared_ptr<hal::FramePool<hal::PointCloudFrame>> pool,
+    FrameAssembler(std::shared_ptr<adapted::FramePool<adapted::PointCloudFrame>> pool,
                    std::uint32_t point_capacity, std::uint8_t line_num, std::string_view frame_id,
                    std::uint32_t frame_duration_ms = 100);
 
@@ -67,20 +67,20 @@ class FrameAssembler {
     bool publish();
     void discard();
 
-    hal::PointXYZITL* points() noexcept;
+    adapted::PointXYZITL* points() noexcept;
 
-    std::shared_ptr<hal::FramePool<hal::PointCloudFrame>> pool_;
+    std::shared_ptr<adapted::FramePool<adapted::PointCloudFrame>> pool_;
     std::size_t capacity_ = 0;
     std::uint8_t line_num_ = 1;
     std::string_view frame_id_;
     /// @brief 时间组帧窗口；非重复扫描下 frame_cnt 无效时必须按时间切帧。
     std::int64_t frame_duration_ns_ = 100'000'000;
 
-    std::optional<hal::FramePool<hal::PointCloudFrame>::Writer> writer_;
+    std::optional<adapted::FramePool<adapted::PointCloudFrame>::Writer> writer_;
     std::uint8_t current_frame_cnt_ = 0;
     std::int64_t base_device_ns_ = 0;
     std::uint64_t base_receive_steady_ns_ = 0;
-    hal::TimestampSync sync_ = hal::TimestampSync::kUnknown;
+    adapted::TimestampSync sync_ = adapted::TimestampSync::kUnknown;
     std::size_t count_ = 0;
     std::uint64_t last_packet_steady_ns_ = 0;
     std::uint32_t frame_dropped_packets_ = 0;

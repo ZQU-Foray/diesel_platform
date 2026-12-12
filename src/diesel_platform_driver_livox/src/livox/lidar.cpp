@@ -6,6 +6,7 @@
 #include <system_error>
 #include <utility>
 
+#include "diesel/platform/adapted/livox_packet_error.hpp"
 #include "diesel/platform/time/clock.hpp"
 #include "livox/lidar_factory.hpp"
 #include "livox/lidar_impl.hpp"
@@ -22,18 +23,13 @@ constexpr std::int64_t kConfigRetryMs = 100;
 constexpr std::int64_t kPollMicroseconds = 200;
 // IMU 队列容量：200 Hz 下约 5 秒缓冲。
 constexpr std::size_t kImuQueueSlots = 1024;
-// 标准重力加速度（ISO 80000-3）；Livox IMU 加速度单位为 g，HAL 统一为 m/s^2。
+// 标准重力加速度（ISO 80000-3）；Livox IMU 加速度单位为 g，Adapted 统一为 m/s^2。
 constexpr float kStandardGravity = 9.80665F;
 
 // SDK 工作模式（LivoxLidarWorkMode）。
 constexpr std::uint8_t kWorkModeNormal = 0x01;
-// 点数据类型（LivoxLidarPointDataType）。
-constexpr std::uint8_t kDataTypeImu = 0x00;
-constexpr std::uint8_t kDataTypeHigh = 0x01;
-constexpr std::uint8_t kDataTypeLow = 0x02;
-constexpr std::uint8_t kDataTypeSpherical = 0x03;
-// 双回波在 SDK v1.3.1 公共头中未定义结构，按协议值下发，解析侧显式拒绝。
-constexpr std::uint8_t kDataTypeDualEcho = 0x11;
+// 点数据类型（LivoxLidarPointDataType）不在这里重定义：厂商码的唯一来源是
+// Adapted 层的 `adapted::livox_packet::kDataType*`，下发与解析共用同一组值。
 // 扫描模式（LivoxLidarScanPattern）。
 constexpr std::uint8_t kScanPatternNonRepetitive = 0x00;
 constexpr std::uint8_t kScanPatternRepetitive = 0x01;
@@ -51,7 +47,7 @@ void sleep_microseconds(std::int64_t microseconds) {
 
 } // namespace
 
-LidarImpl::LidarImpl(const hal::LidarConfig& config, std::shared_ptr<LivoxApi> api)
+LidarImpl::LidarImpl(const adapted::LidarConfig& config, std::shared_ptr<LivoxApi> api)
     : config_(config), api_(std::move(api)) {
 }
 
@@ -94,17 +90,17 @@ Result<void> LidarImpl::recover() {
     return recover_locked();
 }
 
-hal::DeviceState LidarImpl::state() const noexcept {
+adapted::DeviceState LidarImpl::state() const noexcept {
     return state_.load(std::memory_order_acquire);
 }
 
-hal::SensorInfo LidarImpl::info() const {
+adapted::SensorInfo LidarImpl::info() const {
     std::lock_guard<std::mutex> lock(info_mutex_);
     return info_;
 }
 
-hal::SensorStats LidarImpl::stats() const noexcept {
-    hal::SensorStats result;
+adapted::SensorStats LidarImpl::stats() const noexcept {
+    adapted::SensorStats result;
     result.frames_received = frames_received_.load(std::memory_order_relaxed);
     result.frames_delivered = frames_delivered_.load(std::memory_order_relaxed);
     result.frames_dropped = frames_dropped_.load(std::memory_order_relaxed);
@@ -129,15 +125,16 @@ hal::SensorStats LidarImpl::stats() const noexcept {
     return result;
 }
 
-Result<void> LidarImpl::read(hal::FrameLease<hal::PointCloudFrame>& out, time::Duration timeout) {
-    if (state_.load(std::memory_order_acquire) != hal::DeviceState::kStreaming ||
+Result<void> LidarImpl::read(adapted::FrameLease<adapted::PointCloudFrame>& out,
+                             time::Duration timeout) {
+    if (state_.load(std::memory_order_acquire) != adapted::DeviceState::kStreaming ||
         pool_ == nullptr) {
         return make_error(ErrorCode::kNotOpen, "Livox 雷达未开始取流");
     }
 
     const time::Timestamp start = time::SteadyClock().now();
     while (true) {
-        hal::FrameLease<hal::PointCloudFrame> lease = pool_->try_acquire_latest();
+        adapted::FrameLease<adapted::PointCloudFrame> lease = pool_->try_acquire_latest();
         if (lease) {
             frames_delivered_.fetch_add(1, std::memory_order_relaxed);
             last_sequence_.store(lease->sequence, std::memory_order_relaxed);
@@ -151,7 +148,7 @@ Result<void> LidarImpl::read(hal::FrameLease<hal::PointCloudFrame>& out, time::D
             return Result<void>();
         }
 
-        if (state_.load(std::memory_order_acquire) != hal::DeviceState::kStreaming) {
+        if (state_.load(std::memory_order_acquire) != adapted::DeviceState::kStreaming) {
             return make_error(ErrorCode::kNotOpen, "Livox 雷达在读取过程中停止");
         }
         if (timeout.nanoseconds() <= 0) {
@@ -166,13 +163,13 @@ Result<void> LidarImpl::read(hal::FrameLease<hal::PointCloudFrame>& out, time::D
     }
 }
 
-Result<void> LidarImpl::read_imu(hal::ImuSample& out, time::Duration timeout) {
-    if (state_.load(std::memory_order_acquire) != hal::DeviceState::kStreaming ||
+Result<void> LidarImpl::read_imu(adapted::ImuSample& out, time::Duration timeout) {
+    if (state_.load(std::memory_order_acquire) != adapted::DeviceState::kStreaming ||
         imu_queue_ == nullptr) {
         return make_error(ErrorCode::kNotOpen, "Livox 雷达未开始取流");
     }
 
-    hal::ImuSample sample;
+    adapted::ImuSample sample;
     if (imu_queue_->try_pop(sample)) {
         out = sample;
         return Result<void>();
@@ -187,7 +184,7 @@ Result<void> LidarImpl::read_imu(hal::ImuSample& out, time::Duration timeout) {
             out = sample;
             return Result<void>();
         }
-        if (state_.load(std::memory_order_acquire) != hal::DeviceState::kStreaming) {
+        if (state_.load(std::memory_order_acquire) != adapted::DeviceState::kStreaming) {
             return make_error(ErrorCode::kNotOpen, "Livox 雷达在读取过程中停止");
         }
         sleep_microseconds(kPollMicroseconds);
@@ -198,14 +195,14 @@ Result<void> LidarImpl::read_imu(hal::ImuSample& out, time::Duration timeout) {
 }
 
 Result<void> LidarImpl::open_locked() {
-    if (state_.load(std::memory_order_acquire) != hal::DeviceState::kClosed) {
+    if (state_.load(std::memory_order_acquire) != adapted::DeviceState::kClosed) {
         return make_error(ErrorCode::kAlreadyOpen, "Livox 雷达已经打开");
     }
-    state_.store(hal::DeviceState::kOpening, std::memory_order_release);
+    state_.store(adapted::DeviceState::kOpening, std::memory_order_release);
 
     const auto fail = [this](Error error) -> Result<void> {
         release_resources_locked();
-        state_.store(hal::DeviceState::kClosed, std::memory_order_release);
+        state_.store(adapted::DeviceState::kClosed, std::memory_order_release);
         return error;
     };
 
@@ -255,10 +252,10 @@ Result<void> LidarImpl::open_locked() {
 
     try {
         queue_ = std::make_shared<container::SpscQueue<PacketSlot>>(config_.packet_ring_slots);
-        imu_queue_ = std::make_shared<container::SpscQueue<hal::ImuSample>>(kImuQueueSlots);
-        pool_ = std::make_shared<hal::FramePool<hal::PointCloudFrame>>(
+        imu_queue_ = std::make_shared<container::SpscQueue<adapted::ImuSample>>(kImuQueueSlots);
+        pool_ = std::make_shared<adapted::FramePool<adapted::PointCloudFrame>>(
             std::max<std::uint32_t>(2, config_.frame_buffer_count),
-            static_cast<std::size_t>(config_.point_buffer_capacity) * sizeof(hal::PointXYZITL));
+            static_cast<std::size_t>(config_.point_buffer_capacity) * sizeof(adapted::PointXYZITL));
 
         std::shared_ptr<CallbackSink> sink = std::make_shared<CallbackSink>();
         sink->queue = queue_;
@@ -290,16 +287,16 @@ Result<void> LidarImpl::open_locked() {
         return fail(attached.error());
     }
 
-    state_.store(hal::DeviceState::kOpen, std::memory_order_release);
+    state_.store(adapted::DeviceState::kOpen, std::memory_order_release);
     return Result<void>();
 }
 
 Result<void> LidarImpl::start_locked() {
-    const hal::DeviceState current = state_.load(std::memory_order_acquire);
-    if (current == hal::DeviceState::kStreaming) {
+    const adapted::DeviceState current = state_.load(std::memory_order_acquire);
+    if (current == adapted::DeviceState::kStreaming) {
         return Result<void>();
     }
-    if (current != hal::DeviceState::kOpen) {
+    if (current != adapted::DeviceState::kOpen) {
         return make_error(ErrorCode::kNotOpen, "Livox 雷达未打开");
     }
     if (sink_ == nullptr || queue_ == nullptr || pool_ == nullptr) {
@@ -308,13 +305,13 @@ Result<void> LidarImpl::start_locked() {
 
     if (!wait_for_info_locked()) {
         timeouts_.fetch_add(1, std::memory_order_relaxed);
-        state_.store(hal::DeviceState::kError, std::memory_order_release);
+        state_.store(adapted::DeviceState::kError, std::memory_order_release);
         return make_error(ErrorCode::kTimeout, "等待 Livox 设备上线超时");
     }
 
     const std::uint32_t handle = sink_->handle.load(std::memory_order_acquire);
     if (handle == 0) {
-        state_.store(hal::DeviceState::kError, std::memory_order_release);
+        state_.store(adapted::DeviceState::kError, std::memory_order_release);
         return make_error(ErrorCode::kInternal, "Livox 设备 handle 未绑定");
     }
     handle_.store(handle, std::memory_order_release);
@@ -324,7 +321,7 @@ Result<void> LidarImpl::start_locked() {
 
     const Result<void> configured = configure_locked();
     if (!configured.ok()) {
-        state_.store(hal::DeviceState::kError, std::memory_order_release);
+        state_.store(adapted::DeviceState::kError, std::memory_order_release);
         return configured;
     }
 
@@ -335,24 +332,24 @@ Result<void> LidarImpl::start_locked() {
     try {
         parse_thread_ = std::thread([this] { parse_loop(); });
     } catch (const std::system_error& error) {
-        state_.store(hal::DeviceState::kError, std::memory_order_release);
+        state_.store(adapted::DeviceState::kError, std::memory_order_release);
         return make_error(ErrorCode::kInternal,
                           std::string("创建 Livox 解析线程失败: ") + error.what());
     }
 
-    state_.store(hal::DeviceState::kStreaming, std::memory_order_release);
+    state_.store(adapted::DeviceState::kStreaming, std::memory_order_release);
     update_sensor_info_locked();
     return Result<void>();
 }
 
 Result<void> LidarImpl::stop_locked() {
-    const hal::DeviceState current = state_.load(std::memory_order_acquire);
-    if (current == hal::DeviceState::kClosed || current == hal::DeviceState::kOpen ||
-        current == hal::DeviceState::kStopping) {
+    const adapted::DeviceState current = state_.load(std::memory_order_acquire);
+    if (current == adapted::DeviceState::kClosed || current == adapted::DeviceState::kOpen ||
+        current == adapted::DeviceState::kStopping) {
         return Result<void>();
     }
 
-    state_.store(hal::DeviceState::kStopping, std::memory_order_release);
+    state_.store(adapted::DeviceState::kStopping, std::memory_order_release);
     if (sink_ != nullptr) {
         sink_->active.store(false, std::memory_order_release);
     }
@@ -361,27 +358,27 @@ Result<void> LidarImpl::stop_locked() {
         parse_thread_.join();
     }
 
-    state_.store(hal::DeviceState::kOpen, std::memory_order_release);
+    state_.store(adapted::DeviceState::kOpen, std::memory_order_release);
     return Result<void>();
 }
 
 Result<void> LidarImpl::close_locked() {
-    if (state_.load(std::memory_order_acquire) == hal::DeviceState::kClosed) {
+    if (state_.load(std::memory_order_acquire) == adapted::DeviceState::kClosed) {
         return Result<void>();
     }
 
     stop_locked();
     release_resources_locked();
-    state_.store(hal::DeviceState::kClosed, std::memory_order_release);
+    state_.store(adapted::DeviceState::kClosed, std::memory_order_release);
     return Result<void>();
 }
 
 Result<void> LidarImpl::recover_locked() {
-    if (state_.load(std::memory_order_acquire) == hal::DeviceState::kClosed) {
+    if (state_.load(std::memory_order_acquire) == adapted::DeviceState::kClosed) {
         return make_error(ErrorCode::kNotOpen, "Livox 雷达未打开，无法恢复");
     }
 
-    state_.store(hal::DeviceState::kRecovering, std::memory_order_release);
+    state_.store(adapted::DeviceState::kRecovering, std::memory_order_release);
     // 先停止解析线程，再释放队列/帧池；设备已离线时线程可能仍在轮询。
     stop_locked();
 
@@ -396,7 +393,7 @@ Result<void> LidarImpl::recover_locked() {
     }
 
     release_resources_locked();
-    state_.store(hal::DeviceState::kClosed, std::memory_order_release);
+    state_.store(adapted::DeviceState::kClosed, std::memory_order_release);
 
     Result<void> last_error = make_error(ErrorCode::kInternal, "Livox 恢复尚未执行");
     for (const std::int64_t backoff_ms : kRecoverBackoffMs) {
@@ -416,7 +413,7 @@ Result<void> LidarImpl::recover_locked() {
         close_locked();
     }
 
-    state_.store(hal::DeviceState::kError, std::memory_order_release);
+    state_.store(adapted::DeviceState::kError, std::memory_order_release);
     return last_error;
 }
 
@@ -502,7 +499,7 @@ void LidarImpl::update_sensor_info_locked() {
     info_.serial = serial != nullptr ? *serial : std::string();
     info_.user_defined_name = config_.selector.user_defined_name;
     info_.firmware_version.clear();
-    info_.transport = hal::Transport::kGigE;
+    info_.transport = adapted::Transport::kGigE;
     const std::shared_ptr<const std::string> ip =
         std::atomic_load_explicit(&sink_->ip_address, std::memory_order_acquire);
     info_.ip_address = (ip == nullptr || ip->empty()) ? config_.selector.ip_address : *ip;
@@ -549,11 +546,11 @@ void LidarImpl::handle_packet(const PacketSlot& slot, FrameAssembler& assembler)
         return;
     }
 
-    if (header.value().data_type == kDataTypeImu) {
+    if (header.value().data_type == adapted::livox_packet::kDataTypeImu) {
         if (!config_.imu_enabled) {
             return;
         }
-        hal::ImuSample sample;
+        adapted::ImuSample sample;
         const Result<void> parsed =
             parse_imu(header.value(), slot.data.data(), slot.length, sample);
         if (!parsed.ok()) {
@@ -563,7 +560,7 @@ void LidarImpl::handle_packet(const PacketSlot& slot, FrameAssembler& assembler)
             return;
         }
 
-        // Livox 协议中加速度单位是 g；HAL 的 ImuSample 约定为 m/s^2。
+        // Livox 协议中加速度单位是 g；Adapted 的 ImuSample 约定为 m/s^2。
         sample.acc_x *= kStandardGravity;
         sample.acc_y *= kStandardGravity;
         sample.acc_z *= kStandardGravity;
@@ -572,7 +569,8 @@ void LidarImpl::handle_packet(const PacketSlot& slot, FrameAssembler& assembler)
             time::Timestamp::from_nanoseconds(static_cast<std::int64_t>(slot.receive_steady_ns));
         sample.device_time_ns = static_cast<std::int64_t>(header.value().timestamp_ns);
         sample.sync = sync_from_time_type(header.value().time_type);
-        if (sample.sync == hal::TimestampSync::kPtp || sample.sync == hal::TimestampSync::kGpsPps) {
+        if (sample.sync == adapted::TimestampSync::kPtp ||
+            sample.sync == adapted::TimestampSync::kGpsPps) {
             sample.stamp = time::Timestamp::from_nanoseconds(sample.device_time_ns);
         }
         sample.sequence = ++imu_sequence_;
@@ -607,7 +605,7 @@ void LidarImpl::drain_queues_locked() noexcept {
         }
     }
     if (imu_queue_ != nullptr) {
-        hal::ImuSample sample;
+        adapted::ImuSample sample;
         while (imu_queue_->try_pop(sample)) {
         }
     }
@@ -630,31 +628,34 @@ void LidarImpl::release_resources_locked() noexcept {
 }
 
 std::uint8_t LidarImpl::data_type_value() const noexcept {
+    namespace lp = adapted::livox_packet;
+    // 双回波在 SDK v1.3.1 公共头中未定义结构，按协议值下发，解析侧显式拒绝。
+
     switch (config_.data_type) {
-    case hal::LidarConfig::PointDataType::kHigh:
-        return kDataTypeHigh;
-    case hal::LidarConfig::PointDataType::kLow:
-        return kDataTypeLow;
-    case hal::LidarConfig::PointDataType::kSpherical:
-        return kDataTypeSpherical;
-    case hal::LidarConfig::PointDataType::kDualEcho:
-        return kDataTypeDualEcho;
+    case adapted::LidarConfig::PointDataType::kHigh:
+        return lp::kDataTypeCartesianHigh;
+    case adapted::LidarConfig::PointDataType::kLow:
+        return lp::kDataTypeCartesianLow;
+    case adapted::LidarConfig::PointDataType::kSpherical:
+        return lp::kDataTypeSpherical;
+    case adapted::LidarConfig::PointDataType::kDualEcho:
+        return lp::kDataTypeDualEcho;
     }
-    return kDataTypeHigh;
+    return lp::kDataTypeCartesianHigh;
 }
 
 std::uint8_t LidarImpl::scan_pattern_value() const noexcept {
-    return config_.scan_pattern == hal::LidarConfig::ScanPattern::kRepetitive
+    return config_.scan_pattern == adapted::LidarConfig::ScanPattern::kRepetitive
                ? kScanPatternRepetitive
                : kScanPatternNonRepetitive;
 }
 
-Result<std::unique_ptr<hal::Lidar>> make_lidar(const hal::LidarConfig& config,
-                                               std::shared_ptr<LivoxApi> api) {
+Result<std::unique_ptr<adapted::Lidar>> make_lidar(const adapted::LidarConfig& config,
+                                                   std::shared_ptr<LivoxApi> api) {
     if (api == nullptr) {
         return make_error(ErrorCode::kInvalidArgument, "Livox SDK 函数表为空");
     }
-    return std::unique_ptr<hal::Lidar>(new LidarImpl(config, std::move(api)));
+    return std::unique_ptr<adapted::Lidar>(new LidarImpl(config, std::move(api)));
 }
 
 } // namespace diesel::platform::driver::livox::detail

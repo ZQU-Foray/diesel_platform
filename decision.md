@@ -1055,6 +1055,690 @@ Consequence:
 - 新增 core 测试文件 `test/livox/control_await_test.cpp`（T1–T6 + 两条注册表契约用例），
   SDK 关闭时也执行。
 
+## 2026-12-09 三层重构：Exchange / Hardware Adapted / Lower Driver（Issue #17）
+
+Context: Issue #17 提出把本仓重构为 Exchange / Hardware Adapted / Lower Driver 三层。
+`hal` 这个名字同时指「设备数据取流」和「厂商码翻译」两件事，且本仓没有交付层，
+于是「把数据送到消费者手上」实际落在每个消费者各自订阅 ROS 话题上。
+§七 的八个裁决问题中，1（分层本体）、3（包粒度）、4（多消费者立场 A｜各自持源）、
+5（视觉端同进程）、7（去 ROS 化判据）、8（先 Exchange 后 Adapted）由 owner 与提案方先行定案；
+本条目记录其最终落地形态，并重点留痕**第三条推翻了 2026-10-18 条的既有裁决**。
+
+### 裁决一：分层本体采纳，层号不变
+
+Decision:
+- 采纳三层：Exchange / Hardware Adapted / Lower Driver；
+- 「基底」独立成概念：`time/`、`FrameLease`、`FramePool`、`ImageFrame` /
+  `PointCloudFrame` / `ImuSample` **不属于任何一层**，三层都可以依赖；
+- `.diesel-layer` 保持不变（`layer: L1`、`depends_on_layers: [X2]`）——重构的是仓内分层，
+  不是仓在算法结构中的层号；
+- 契约文件：[docs/architecture_layers.md](docs/architecture_layers.md)，本条目是其裁决依据。
+
+Reason:
+- 问题不在 ROS，在「只有一个出口」；「数据怎么交付」本就该是一个端口
+  （`foray_docs/algorithm_structure.md` §1.6 的 L2 上行中间件端口）；
+- 基底独立是必须的：帧与租约既是 Adapted 的返回值、Exchange 的交付物，
+  也是 Lower Driver 写帧后的终态，任何一「层」独占它都会制造反向依赖。
+
+Alternatives:
+- 只加一个 `DirectSource` 包、不动 `hal`：改名收益为零，但厂商码仍住在驱动里；
+- 新开 `diesel_platform_base` 包承载基底：`find_package` 链多一跳，
+  收益仅名字好看，与 2026-10-18 条否决 `diesel_platform_net` 独立成包同理由。
+
+Rejected:
+- 为了「层次整齐」把 `time/` 也搬进新命名空间——见裁决二。
+
+### 裁决二（推翻 2026-10-18）：`hal` → `adapted`，`time` 不动
+
+Decision:
+- **推翻** 2026-10-18 条中「命名空间刻意不动（`diesel_platform::hal` 保持）」的裁决；
+- 命名空间 `diesel::platform::hal` → **`diesel::platform::adapted`**；
+- 头文件目录 `include/diesel/platform/hal/` → **`include/diesel/platform/adapted/`**；
+- target `diesel_platform_hal` → **`diesel_platform_adapted`**，`EXPORT_NAME hal` → `adapted`，
+  别名 `diesel_platform::hal` → `diesel_platform::adapted`；
+- **不提供** `diesel::platform::hal` 短路别名（提供它就等于「没改」，两套名字会长期并存）；
+- `time/` 目录、`diesel::platform::time` 命名空间**一律不动**；
+- `link` 的 target / EXPORT_NAME / 命名空间**一律不动**，只改「层归属」的文档口径。
+
+Reason:
+- 2026-10-18 的「命名空间不动」是在「只是搬目录」的前提下成立的：收益是让下游不改链接。
+  这一次 `hal` 的**语义**已经从「设备数据取流」扩成「Hardware Adapted（含厂商码翻译）」，
+  名实不符本身就是要修的问题——留着 `hal` 等于让三层的名字里仍然只有一层是准的；
+- 本次改名的**真实半径**已量清：两个驱动里 `hal::` 共 489 处，其中 488 处是裸限定
+  `hal::X`（经 `namespace hal = diesel::platform::hal;` 或所在命名空间内可见性生效），
+  仅 2 处是 `namespace hal = diesel::platform::hal;` 别名声明本身，
+  **没有一处**写成 `diesel::platform::hal::` 全限定。驱动无需业务改动，只需改 include 路径与两处别名；
+- core 包内 `platform::hal` 引用共 74 处，以目录改名 + 机械替换即可完成。
+
+Alternatives:
+- 保留命名空间、只改 target 名：改名半径最小，但两层语义仍混在一个名字下，
+  下一个接入者还得先读文档才知道 `hal` 是「Adapted」；
+- 同时提供 `hal` 与 `adapted` 两个命名空间做过渡期并行：过渡期无终点，等于永久保留两套名字。
+
+Rejected:
+- 用 `using namespace adapted;` 让旧代码无感：污染驱动可见性，且掩盖了本次改名的意图。
+
+**Consequences（必须接受、必须偿还）**：
+1. **两个已实机验证的驱动必须重新编译并复验**：Livox（Mid-360s，dev_type 35）与
+   Hikvision（MV-CS004-10GC）的 HIL 结论在改名后**不再自动成立**，需重跑；
+2. 下游（`diesel_localization`、`diesel_navigation` 等）凡链接 `diesel_platform::hal` 的，
+   `target_link_libraries` 必须改为 `diesel_platform::adapted`——这是**破坏性接口变更**；
+3. 2026-12-09 时点本机没有 MVS SDK 与 Livox SDK2，只能给出 stub/mock 全绿的证据；
+   **真实 SDK 构建与 HIL 是一条必须在现场补的欠账**，不因「stub 全绿」而销账；
+4. 若改名后必须回滚，代价 = 同样的机械替换再做一次 + 驱动再验一次。
+
+### 裁决三：包粒度 = 单包双 target
+
+Decision:
+- 新增包 `src/diesel_platform_exchange`（`package.xml` name = 目录名，`build_type=cmake`）；
+- 单包双 target：`diesel_platform_exchange_ipc`（纯 C++，恒存在）与
+  `diesel_platform_exchange_ros`（仅 `-DDIESEL_PLATFORM_WITH_ROS=ON` 时存在）；
+- `EXPORT_NAME` 分别为 `exchange_ipc` / `exchange_ros`，别名 `diesel_platform::exchange_ipc`
+  / `diesel_platform::exchange_ros`；
+- 头文件 `include/diesel/platform/exchange/`，命名空间 `diesel::platform::exchange`；
+- ros target 用 `ament_target_dependencies(rclcpp sensor_msgs)`（或 `rclcpp::rclcpp` 形式）链接，
+  **禁止**让裸库名进入导出文件。
+
+Reason:
+- 沿用 `core + hal` 合包的先例：两个通道共享同一套 Source 契约，分两包要先定义一个「接口包」，
+  三包循环 `find_package` 比一个编译开关更贵；
+- 「编译期开关按有多少 SDK/中间件，而非按包」是 Issue #17 §3.2 的硬需求。
+
+Alternatives:
+- `diesel_platform_exchange_ros` / `_ipc` 各自成包：本期 ROS target 只有发布路径，
+  拆分换不来隔离收益，却多一次版本协调。
+
+### 裁决四：多消费者立场 = A｜各自持源
+
+Decision:
+- 选 A：每个消费者各自持 `Source`，端口层**不扇出**；同一 `Device` 构造第二个 `Source`
+  必须显式失败（`ErrorCode::kInvalidArgument`），不得静默产生数据竞争；
+- 扇出（B）留接口位，需单独立项设计 `FramePool` 并发模型。
+
+Reason: §4.1 已冻结 `FramePool` 单写单读 + 最新帧邮箱，扇出等于推翻这条既有契约；
+视觉端第一需求是「同进程、不依赖 ROS」，不是「多消费者共享一帧」。
+
+### 裁决五：进程模型 = 进程内直通
+
+Decision: `exchange_ipc` 第一版只做**进程内直通**（`FrameLease` 一手交一手）；
+跨进程 shm / iceoryx 本期不做（Issue #17 §六）。**零拷贝只是 `exchange_ipc` 的能力**，
+不是 Exchange 层的能力——`exchange_ros` 必有一次深拷贝，任何「Exchange 零拷贝」的表述都错。
+
+### 裁决六：「去 ROS 化能力」的判据
+
+Decision: 判据是「**算法包能否脱 ROS 构建并单测**」，不是「系统可否整体不跑 ROS」。
+`diesel_navigation` 依赖 Nav2 / BehaviorTree.CPP，「系统不跑 ROS」在该侧事实上不成立。
+
+### 裁决七：落地顺序 = 先 Exchange 后 Adapted
+
+Decision: 先落 `exchange_ipc` 直通 + Fake 设备测试（验收 1/2/4/5），再上移 `link` 口径与
+错误码翻译（验收 6）；两条线**可并行**，Adapted 线内部必须串行 `hal/` → `link/` → 错误码。
+
+Reason: 反过来做会让驱动在两个版本间反复改。
+
+Reason（本条整体）:
+- 分层契约只有在实现者看到同一份冻结文本时才不漂；把裁决、命名、错误归属、验收证据
+  四项一次写死，比派出去后每轮回来问一次便宜；
+- 改名与包拆分都是**不可逆的对外面**，必须在动手前把代价写清，而不是动手后发现。
+
+Alternatives（本条整体）:
+- 先实现再补文档：与 AGENTS.md「每完成一个逻辑单元同步更新 tree.md / decision.md」相反；
+- 让实现者各自决定命名：两个驱动的 include 路径会分叉。
+
+Rejected（本条整体）:
+- 本期就做跨进程 shm：需要重设计 `FramePool` 并发模型，与「视觉端第一条需求」无关；
+- 在 Adapted 内引入 `rclcpp` 换取「统一交付」：直接推翻 2026-10-18 的核心结论。
+
+### 已确认遗留（本条目）
+
+- `exchange_ros` 的消息类型映射（`Image` / `Image` 编码名 / `PointCloud2` 的 `fields` 布局 /
+  `Imu` 协方差）尚未冻结，本期只冻结 `header.stamp` 与 `sync` 的对照关系；
+- Livox SDK 回调返回码（区别于包解析错误）本轮未上移，仍由驱动转发；
+- 「设备无关的字节流/帧读写接口」本期没有新增独立接口文件，接口位由 `link` 的目标形态体现；
+- 两个驱动的真实 SDK 构建 + HIL 必须在现场复跑（见裁决二 Consequences 第 3 条）。
+
+---
+
+## 2026-12-09 三层重构落地实录：提交归属、并发事故与两处人工判断失误
+
+Context: 三层重构的**实现阶段**（非契约阶段）在 `refactor/three-layer-architecture`
+分支上由六个并行实现者完成。过程中出现三次写入冲突、一次提交被抢、一次文件被并发覆盖，
+以及队长本人的两次判断失误。本条记录这些事实，使后来人看 `git log` 时不会把
+旧团队的成果误记作本轮的产出，也不会把已被证伪的解释当成结论。
+
+### 留痕一：`568be7f` 是旧团队成果，不是本轮产出
+
+Decision: `568be7f refactor(layering): hal 包更名为 adapted 包`（62 files changed,
++680/−679）由**本项目重构之前的既有工作**产生，不是本轮任何任务线的产物。
+
+Reason（须留痕的事实）:
+- 该提交一次性把 core 改名与两个驱动的全部 `include` / 命名空间搬完，横跨三个包；
+- 与 AGENTS.md「按逻辑单元小步提交」相反，但**已成事实、不回改历史**（改写公共分支
+  历史在本仓属破坏性操作），故记录归属而不重写；
+- 本轮 `t2`（Core 改名）、`t3`（Livox 对齐）、`t4`（Hikvision 对齐）三条任务线在接触
+  代码时，改名主体已经存在，成员报告的「完成」多为**接手并核实**，非新增产出。
+
+Consequences:
+- `git log --author` 无法区分本轮与旧团队（同一 `user.name`），归属只能靠本条留痕；
+- 评审该提交时，应把它当作「一个已合并的大改名」，而不是本轮的一次小步提交。
+
+### 留痕二：`69cf39e` / `9f63b38` 的拆分是被并发提交打断的结果
+
+Decision: 厂商码上移原本是单一逻辑单元，实际落成 `69cf39e` + `9f63b38` + `5e612a3`
+三个提交，**不是设计如此**，而是工作副本在未提交期间被另一个实现者提交（`49f0e82`、
+`69cf39e`）后只能落成增量的结果。
+
+Reason: 六个实现者共享同一工作区与同一分支，路径级「写域互斥」只是约定、不是锁。
+`src/diesel_platform_driver_livox/src/livox/packet_parser.*`、
+`src/diesel_platform_core/include/diesel/platform/adapted/mvs_error.hpp` 同时落在两条线的
+写域里。
+
+Consequences:
+- 本次之后，并行实现**必须一人一个 git worktree**；共享工作区的并行方式在本仓被禁止；
+- 审查这三个提交时，应按「一个逻辑单元的碎片」合并理解，不要按单提交语义解读。
+
+### 留痕三：`ros_time_test.cpp` 曾被并发覆盖后找回
+
+Decision: `src/diesel_platform_exchange/test/ros_time_test.cpp` 在并行期间被另一变体
+编辑，`exchange-dev` 以自己的旧副本**未先读文件即覆盖**（不安全写）；事后从该变体
+留存的副本找回原文，最终内容无丢失，`4d85c66` 中的版本是双方意图的合成版。
+
+Reason: 与留痕二同根——共享工作区。覆盖前不读文件是操作错误，但实施者主动交代了
+事故与找回过程，故记录事实而非追责。
+
+Consequences:
+- 该文件当前的对照测试同时验证「ipc 与 ros 两条通道绑定的设备是同一台」，由
+  `RosTimeTest.BindingIsSharedWithIpc` 覆盖；测试可执行文件同时链接两个库，
+  两库之间无依赖。
+
+### 留痕四：队长两次判断失误（本仓惯例：错误同样入档）
+
+Decision: 本轮队长（Lead）有两次判断失误，均已在协作对话中更正，此处留档以免
+后来人拿错误结论当依据。
+
+1. **「`build_all.sh` 把 exchange 测试混入 core 计数」——错误。**
+   查 `core-ctest.log` 后确认 321 条全部是 core 自身用例（`ConfigResolverTest` 27、
+   `ConfigBinderTest` 21、`SetupTest` 16、`RoboLinkCodec` 16、`NetlinkWireTest` 16 等），
+   无一条 exchange 测试混入。当时的「321 = 308 + 13」算式吻合是巧合，不是因果。
+2. **同一错误被重复一次。** 成员报告「那 13 条是 `exchange_ros` 测试」后，
+   队长一度采纳该解释；该解释同样错误（13 条实为 `69cf39e` 的映射单测）。
+   双方均在同一个方向犯错：**看到算式吻合就当成因果**。
+
+Reason（入档理由）: 与「破坏性接口变更留痕」同理——一个被证伪的归因若只存在于对话里，
+后来人仍会从 `git log` 与旧日志里重新推出同样的错误结论。
+
+Consequences:
+- 本轮验收基线以**队长亲手在干净目录跑出的数字**为准：core 324（2 skipped）/
+  livox 59 / hikvision 108，`/opt/ros` 在 ctest 日志中出现 0 次；
+- 成员报告的计数一律视为线索，须由队长复跑确认后才进入 `plan.md`。
+
+### 留痕五：`header.stamp` 的实现语义（补充裁决，细化 2026-12-09 条 §8）
+
+Decision: `exchange_ros` 写 `header.stamp` 时，**只有** `TimestampSync::kPtp` 与
+`TimestampSync::kGpsPps` 做绝对时间换算；`kUnknown` / `kNoSync` / `kHostReceive` /
+`kDeviceCalibrated` / `kPps` 一律写 `0`，并记录一次 debug 日志。
+
+Reason: 2026-12-09 条 §8 第 1 行（`rclcpp::Time(stamp.ns, RCL_SYSTEM_TIME)`）与第 4 行
+（「无同步帧 stamp 为零」）若对所有帧生效则自相矛盾——设备时间单调但不绝对，
+按 Unix 纪元解释会跳到未来或过去。本条按第 4 行的意图收紧第 1 行的适用范围。
+
+Alternatives:
+- `kPps` 也按绝对处理：`kPps` 只提供秒级脉冲沿，无法给出绝对时刻，反而更糟。
+
+Rejected:
+- 对无同步帧取 `now()` 填充：伪造时间，且与 §8「不取 now()」直接冲突。
+
+### 2026-12-10 追记：P1 像素格式编码错标，改为拒绝发布
+
+评审 `hxsdds` 在 PR #18 报告：YUV422 帧经 ros 通道发布时 `encoding` 标为 `mono8`，
+载荷却是 2 字节/像素。本轮实测复现并修复。
+
+**复现**（Fake 8×8 YUV422 帧，`stride=16`）：`to_image_msg` 产出
+`encoding="mono8"`、`step=16`、`data.size()=64`。订阅端按 `mono8` 推算应得
+`8×8×1=64` 且步长 8，实际步长是 16——每行错位一倍，画面立刻花掉。
+
+**为什么不能保留 `mono8` 退化**：`sensor_msgs/Image` 只承载编码名和原始字节，
+订阅端完全依赖编码名反推每像素字节数。标错编码不会报错、不会有告警，订阅端只会
+看到花屏，无从判断是数据坏了还是相机坏了。原本注释的理由是「这些格式驱动写入设备
+前就会返回 kUnsupportedFormat」——核实后该理由对 10/12 位 Bayer 成立，对 YUV422
+不成立（Fake 设备与后续驱动都可能产出 YUV422），且即使成立也不构成理由：驱动侧
+拒绝不等于通道侧可以对不可能出现的数据撒谎。
+
+**Decision**：无对应 `sensor_msgs` encoding 的格式（`kBayerRG10` / `kBayerRG12` /
+`kYuv422`）改为**拒绝发布**：
+
+- `RosSource::read()` 检测到无映射直接返回 `ErrorCode::kUnsupportedFormat`，
+  消息串带格式名，不调用 `publish_frame`；
+- `to_image_msg()` 对这几种格式返回**空消息**（`encoding` 与 `data` 皆空），
+  作为独立调用时的确定性行为，不再是「发一帧标错的消息」；
+- `encoding_of()` 的注释改为说明「空串的唯一合法处理是拒绝」，删掉退化措辞。
+
+**Alternatives 与取舍**：
+
+| 方案 | 取舍 |
+|---|---|
+| 继续 `mono8`（现状） | 否决：静默损坏，无任何信号 |
+| 转成 `yuv422` 以外的编码再发（CPU 转换） | 否决：实时路径做像素格式转换会引入每帧 CPU 开销与延迟，超出通道职责；需要转换的调用方应在接入前自行处理 |
+| 发空 `data` 但保留原编码 | 否决：订阅端仍会按不存在的 payload 解读，问题从花屏变成空帧，同样静默 |
+| **拒绝发布 + 明确错误码** | **采用**：调用方拿到 `kUnsupportedFormat` 和格式名，能在接入阶段发现 |
+
+**Consequences**：
+
+- ros 通道与 ipc 通道在这里**行为不同**（ipc 透传原始载荷、不附编码名，不存在标错
+  的可能；ros 消息强制携带编码名）。已写进 `RosSource::read()` 的 Docstring，避免
+  使用者以为两个通道等价而只测了 ipc；
+- 拒绝发生在**发布前**，`out` 已持有租约，调用方按帧池规则释放即可；
+- 日后若要支持 YUV422，应补正确的 `encoding` 映射（`sensor_msgs` 有 `yuv422` 家族）
+  并同步更新本表与 `architecture_layers.md` §6.1；
+- 新增 5 条用例（拒绝 YUV422 / 拒绝 10-12 位 Bayer / `to_image_msg` 不返回假 mono8 /
+  7 种支持格式逐条映射 / RGB8-BGR8 正确），两个变异（删拦截、恢复 mono8 退化）
+  均被用例拦下。
+
+### 已知局限（本条）
+
+- `src/diesel_platform_exchange/src/binding.cpp` 由 `exchange_ipc` 与 `exchange_ros`
+  **各自编译一份**，两库之间无依赖（下游可只装一个通道）。代价：同一进程同时链接
+  两库时存在两张绑定表，「一 Device 一 Source」的约束在跨通道时失效。发布 1.0 前
+  若出现「一个进程要同时用两个通道」的需求，应把绑定表提出为第三个 target 或让
+  ros 依赖 ipc，届时需改契约 §4 与 §7；
+- `exchange_ros` 的消息类型映射（`Image` 编码名 / `PointCloud2` `fields` / `Imu` 协方差）
+  只做了最小实现：`Mono10/12` 归 `mono16`，32 位 Bayer 编码位序按
+  `sensor_msgs/image_encodings.hpp` 注释映射（RGGB，非 Bayer 记法；原文如此，实现者已按头文件
+  注释取证）。以上均**未冻结**；
+  > 2026-12-10 更新：10/12 位 Bayer 与 `YUV422` 的 `mono8` 退化已废除，改为拒绝发布，
+  > 见下方「2026-12-10 追记：P1 像素格式编码错标」；
+- `.gitignore` 本轮追加了 `.dsh-tmp/`（本地构建/安装/日志目录），属构建产物约定，
+  与 DSH 本地工具链绑定，换工具链时应复核。
+
+## 2026-12-09 三层重构收尾：验收签收、欠账与过程纠错
+
+Date: 2026-12-09
+
+Context: 前述「三层重构：Exchange / Hardware Adapted / Lower Driver」的七条裁决已落地，
+Issue #17 §五 六条验收由独立第三方（只读实现者的构建产物、自建构建目录）逐条核验。
+本条记录**验收结论、地板演进、未销账的欠账**，以及本轮**过程层面**的三次误判——
+后者不是流水账，每一条都改写了一条流程规则。
+
+### 验收结论：Issue #17 §五 六条全部 pass
+
+| # | 判据 | 结论 | 关键证据 |
+|---|---|---|---|
+| 1 | 脱 ROS 构建 | pass | 四包在 `bwrap --dev-bind / / --tmpfs /opt/ros` 下全绿；四份 ctest 日志 `/opt/ros` 各 0 次 |
+| 2 | 出口等价性 | pass | 模板帧逐字段 + 载荷逐字节；另有用例断言 `lease->data` 与直调 `read()` 同址 |
+| 3 | 时间语义不漂移 | pass | `exchange` 内零本地 `TimeInfo`；§6.3 四行映射逐值核对；ros 侧 `header.stamp` 与 `stamp_is_absolute_epoch` 自洽对 7 种 `sync` 全覆盖 |
+| 4 | 单消费者契约 | pass | 第二个 `Source` 返 `kInvalidArgument` + message 含 `device already bound`；析构后可重新绑定 |
+| 5 | 可插拔可测 | pass | 核验方自建非 SDK 的 `FakeByteChannelCamera` 接入 `make_source` 成功 |
+| 6 | 不回归 | pass | 333 / 21 / 59 / 108 均不低于地板；`.diesel-layer` 自契约起未变；`rclcpp` 在 Adapted 与两个驱动零命中 |
+
+基线地板（只升不降）：core **333**（331 通过 / 2 自检 skip）· exchange **21** ·
+livox **59** · hikvision **108**。演进路径 308 → 324/11 → 333/21 见
+`docs/architecture_layers.md` §10。
+
+> **2026-12-10 追记**：上表是 12-09 签收当时的事实，此后审计批次改了计数，**地板已移为
+> core 332 / exchange 25 / livox 59 / hikvision 108**（`f354410` 删掉零调用的
+> `PacketKindClassification` 用例 −1，`959bb15` 新增解释绑与异常安全用例 +4）。core 从 333
+> 降到 332 是**主动删除死代码用例**所致，不是回归；`docs/architecture_layers.md` §10 的演进表
+> 已补该行。本节上表的数字保留原样作为历史记录，不再代表当前地板。
+
+### 验收 #1 的验证方法被改写：`env -u` 不够
+
+初版契约写的是「在 `env -u ROS_*` 的 shell 里跑」。核验方指出：**剥离环境变量不等于
+机器上没有 ROS**——本机确有 `/opt/ros/humble`，仅 unset 变量时任何硬编码路径的
+`dlopen`/`find_package` 仍可能命中。改用文件系统层面遮蔽
+（`bwrap --dev-bind / / --tmpfs /opt/ros`，进程视角 `/opt/ros` 为空目录）后仍全绿，
+才构成「脱 ROS 构建」的证据。
+
+Consequences: 结论表述必须同时写明「本机确有 `/opt/ros/humble`，此处只证明剥离后
+全绿且无泄漏」，**不得简写成「机器没装 ROS」**。此法已写入契约 §10。
+
+### 未被这条验收覆盖的欠账（不得因「六条全绿」而销账）
+
+1. **真实 SDK 构建与 HIL 未复跑**。本机无 MVS SDK（`/opt/MVS` 不存在）、无 Livox SDK2，
+   两驱动只给出 stub/mock 全绿的证据。`hal` → `adapted` 是**破坏性改名**，
+   两个已实机验证过的驱动必须重新编译并复验——这是裁决二 Consequences 第 3 条，
+   仍为**现场欠账**。
+2. **三个 MVS 码未收录**：`kNullPointer` / `kImageNotComplete` / `kImagePartMissing`。
+   本机无 SDK、历史无引用、外部错误码表亦无此三名，故**不收录、不臆造**，
+   真返回时走 `map_mvs_error` 默认分支 → `kSdkError`，`vendor_code` 仍按位保真
+   （见 `adapted/mvs_error.hpp` 头注释）。拿到确凿数值再补。
+3. **`exchange_ros` 消息类型映射仅最小实现且未冻结**：见上一条目的已确认遗留。
+4. **`src/binding.cpp` 被 `exchange_ipc` 与 `exchange_ros` 各自编译一份**：
+   同进程同时链接两个通道时会出现两张绑定表，「一 Device 一 Source」跨通道失效。
+   契约 §4 已注明届时须提为独立 target 或让 ros 依赖 ipc。
+5. **`clang-format` 本机 23.1.5 与 CI 钉的 18.1.8 不一致**，格式检查无法本地复现。
+
+### CI 中的一个真空洞（已补）
+
+`build-ros2` 作业 `colcon build` 未传 `-DDIESEL_PLATFORM_WITH_ROS=ON`，而 exchange 包的
+`ros` target 默认 `OFF`。结果是：**唯一有 ROS 环境的作业不编 ROS 代码，
+而编 ROS 代码的地方没有 ROS**——`ros_source.cpp` 与全部 `RosTimeTest` 在 CI 上零覆盖。
+已补 `ci.yml` 的 `build-ros2`（`01c29ed`）。`build-cmake` 的显式 `OFF` 保留不动，
+它是防 `rclcpp` 渗进无 ROS 作业的闸门，两处**不可互相「对齐」**。
+
+### 过程纠错三条（每条都改制了一条流程规则）
+
+**其一：核对「孤岛提交」必须看 diff，不能只看 `git log`。**
+接手时见到 `f40e13a` 挂在 `eba18ef` 上，即判定为「已完成的 t4 待合入」，并据此派了
+一整个合入任务。实测 `git diff --stat eba18ef f40e13a` = **0 文件 0 行**——它是空提交
+（前一任实现者因 REPL 层行过滤污染测量脚本，误用 `--allow-empty` 产生）。
+且主线相对它**领先** 14 文件 +102/−184，硬合会把厂商码上移回退。
+Rule: 判定一个提交「已含哪些改动」只能以 `git diff`/`git show` 为准，
+`git log --oneline` 只回答「有没有这个提交」，不回答「它有没有内容」。
+空壳分支（`refactor-hikvision-align`）与仅作指针的分支（`merge/t4`）已清理，
+删前均验证过「无独有提交」。
+
+**其二：grep 计数不能当作「改动是否干净」的判据。**
+验收 t12 时把 `grep -rn 'MV_E_' <驱动>` 的期望值设为 0，实际为 2 判 fail；
+复核后发现两处都是**注释里的业务举例**（「单次 `MV_E_ABNORMAL_IMAGE` 之类的偶发错误」
+「裸写 0 会被 MVS 判成 `MV_E_GC_RANGE`」），删掉才是损失。
+Rule: 以计数值设 gate 时，必须同时约定**哪些命中是允许的**；否则 gate 会逼实现者
+删掉本该保留的注释。
+
+**其三：地基类型必须唯一定义，不能「冻结在调用方」。**
+契约 §6.3 初稿把 `struct TimeInfo` 冻结在 `namespace exchange`，而实现侧合理地把它
+作为**基底概念**放在 `adapted`——两者一冲突，`exchange` 内就会出现与 `adapted` 同名
+不同物的第二个 struct，`exchange_ros` 内部原本就有一个本地版
+（`ros.hpp:33-40`，字段是 `time::Timestamp` 而非 §6.3 的 `TimeDomain`）。
+最终冻结为：`TimeInfo` / `TimeDomain` / `make_time_info` **唯一定义于 `adapted`**，
+`exchange` 只能引用，禁止另立 struct、禁止 `using` 别名伪装成包内类型。
+Rule: 一个类型若描述的是**驱动产出的帧**，它属于基底，不属于任何一条通道；
+把它冻结在通道里，等于要求每条通道各复制一份——正是本轮要消灭的重复。
+
+### 本轮有效但此前未成文的做法
+
+- **一人一 worktree**：此前并行时发生过「甲未提交、乙抢先提交、丙被迫落成增量」
+  （`69cf39e`/`9f63b38`/`5e612a3` 三个碎片提交即此事故的产物）。本轮改为每个实现者
+  从最新主线切独立 worktree、单提交、cherry-pick 回主线，未再发生归属争议。
+- **基线由队长亲跑**：地板数字不采信成员报告，队长在干净目录用同一脚本复跑，
+  且**只认用例名不认 CTest 序号**（序号会随用例增删漂移，实测已从 #306/#311 漂到 #315/#320）。
+- **查不到就说查不到**：三个 MVS 码的证据链（本机无 SDK、全历史无引用、
+  外部表无此三名）写进头注释而非填一个「大概对」的数值。
+
+
+## 2026-12-10 PR #18 审计修复：RosSource 析构不解绑、改名残留与文档口径
+
+Date: 2026-12-10
+
+Context: PR #18（review 6274056446）对三层重构的审计给出 P0/P1/P2 三档问题。
+本条只留痕本轮**改了什么、为什么这么改**，逐条问题的原始描述见 PR 审计正文。
+适用分支 `refactor/three-layer-architecture`（基线 `76b9aec` 之上追加提交）。
+
+### P0-1：`RosSource` 析构不解绑 → 解绑守卫提升到 exchange 内部公共头
+
+Decision:
+- 绑定/解绑守卫从 `src/*.cpp` 的「派生的 `make_*` 里顺手解绑」提升为**可复用的 RAII 守卫
+  `detail::BindingGuard`**，实现落在 exchange 包的内部公共头
+  `include/diesel/platform/exchange/binding.hpp`，`exchange_ipc` 与 `exchange_ros` 共用同一份实现；
+- 两个通道的实现对象（`ipc.cpp` 的 `IpcSource`、`ros.hpp` 的 `RosSource`）各持一个**成员**守卫，
+  声明在所有被解绑对象之后 → 析构最先 → `RosSource` 的析构内完成解绑，发布者与设备引用在其之后释放；
+- 守卫**构造不碰绑定表**，只有 `bind()` 成功的对象才在析构时解绑：构造因此永不失败，
+  也不会误删别的 `Source` 的条目；解绑时守卫仍持设备强引用，`~Device` 不会发生在绑定表互斥锁内。
+
+Reason:
+- 契约 §6.1「第一个 `Source` 析构后解绑、同一 `Device` 可再次构造」此前只在 ipc 成立：
+  ros 通道的析构没有走解绑，`RosSource` 死后设备仍留在绑定表里，`make_ros_source()` /
+  `make_source()` 对该设备此后一律返回 `device already bound`——这是一次**泄漏式**契约违背，
+  而不是「少一条用例」；
+- 解绑做成「持有即负责」的成员守卫，是让「新通道实现者忘了写解绑」在结构上不可能发生——
+  守卫是成员的必然一部分；放在 `make_*` 的尾部调一次就只能靠每个实现者记得，同一个坑会再踩第三次。
+
+Alternatives:
+- 仅为 `RosSource` 补一次 `detail::unbind_device()`：改动最小，但把守卫重新交给派生类，
+  下一个通道（如 `exchange_shm`）仍需人肉记得；
+- 用 `shared_ptr` 自定义 deleter 做绑定/解绑：绑定落在创建期、解绑落在最后一个引用消失时，
+  与「Source 析构即解绑」的冻结语义不一致（`Source` 已销毁但调用方仍持 `device` 引用时不解绑）；
+- 把绑定/解绑放进模板基类 `Source` 的构造/析构：`Source` 是纯契约模板，`make_*` 失败时的回滚
+  与返回值语义都要额外绕路，且模板基类多一个成员会泄漏进每个实例的布局。
+
+Rejected:
+- 把 `bind_device()` 改成在 `Source` 构造后再调用的显式两步 API：中间态存在「构造成功但未绑定」，
+  违反「同一 `Device` 上的第二个 `Source` 必须失败」。
+
+Consequences:
+- 契约文档 §6.1 新增一行「解绑守卫的归属」，并改写「第一个 `Source` 析构后」那行为**必须**；
+- 现有「第二个 Source 失败」用例不变；ros 侧新增「析构后可再次绑定」的用例，
+  测试目标名 `ros_time_test.cpp` 下的 `RosTimeTest` 套件。
+
+### 绑定表语义：默认链接只有一张表，符号隔离才会分裂
+
+Decision:
+- 同一进程里，两个 **STATIC** 库（`exchange_ipc` 与 `exchange_ros`）同时被链接时，
+  链接器对同名符号（`binding.cpp` 里的绑定表与 `detail::bind_device()` /
+  `unbind_device()`）**去重**，最终只有**一张**绑定表，「一 Device 一 Source」在进程内成立；
+- 两个 `.so` 各带一份 `binding.o`、按默认链接方式加载时，注册表仍是同一个外部符号，
+  **同样只有一张表**（2026-12-10 审计修复期间以 SHARED 组合实测：ipc 侧绑定后
+  ros 侧重绑仍被拒，跨 `.so` 共用表用例通过）；
+- 只有对注册表做符号隔离——`-Bsymbolic`、`--exclude-libs`、或给注册表加 hidden
+  可见性——才会分裂成两张表；这类组合本仓**未构造、未实测**，不做断言；
+- `CMakeLists.txt` / `binding.cpp` / `ipc.cpp` 的注释一律以上述实测结论为准。
+
+Reason:
+- 2026-12-09 条「未被这条验收覆盖的欠债」第 4 条把 `src/binding.cpp` 被两个 target 各编一份
+  当成「跨通道绑定失效」的常态，依据是「两份 `.o` → 两张表」的直觉；静态链接的符号去重
+  让这个直觉不成立（以 `RosTimeTest.BindingIsSharedWithIpc` 的实际行为复核）。
+- 审计修复期间一度把「跨 DSO 才是两张表」当成例外结论写进注释，2026-12-10 以 SHARED
+  组合实测把它也推翻了：`.so` 里对同一外部符号的引用仍解析到同一份定义。故本轮再更正一次，
+  只保留「默认链接单表」这一条实测结论，分裂条件改为未实测的假设并注明。
+- `binding.cpp` 仍编进两个 target 而不是让 ros 依赖 ipc，理由是「只要 ros 时不该被拉入 ipc」，
+  这条理由**不受**上面的更正影响，故保持不变。
+
+Consequences:
+- 「一 Device 一 Source」依赖链接器的符号解析行为，**没有编译期保证**；
+- 若将来某个通道改为插件式加载并对符号做了隔离，必须重新评估——届时宜把绑定表提为
+  独立 target，而不是靠链接器巧合。
+
+### 解绑守卫的成员位置与「安全来自哪里」
+
+> **2026-12-10 追记**：本节的「锁内析构安全来自 `release()` 两步次序」已被下方
+> 「2026-12-10 追记：P2-4 绑定表条目改为锁外析构」取代——安全性现在由
+> `unbind_device()` 接口本身保证。本节保留为决策留痕；其**顺序契约**
+> （`binding_` 必须声明在需解绑释放的强引用成员之后）仍然有效，理由已收窄为
+> 「解绑时设备必须存活」，不再是「防止 `~Device` 落进锁内」。
+
+Decision:
+- `detail::BindingGuard` 的成员声明位置仍统一放在所有需被解绑释放的强引用成员**之后**
+  （`ipc.cpp` 为 `device_ → name_ → sync_ → binding_`，`ros.hpp` 同理），注释与真实顺序一致；
+- 但「先解绑、后放强引用」的正确性**不依赖**声明顺序，而来自 `release()` 的两步次序：
+  先 `unbind_device(key_)`、再 `keep_alive_.reset()`。解绑时守卫自己那份强引用仍在，
+  注册表 `erase` 销毁的 `keep_alive` 永远不是最后一份，`~Device` 不会落进绑定表互斥锁。
+
+Reason:
+- 变异实验（把 `binding_` 挪回私有段第一行并同步构造函数）显示安全性确实不随顺序变化；
+  但同一实验也暴露了顺序错误的真实后果——`-Wreorder` 警告 + 整包运行时 24 条用例 SEGFAULT
+  （`IpcPassthroughTest.*` 与部分 `SourceContractTest.*`），因为设备强引用先释放后守卫再去解绑；
+- 现有 `SourceContractTest.UnbindCompletesBeforeDeviceDestruction` 等用例**不能**充当顺序回归守卫
+  （挪回第一行后单独跑仍 Passed），所以用例注释与 `binding.hpp` 类注释都写明了这一点，
+  避免日后有人以为「测试绿了就等于顺序随便放」。
+
+Consequences:
+- 后续通道实现者若新增需要解绑释放的强引用成员，`binding_` 必须声明在其后；
+  ~~想真正守住这条顺序，需要一个能观测 `~Device` 与互斥锁持有时序关系的探针，当前未做，
+  留作已知测试缺口~~——**该缺口已补**，见下方 P2-4 追记的
+  `SourceContractTest.DirectUnbindDestroysDeviceOutsideBindingMutex`。
+
+### 2026-12-10 追记：P2-4 绑定表条目改为锁外析构
+
+Decision:
+- `BindingRegistry::unbind()` 不再在 `mutex_` 持锁期间销毁条目：锁内把条目
+  **移入** `std::optional<Binding>`（`removed.emplace(std::move(it->second))`），
+  只做 `std::string` / `std::shared_ptr` 的 `noexcept` 移动，再 `entries_.erase(it)`；
+  锁释放后 `removed` 析构，若它是设备最后一份强引用，`~Device` 也在锁外执行；
+- **不改成递归锁**：递归锁只是让重入不崩，`~Device`（join 取流线程、关 SDK 句柄）
+  仍会在全局锁临界区内跑，阻塞面没变；
+- 未改任何 API 签名：`unbind_device()` / `bind_device()` / `is_device_bound()` /
+  `BindingGuard` 对外形态保持原样；
+- `binding.hpp`、`ipc.cpp:26-32`、`ipc.cpp` 成员注释、`ros.hpp` 析构与成员注释
+  同步改写：锁外析构是**接口自带保证**，顺序契约的理由收窄为「解绑时设备必须存活」。
+
+Reason:
+- 原实现 `std::lock_guard` 覆盖整个 `unbind()`，`entries_.erase()` 销毁 `Binding`
+  （内含 `keep_alive: std::shared_ptr<const void>`）。若是最后一份强引用，`~Device`
+  就在 `mutex_` 持锁期间执行；另一线程此时调 `bind()` 会死锁，即使不死锁也把阻塞
+  回收放进了全局锁临界区；
+- 正常路径（`BindingGuard::release()` 先 `unbind_device()` 后 `keep_alive_.reset()`）
+  确实不会触发，**但注释挡不住误用**：`unbind_device()` 是 `source.hpp` 的公开函数，
+  调用方直接用它就没有守卫垫着，锁内析构立刻可达。修在接口上而非文档上。
+
+Consequences:
+- 新增用例 `SourceContractTest.DirectUnbindDestroysDeviceOutsideBindingMutex`：
+  不经守卫直接 `unbind_device()` 使条目成为最后强引用，另一线程以原子握手在
+  `~Device` 期间调 `bind_device()`，析构里设 10 s 上限等 bind 完成并断言。
+  **修复前必失败**（`saw_bind_finish` Actual:false，10 s 后断言失败而非挂死），
+  修复后 1 ms 通过，`--gtest_repeat=200` 无抖动。变异核验由独立验证者复现：
+  改回 `lock_guard` 覆盖 `erase` → `***Failed 10.00s`，还原后 diff 与交付态一致；
+- 用例数：`WITH_ROS=ON` 45 → **47**；无 ROS exchange 25 → **27**；
+- 残留风险：10 s 仅是失败路径预算（`ctest -j24` 留调度余量），不是产品参数；
+  未跑 TSan/ASan，并发正确性证据来自该用例的时序断言而非竞态检测器。
+
+### IMU：`Source` 的帧类型收窄到 `ImageFrame` / `PointCloudFrame`
+
+Decision:
+- `Source<FrameT>` 可用 `adapted::make_source()` 构造的类型收窄为 `adapted::ImageFrame` 与
+  `adapted::PointCloudFrame`；IMU 仍走 `Lidar::read_imu()`，**不提供** IMU 工厂。
+
+Reason:
+- 契约与实践里 IMU 从未有对应工厂实现，`static_assert` 却放行 `ImuSample`，
+  等于对外承诺了一个不存在的入口；收窄后编译期错误与文档一致。
+- `ImuSample` 本身仍是 Adapted 的数据类型（`adapted/frame.hpp`），只是不经 Exchange 的 `Source` 交付。
+
+Consequences:
+- `Source` 模板的 `static_assert` 提示文案同步收窄；将来若要开 IMU 通道，须先补工厂与契约，
+  不得靠放宽 `static_assert` 先放行。
+
+### `package.xml` 的 rosdep `condition`：只对环境变量求值
+
+Decision:
+- `src/diesel_platform_exchange/package.xml` 里 `ament_cmake` / `rclcpp` / `sensor_msgs` 三条
+  依赖改为**无条件 `<depend>`，不再写 `condition`**；原 `$DIESEL_PLATFORM_WITH_ROS == 'ON'`
+  这类 CMake 选项引用恒为假，删除而不是改写；
+- 「是否构建 ros target」的唯一开关仍是 CMake 的 `-DDIESEL_PLATFORM_WITH_ROS=ON`，
+  `package.xml` 不再假装能表达它。
+
+Reason:
+- rosdep 的 `condition` 只对环境变量求值，看不见 CMake cache 变量；
+  `$DIESEL_PLATFORM_WITH_ROS` 从未被导出为环境变量，条件因此恒假——rosdep 从不安装
+  `rclcpp` / `sensor_msgs`，而构建期一旦开 `WITH_ROS=ON` 就需要它们。
+  这是「写了条件但条件不起作用」的静默错误，比没有条件更难发现。
+- 曾考虑「用环境变量给这三条依赖加条件」，最终**未采用**：那等于要求使用者先手工导出一个
+  仅为本仓服务的新环境变量，rosdep 才能装对包，多一层隐式前置条件；相比之下无条件依赖
+  只多装三个包、不需要任何额外环境约定。
+
+Consequences:
+- 依赖声明与 CMake 开关解耦，代价是**粗粒度**：任何在 ROS 2 环境里对本包跑 rosdep 的使用方
+  （哪怕只想用纯 C++ 部分）都会被要求安装 `ament_cmake` / `rclcpp` / `sensor_msgs`；
+- 是否**编译** ros 通道仍只由 CMake 的 `-DDIESEL_PLATFORM_WITH_ROS` 控制：默认 OFF 时
+  CMakeLists.txt 完全不 `find_package` 这三个包，「装了但不用」不影响纯 C++ 构建。
+
+### 提交规范缺口：scope 词表与代码目录几乎零交集
+
+Decision:
+- **本仓不跨仓修改** `foray_docs`，词表增补待组织侧评审；
+- 本轮及此前的 39 个提交**不改写历史**（理由见 Reason 第 3 条），改为**前向合规**：
+  本次修复之后的提交一律按下列规则书写；
+- 在词表 PR 合入前，提交正文加一行 `Refs: <词表 PR 链接>`。
+
+Reason:
+- 实测口径（`git log --format='%s' origin/dev..HEAD`，39 个提交）：38 个带 scope、1 个无 scope，
+  **0 个**落在 `foray_docs/repository_structure.md` §6.6 现行词表
+  （`time math param log hal chassis gimbal shooter serial can`）内；
+- 词表**实证过时**，不是提交写错：词表里的 `hal` 正是本分支 `568be7f` 全量改名为
+  `adapted` 的那一层（HEAD 已无 `hal` 残留）；`math` / `log` / `chassis` / `gimbal` /
+  `shooter` / `serial` / `can` 七项在本仓 `git log --all` 为 0 提交、从未有过对应目录；
+  反向 `result` / `container` / `config` / `net` / `link` / `exchange` / `adapted`
+  都是现存模块却不在表内。词表 blame 到 2026-11-12（`9c3484db`），早于 12 月模块定型；
+- **不改写历史**：`AGENTS.md` 禁止「非必要 `rebase`」；分支已推送，PR #18 的 3 位评审
+  正以 `862c44c` 为评审锚点，force-push 会使其失效。代价是这 39 个提交保持不合规，
+  PR 中如实说明，不粉饰。
+
+Consequences:
+- 建议 `foray_docs/repository_structure.md` §6.6 的 `diesel_platform` 行替换为：
+  `time` `param` `result` `container` `config` `net` `adapted` `link` `exchange`
+  `livox` `hikvision` `serial` `can` `ci` `layering` `plan` `decision` `readme`
+  （`hal`→`adapted`；删 `math` `log` `chassis` `gimbal` `shooter`；补 12 项）；
+- **前向合规规则**（替代本文件早前「沿用最接近的既有 scope」的口径——该口径实测产出
+  0/39 合规，已证明不可执行）：`type` 只取 `feat` / `fix` / `docs` / `style` /
+  `refactor` / `perf` / `test` / `chore`（CI 配置用 `chore(ci)`，不用 `ci(...)`）；
+  `scope` 取模块名，跨层/跨包重构取 `layering`，CI 取 `ci`，文档取 `plan` /
+  `decision` / `readme`；有 `scope` 必须写，不留空；
+- 本仓**无 commitlint 门禁**（无 `.commitlintrc` / `.gitmessage` / hooks）。本次不添加：
+  39 个历史提交会让门禁直接红，且词表仍在变更期。建议词表合入后再加
+  `commitlint --from origin/dev`。
+
+### Adapted 死代码删除：`livox_packet_kind()` / `LivoxPacketKind`
+
+Decision:
+- 从 Adapted 公共头 `adapted/livox_packet_error.hpp` 删除 `enum class LivoxPacketKind`
+  （`kPointCloud` / `kImu` / `kUnsupported`）与函数声明
+  `LivoxPacketKind livox_packet_kind(std::uint8_t data_type) noexcept`；
+- 从 `src/adapted/livox_packet_error.cpp` 删除其定义；
+- 从 `test/adapted/livox_packet_error_test.cpp` 删除 `AdaptedLivoxPacketError.PacketKindClassification`
+  这个用例（6 条断言），其余「厂商码 → `ErrorCode` 翻译」用例原样保留；
+- 同文件的 `livox_packet::kDataType*` 与 `kPacketHeaderBytes` **不动**——第三方审计 P2-5 另一
+  （驱动侧不再自带重复协议常量）已在先前的提交里收敛，本条只清死代码。
+
+Reason:
+- **零调用**：全仓生产代码没有一处调用 `livox_packet_kind()`，唯一使用方是本条的测试断言——
+  自己写、自己测、无人用，是审计 P2-5 指出的死代码；
+- **README 无此需求**：`README.md` 是本仓唯一需求来源，其中没有「按 `data_type` 给包分类」
+  这一条，保留它就是实现一个不存在的需求；
+- **全工作区零引用**：在 RoboMaster 下所有 `diesel_*` 仓里 grep `livox_packet_kind` 与
+  `LivoxPacketKind`，除本仓源码/测试外无命中（仅在 `.dsh-tmp/` 的历史安装前缀里见到旧头副本，
+  属构建产物）；
+- 不采用「让 `packet_parser` 真正调用它」的方案：驱动侧只需区分 IMU 与点云，
+  `data_type == livox_packet::kDataTypeImu` 一行已经足够，为一个无人用的分类函数去给解析器
+  增加一层间接调用是**纯粹的增风险**——死代码的正确处置是删除，不是给死人找活干。
+
+Alternatives:
+- 让驱动包解析器改为调用 `livox_packet_kind()`：见上；还会让「包分类」这个纯协议判断
+  被迫承担驱动侧的策略含义（`kUnsupported` 在驱动里对应丢包，在 Adapted 里只表示枚举外）；
+- 保留但标注 `@deprecated`：留下一个零调用、无需求支撑的公共符号，后来人仍要花时间判断它该不该用。
+
+Rejected:
+- 保留枚举、只删函数：枚举无函数就无取值来源，仍是无用 API。
+
+Consequences:
+- 这是一处**破坏性公共 API 删除**：本仓内无调用方，但若仓库外存在使用方（本轮 grep 未发现），
+  升级后会编译失败——按本仓惯例明确记在此处而不是悄悄删；
+- **若将来确需按 `data_type` 分类**，必须在 Adapted 层重新设计（含 `kUnsupported` 与
+  `LivoxPacketKind` 的边界含义）并**先在 `README.md` 补需求**，不得靠恢复这个符号来绕过需求流程。
+
+### P0-2：`RosSource` 构造函数公开 → 单消费者契约可被绕过，收口为 `private`
+
+Decision:
+- `RosSource` 的构造函数从 `public` 改为 `private`，`friend make_ros_source(...)` 是唯一构造入口；
+  ipc 侧早已把实现类 `PassthroughSource` 关在 `.cpp` 匿名命名空间里，两边现在同一套收口方式；
+- 工厂里**不能用 `std::make_unique`**，改回 `std::unique_ptr<T>(new T(...))`；
+- 新增编译期断言 `!std::is_constructible_v<RosSource, …>`（`RosSourceConstructorIsNotPublic`）
+  与行为用例 `FactoryIsTheOnlyWayToBind`。
+
+Reason:
+- 评审 `hxsdds` 在 PR #18 上指出：构造函数公开时，调用方可以完全绕开 `make_ros_source()`，
+  而绑定表只在工厂里登记，于是同一台 `Camera` 能被一个 `RosSource` 和一个 ipc `Source`
+  同时持有、两边并发 `read()` —— **`architecture_layers.md` §6.1 的单消费者契约静默失效，
+  且没有任何错误信号**。本轮在 `f640f84` 上用探针复现：直接构造后再 `make_source()` 仍返回成功。
+- 这不是「用起来别扭」，而是**契约可以被合法地绕过**：头文件把构造函数列在 `public:` 段，
+  就等于对外承诺了一个不登记绑定的入口。
+- `make_unique` 不能用是语言层面的必然：它在 `std::unique_ptr` 的实现内部执行 `new T(...)`，
+  访问权属于标准库模板而非友元函数，`friend` 授权不生效（本轮构建实测报
+  `is private within this context`）。
+
+Alternatives:
+- 保留 public 构造函数、在构造函数体里自己登记绑定：工厂路径会重复登记，且构造失败时的
+  回滚语义与「构造成功才登记」相冲突；
+- 改用 `detail::` 命名空间下的构造辅助类：多一层间接，收益与 `friend` 相同；
+- 只在文档里写「请勿直接构造」：评审发现的行为就是绕过约定，文档约束不了编译器。
+
+Rejected:
+- 用 `std::make_unique` 配合友元：语言层面做不到，见上。
+
+Consequences:
+- **破坏性接口变更**：仓库内无任何直接构造 `RosSource` 的调用方（`grep` 确认），
+  仓库外若存在使用方，升级后会编译失败——按本仓惯例明确记在此处；
+- 验收判据 #4 同步收窄为三条（拒绝第二个、析构后可重建、构造入口唯一），
+  前两条只验「拒绝」会让「永不解绑」与「可绕过」两种实现在判据下都全绿；
+- 变异验证：把构造函数改回 `public` 会让 `ros_time_test.cpp` 的 `static_assert` 立即编译失败，
+  CI 直接从编译阶段拦住，不依赖任何人记得去跑运行期用例。
+
 ---
 
 ## Decision
@@ -1142,3 +1826,47 @@ Rejected:
 Consequence:
 - 25 个文件的 diff 全为格式（换行/缩进/对齐/同块 include 排序），`git diff -w` 后剩余差异
   只来自被合并或拆分的行；`cxx-cmake` 作业的构建与 ctest 覆盖编译层回归。
+
+---
+
+## 2026-12-12 合并 dev 到三层分支：#32 门禁加固 × #18 布局适配
+
+Context: PR #32（`fix/ci-issue-29`）把四类门禁收回仓内并收敛格式，已 squash 合并进 `dev`；
+`refactor/three-layer-architecture`（PR #18）在 `739c9a1` 自带的 `ci.yml` 是内联实现的老版本，
+两条线改到同一批文件，PR #18 因此 CONFLICTING。合并时 `ci.yml` 的取舍不能各取一边：
+只取 `dev` 会丢掉三层布局适配（ros2 的 `WITH_ROS=ON`、`exchange` 包），只取分支则把
+`scripts/ci/*.sh` 自检与 SDK 断言整段回退掉。
+
+Decision: 以 `dev`（#32）的 `ci.yml` 为基线，把 #18 的布局适配**重新落上去**：
+- `ros2` 作业取分支侧 `-DDIESEL_PLATFORM_WITH_ROS=ON` 与配套注释（唯一有 ROS 环境的作业）；
+- `cxx-cmake` 恢复 `diesel_platform_exchange` 的探测与构建，并显式 `WITH_ROS=OFF`；
+- `cxx-sdk-livox` 的边界校验把 SDK `lib` 显式放进 `LD_LIBRARY_PATH`，并**拒绝 `ldd`
+  输出 `not found`**（链接期通过、运行期缺库时 ctest 可能假绿）；
+- `decision.md` / `tree.md` 取并集，`mock_mvs_api.hpp` 取分支侧的
+  `adapted::mvs_failure` 语义（厂商码翻译已迁到 `core/adapted`）。
+
+Reason:
+- 门禁与布局适配是**正交**的两件事，谁也覆盖不了谁：`dev` 侧是「检查怎么实现」，
+  #18 侧是「仓库长什么样」。以 `dev` 为基线能保证刚在 `#32` 上验证过的加固
+  （脚本自检、`[ -x ]` 存在性断言、组织模板格式）不被旧文本覆盖，再叠布局差异，
+  冲突面最小且每一处都有明确归属。
+- `exchange` 在 `739c9a1` 内联 `cxx-cmake` 实现时被漏掉（`3e2e399` 曾把该包加进
+  `build-cmake`，`plan.md` 有记录），但它的 ipc 单测只在无 ROS 形态下跑得起来：
+  `ros2` 作业只 `colcon build` 不跑 ctest，且那里 `WITH_ROS=ON`。因此 `cxx-cmake`
+  必须显式 `WITH_ROS=OFF` 并跑 ctest，否则这批单测在 CI 上零覆盖。
+- 两处 `WITH_ROS` 取值相反是**故意的**，不是需要「对齐」的不一致：一个作业保证
+  「无 ROS 也能编」，另一个保证「ROS 通道真的编得过」。互相抄反而会让两边都失去意义。
+
+Alternatives:
+- `git merge -X ours/theirs` 一把梭：`ci.yml` 无论取哪边都会丢东西（丢自检或丢布局适配）。
+- rebase 分支到 `dev` 上：能避开「合并提交」，但 AGENTS.md 明确禁止非必要 rebase，
+  且会让 #18 已有的 commit 哈希失效、评审引用错位。
+- 把 `exchange` 留给 `ros2` 作业覆盖：那个作业不跑 ctest，等于没测。
+
+Rejected:
+- 为了「两边一致」把 `ros2` 的 `WITH_ROS` 也改成 OFF：那么 ROS 通道在 CI 上永不编译。
+
+Consequence:
+- 合并后 `cxx-cmake` 覆盖 4 个包（core / exchange / livox / hikvision），
+  `ros2` 作业覆盖 `WITH_ROS=ON` 形态；两种形态各有独立作业，不再互相顶替。
+- 冲突解决只在合并提交里发生一次，后续 `dev → 分支` 的合并不再触碰这些段落。

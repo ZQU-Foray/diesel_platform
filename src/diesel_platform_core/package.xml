@@ -3,7 +3,7 @@
 <package format="3">
   <name>diesel_platform_core</name>
   <version>0.1.0</version>
-  <description>L1 平台基础（时间/参数/配置/错误码）+ L2 下行 HAL（设备/传感器抽象）。</description>
+  <description>L1 平台基础（时间/参数/配置/错误码）+ Hardware Adapted 层（设备/传感器抽象、厂商码翻译）。</description>
 
   <maintainer email="2077987156@qq.com">RyanZ</maintainer>
   <license>TODO</license>

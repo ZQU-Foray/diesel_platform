@@ -7,10 +7,9 @@
 #include <system_error>
 #include <utility>
 
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/types.hpp"
 #include "diesel/platform/result/error.hpp"
 #include "diesel/platform/time/clock.hpp"
-#include "mvs_error.hpp"
 #include "mvs_nodes.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
@@ -97,7 +96,7 @@ bool same_model(const DeviceDescriptor& device, const std::string& wanted) {
 }
 
 bool same_ip(const DeviceDescriptor& device, const std::string& wanted) {
-    return device.transport == hal::Transport::kGigE && device.ip_address == wanted;
+    return device.transport == adapted::Transport::kGigE && device.ip_address == wanted;
 }
 
 /**
@@ -112,7 +111,7 @@ bool matches_net_export(const DeviceDescriptor& device, std::int64_t wanted) {
 }
 
 /**
- * @brief HAL 设备选择规则的实现。
+ * @brief Adapted 设备选择规则的实现。
  *
  * 优先级：`serial` > `user_defined_name` > `(model + index)` > `ip_address`。
  * 任何一步出现多候选都返回 `kDeviceAmbiguous`，绝不默认取第 0 个。
@@ -122,7 +121,7 @@ bool matches_net_export(const DeviceDescriptor& device, std::int64_t wanted) {
  * 「一台相机在多块网卡上各枚举一次」的场景能用网卡索引选路（B4-5）。
  */
 Result<DeviceDescriptor> select_device(const std::vector<DeviceDescriptor>& devices,
-                                       const hal::DeviceSelector& selector,
+                                       const adapted::DeviceSelector& selector,
                                        std::int64_t net_export) {
     if (selector.serial.empty() && selector.user_defined_name.empty() && selector.model.empty() &&
         selector.ip_address.empty()) {
@@ -173,7 +172,7 @@ Result<DeviceDescriptor> select_device(const std::vector<DeviceDescriptor>& devi
     }
 
     if (!selector.ip_address.empty()) {
-        if (selector.transport == hal::Transport::kUsb3) {
+        if (selector.transport == adapted::Transport::kUsb3) {
             return Result<DeviceDescriptor>(
                 make_error(ErrorCode::kInvalidArgument,
                            "camera.ip_address 只适用于 GigE 传输，不能用于 USB3"));
@@ -202,7 +201,7 @@ Result<DeviceDescriptor> select_device(const std::vector<DeviceDescriptor>& devi
     }
     // 多台同型号：`index` 默认值是 0，无法区分「用户没写 index」与「用户要第 0 台」。
     // 因此只有显式给了非 0 index 才认，否则一律要求调用方补 serial 或显式 index——
-    // 默认取第 0 台正是 HAL 明令禁止的行为。
+    // 默认取第 0 台正是 Adapted 明令禁止的行为。
     if (selector.index == 0) {
         return Result<DeviceDescriptor>(
             make_error(ErrorCode::kDeviceAmbiguous,
@@ -218,8 +217,8 @@ Result<DeviceDescriptor> select_device(const std::vector<DeviceDescriptor>& devi
     return Result<DeviceDescriptor>(matches[selector.index]);
 }
 
-hal::SensorInfo build_info(const DeviceDescriptor& device) {
-    hal::SensorInfo info;
+adapted::SensorInfo build_info(const DeviceDescriptor& device) {
+    adapted::SensorInfo info;
     info.vendor = "Hikrobot";
     info.model = device.model;
     info.serial = device.serial;
@@ -232,7 +231,7 @@ hal::SensorInfo build_info(const DeviceDescriptor& device) {
 
 } // namespace
 
-CameraImpl::CameraImpl(hal::CameraConfig config, std::shared_ptr<MvsApi> api)
+CameraImpl::CameraImpl(adapted::CameraConfig config, std::shared_ptr<MvsApi> api)
     : api_(std::move(api)), config_(std::move(config)) {
     frame_id_ = config_.frame_id;
 }
@@ -241,16 +240,16 @@ CameraImpl::~CameraImpl() {
     close();
 }
 
-hal::DeviceState CameraImpl::state() const noexcept {
+adapted::DeviceState CameraImpl::state() const noexcept {
     return state_.load(std::memory_order_acquire);
 }
 
-hal::SensorInfo CameraImpl::info() const {
+adapted::SensorInfo CameraImpl::info() const {
     return info_;
 }
 
-hal::SensorStats CameraImpl::stats() const noexcept {
-    hal::SensorStats result;
+adapted::SensorStats CameraImpl::stats() const noexcept {
+    adapted::SensorStats result;
     // 载荷统计要求 SDK 层没有丢掉整帧，这里把 SDK 返回的帧都算作 received。
     result.frames_received = frames_received_.load(std::memory_order_relaxed);
     result.frames_delivered = frames_delivered_.load(std::memory_order_relaxed);
@@ -299,16 +298,16 @@ Result<void> CameraImpl::recover() {
 }
 
 Result<void> CameraImpl::open_locked() {
-    if (state_.load(std::memory_order_acquire) != hal::DeviceState::kClosed) {
+    if (state_.load(std::memory_order_acquire) != adapted::DeviceState::kClosed) {
         return Result<void>(
             make_error(ErrorCode::kAlreadyOpen, "相机已经打开，close() 之后才能重新 open()"));
     }
-    state_.store(hal::DeviceState::kOpening, std::memory_order_release);
+    state_.store(adapted::DeviceState::kOpening, std::memory_order_release);
 
     // 任一阶段失败都要把已拿到的句柄还回去，并把状态退回 kClosed。
     const auto fail = [this](Error error) -> Result<void> {
         release_resources_locked();
-        state_.store(hal::DeviceState::kClosed, std::memory_order_release);
+        state_.store(adapted::DeviceState::kClosed, std::memory_order_release);
         return Result<void>(std::move(error));
     };
 
@@ -377,7 +376,7 @@ Result<void> CameraImpl::open_locked() {
     // 「第几次打开」由 open_count_ 记录并导出为 stats().reconnects。
     ++open_count_;
 
-    state_.store(hal::DeviceState::kOpen, std::memory_order_release);
+    state_.store(adapted::DeviceState::kOpen, std::memory_order_release);
     return Result<void>();
 }
 
@@ -398,7 +397,7 @@ Result<void> CameraImpl::configure_locked(const DeviceDescriptor& device) {
     }
 
     // 自动包长：只对 GigE 有意义，配置显式给了 packet_size 时不覆盖。
-    if (config_.packet_size == 0 && device.transport == hal::Transport::kGigE) {
+    if (config_.packet_size == 0 && device.transport == adapted::Transport::kGigE) {
         auto optimal = api_->optimal_packet_size(handle_);
         if (optimal.ok() && optimal.value() != 0) {
             if (auto status = api_->set_int(handle_, node::kPacketSize,
@@ -447,7 +446,7 @@ Result<void> CameraImpl::configure_locked(const DeviceDescriptor& device) {
     }
 
     try {
-        pool_ = std::make_shared<hal::FramePool<hal::ImageFrame>>(slots, frame_bytes);
+        pool_ = std::make_shared<adapted::FramePool<adapted::ImageFrame>>(slots, frame_bytes);
         // 先创建空池再填入像素格式等“每帧固定”字段，取流时只改序号与时间。
         pool_->payload_size();
     } catch (const std::bad_alloc&) {
@@ -466,13 +465,13 @@ Result<void> CameraImpl::configure_locked(const DeviceDescriptor& device) {
 
 Result<void> CameraImpl::start_locked() {
     const auto current = state_.load(std::memory_order_acquire);
-    if (current == hal::DeviceState::kStreaming) {
+    if (current == adapted::DeviceState::kStreaming) {
         return Result<void>();
     }
-    if (current != hal::DeviceState::kOpen) {
+    if (current != adapted::DeviceState::kOpen) {
         return Result<void>(
             make_error(ErrorCode::kNotOpen, "start() 之前必须先 open()，当前状态: " +
-                                                std::string(hal::to_string(current))));
+                                                std::string(adapted::to_string(current))));
     }
     if (handle_ == nullptr || pool_ == nullptr) {
         return Result<void>(make_error(ErrorCode::kInternal, "相机资源已释放，无法开始取流"));
@@ -493,12 +492,12 @@ Result<void> CameraImpl::start_locked() {
     // 必须先发布 kStreaming 再起线程：取流线程可能在新线程真正调度之前就跑完整轮错误
     // 并把状态写成 kError，若此处随后再写 kStreaming，就会覆盖掉 kError，留下一个
     // 「报 kStreaming、实际已无取流线程」的坏状态，且再也不会进入错误态。
-    state_.store(hal::DeviceState::kStreaming, std::memory_order_release);
+    state_.store(adapted::DeviceState::kStreaming, std::memory_order_release);
     try {
         grab_thread_ = std::thread([this] { grab_loop(); });
     } catch (const std::system_error& error) {
         static_cast<void>(api_->stop_grabbing(handle_));
-        state_.store(hal::DeviceState::kError, std::memory_order_release);
+        state_.store(adapted::DeviceState::kError, std::memory_order_release);
         return Result<void>(
             make_error(ErrorCode::kInternal, std::string("创建取流线程失败: ") + error.what()));
     }
@@ -508,12 +507,12 @@ Result<void> CameraImpl::start_locked() {
 Result<void> CameraImpl::stop_locked() {
     const auto current = state_.load(std::memory_order_acquire);
     // kOpen 已经停了；kClosed 无事可做；kStopping 说明重入，等外层收敛。
-    if (current == hal::DeviceState::kClosed || current == hal::DeviceState::kOpen ||
-        current == hal::DeviceState::kStopping) {
+    if (current == adapted::DeviceState::kClosed || current == adapted::DeviceState::kOpen ||
+        current == adapted::DeviceState::kStopping) {
         return Result<void>();
     }
 
-    state_.store(hal::DeviceState::kStopping, std::memory_order_release);
+    state_.store(adapted::DeviceState::kStopping, std::memory_order_release);
     stop_requested_.store(true, std::memory_order_release);
     if (grab_thread_.joinable()) {
         grab_thread_.join();
@@ -525,17 +524,17 @@ Result<void> CameraImpl::stop_locked() {
             last_vendor_code_.store(status.error().vendor_code, std::memory_order_relaxed);
         }
     }
-    state_.store(hal::DeviceState::kOpen, std::memory_order_release);
+    state_.store(adapted::DeviceState::kOpen, std::memory_order_release);
     return Result<void>();
 }
 
 Result<void> CameraImpl::close_locked() {
-    if (state_.load(std::memory_order_acquire) == hal::DeviceState::kClosed) {
+    if (state_.load(std::memory_order_acquire) == adapted::DeviceState::kClosed) {
         return Result<void>();
     }
     static_cast<void>(stop_locked());
     release_resources_locked();
-    state_.store(hal::DeviceState::kClosed, std::memory_order_release);
+    state_.store(adapted::DeviceState::kClosed, std::memory_order_release);
     return Result<void>();
 }
 
@@ -551,17 +550,17 @@ void CameraImpl::release_resources_locked() {
 
 Result<void> CameraImpl::recover_locked() {
     const auto current = state_.load(std::memory_order_acquire);
-    if (current == hal::DeviceState::kClosed) {
+    if (current == adapted::DeviceState::kClosed) {
         return Result<void>(make_error(ErrorCode::kNotOpen, "recover() 之前必须先 open()"));
     }
-    if (current == hal::DeviceState::kRecovering) {
+    if (current == adapted::DeviceState::kRecovering) {
         return Result<void>(make_error(ErrorCode::kBusy, "相机正在恢复中"));
     }
 
-    state_.store(hal::DeviceState::kRecovering, std::memory_order_release);
+    state_.store(adapted::DeviceState::kRecovering, std::memory_order_release);
     static_cast<void>(stop_locked());
     release_resources_locked();
-    state_.store(hal::DeviceState::kClosed, std::memory_order_release);
+    state_.store(adapted::DeviceState::kClosed, std::memory_order_release);
 
     Result<void> last_error =
         Result<void>(make_error(ErrorCode::kDisconnected, "相机恢复失败：所有退避重试都未成功"));
@@ -580,7 +579,7 @@ Result<void> CameraImpl::recover_locked() {
         static_cast<void>(close_locked());
     }
 
-    state_.store(hal::DeviceState::kError, std::memory_order_release);
+    state_.store(adapted::DeviceState::kError, std::memory_order_release);
     return last_error;
 }
 
@@ -593,8 +592,8 @@ void CameraImpl::on_exception(void* user, std::uint32_t code) {
     self->sdk_errors_.fetch_add(1, std::memory_order_relaxed);
     self->last_vendor_code_.store(static_cast<std::int32_t>(code), std::memory_order_relaxed);
     const auto current = self->state_.load(std::memory_order_acquire);
-    if (current == hal::DeviceState::kStreaming || current == hal::DeviceState::kOpen) {
-        self->state_.store(hal::DeviceState::kError, std::memory_order_release);
+    if (current == adapted::DeviceState::kStreaming || current == adapted::DeviceState::kOpen) {
+        self->state_.store(adapted::DeviceState::kError, std::memory_order_release);
     }
 }
 
@@ -613,7 +612,7 @@ void CameraImpl::grab_loop() {
             const auto streak = consecutive_errors_.fetch_add(1, std::memory_order_relaxed) + 1;
             if (streak >= kMaxConsecutiveErrors) {
                 // 连续失败意味着链路已坏；交给上层 recover()，线程自行退出。
-                state_.store(hal::DeviceState::kError, std::memory_order_release);
+                state_.store(adapted::DeviceState::kError, std::memory_order_release);
                 return;
             }
             continue;
@@ -630,7 +629,7 @@ void CameraImpl::grab_loop() {
 void CameraImpl::publish_frame(const FrameView& frame) {
     const FrameInfoView& info = frame.info();
 
-    if (!hal::is_supported_pixel_format(info.pixel_format)) {
+    if (!adapted::is_supported_pixel_format(info.pixel_format)) {
         sdk_errors_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -660,7 +659,7 @@ void CameraImpl::publish_frame(const FrameView& frame) {
     sample.receive_wall_ns = wall_clock.now().nanoseconds_since_epoch();
     sample.receive_steady_ns = steady_clock.now().nanoseconds_since_epoch();
 
-    hal::ImageFrame& out = writer.frame();
+    adapted::ImageFrame& out = writer.frame();
     TimingResult timing;
     float exposure_hint = 0.0F;
     float gain_hint = 0.0F;
@@ -705,12 +704,13 @@ void CameraImpl::publish_frame(const FrameView& frame) {
     last_device_frame_number_ = info.frame_number;
 }
 
-Result<void> CameraImpl::read(hal::FrameLease<hal::ImageFrame>& out, time::Duration timeout) {
+Result<void> CameraImpl::read(adapted::FrameLease<adapted::ImageFrame>& out,
+                              time::Duration timeout) {
     const auto current = state_.load(std::memory_order_acquire);
-    if (current != hal::DeviceState::kStreaming || pool_ == nullptr) {
+    if (current != adapted::DeviceState::kStreaming || pool_ == nullptr) {
         return Result<void>(
             make_error(ErrorCode::kNotOpen, "read() 需要相机处于 streaming 状态，当前: " +
-                                                std::string(hal::to_string(current))));
+                                                std::string(adapted::to_string(current))));
     }
 
     const std::int64_t budget_ns = timeout.nanoseconds();
@@ -726,10 +726,10 @@ Result<void> CameraImpl::read(hal::FrameLease<hal::ImageFrame>& out, time::Durat
         }
 
         const auto now_state = state_.load(std::memory_order_acquire);
-        if (now_state != hal::DeviceState::kStreaming) {
+        if (now_state != adapted::DeviceState::kStreaming) {
             return Result<void>(
                 make_error(ErrorCode::kNotOpen, "取流已停止，read() 中止，当前状态: " +
-                                                    std::string(hal::to_string(now_state))));
+                                                    std::string(adapted::to_string(now_state))));
         }
 
         if (budget_ns <= 0 || clock.now().nanoseconds_since_epoch() >= deadline_ns) {
@@ -741,30 +741,30 @@ Result<void> CameraImpl::read(hal::FrameLease<hal::ImageFrame>& out, time::Durat
 }
 
 Result<void> CameraImpl::set_exposure(std::optional<double> microseconds) {
-    hal::CameraTuning tuning;
+    adapted::CameraTuning tuning;
     tuning.exposure_us = microseconds;
     return apply(tuning);
 }
 
 Result<void> CameraImpl::set_gain(std::optional<double> db) {
-    hal::CameraTuning tuning;
+    adapted::CameraTuning tuning;
     tuning.gain_db = db;
     return apply(tuning);
 }
 
 Result<void> CameraImpl::set_frame_rate(std::optional<double> hz) {
-    hal::CameraTuning tuning;
+    adapted::CameraTuning tuning;
     tuning.frame_rate_hz = hz;
     return apply(tuning);
 }
 
-Result<void> CameraImpl::apply(const hal::CameraTuning& tuning) {
+Result<void> CameraImpl::apply(const adapted::CameraTuning& tuning) {
     std::lock_guard<std::mutex> lock(control_mutex_);
     const auto current = state_.load(std::memory_order_acquire);
-    if (current != hal::DeviceState::kOpen && current != hal::DeviceState::kStreaming) {
+    if (current != adapted::DeviceState::kOpen && current != adapted::DeviceState::kStreaming) {
         return Result<void>(
             make_error(ErrorCode::kNotOpen, "apply() 需要相机处于 open 或 streaming 状态，当前: " +
-                                                std::string(hal::to_string(current))));
+                                                std::string(adapted::to_string(current))));
     }
     if (tuning.empty()) {
         return Result<void>();
@@ -838,13 +838,13 @@ Result<void> CameraImpl::apply(const hal::CameraTuning& tuning) {
 Result<void> CameraImpl::trigger() {
     std::lock_guard<std::mutex> lock(control_mutex_);
     const auto current = state_.load(std::memory_order_acquire);
-    if (current != hal::DeviceState::kStreaming) {
+    if (current != adapted::DeviceState::kStreaming) {
         return Result<void>(
             make_error(ErrorCode::kNotOpen, "trigger() 需要相机处于 streaming 状态，当前: " +
-                                                std::string(hal::to_string(current))));
+                                                std::string(adapted::to_string(current))));
     }
     const auto source = config_.trigger.source.value_or(config_.trigger.mode);
-    if (source != hal::TriggerMode::kSoftware) {
+    if (source != adapted::TriggerMode::kSoftware) {
         return Result<void>(make_error(ErrorCode::kNotSupported,
                                        "trigger() 仅在 camera.trigger.mode = software 时可用"));
     }
@@ -864,7 +864,7 @@ std::vector<std::string> CameraImpl::supported_keys() const {
     // 与 core 的 `make_camera_param_schema()` 键空间逐项相等（42 项），
     // 见 `docs/camera_config.md` §3.8/§5.2；返回空会让配置期跳过逐键校验。
     // 每一项在 open()/apply() 里都有消费点：CameraConfig 静态字段、CameraTuning
-    // 运行期字段、HAL 帧池（buffer_count / pool_memory_limit_bytes）、
+    // 运行期字段、Adapted 帧池（buffer_count / pool_memory_limit_bytes）、
     // MV_CC_SetImageNodeNum（sdk_node_count）、枚举阶段的 nNetExport 过滤（net_export）。
     return {
         "camera.serial",

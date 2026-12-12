@@ -6,7 +6,7 @@
 
 namespace diesel::platform::driver::livox {
 
-Result<std::unique_ptr<hal::Lidar>> make_lidar(const hal::LidarConfig& config) {
+Result<std::unique_ptr<adapted::Lidar>> make_lidar(const adapted::LidarConfig& config) {
     return detail::make_lidar(config, detail::make_livox_api());
 }
 

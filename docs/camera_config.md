@@ -21,12 +21,12 @@ robots/config/*.yaml          ← 上游只碰这一层（纯 YAML）
         │  ConfigResolver（include / ${ENV} / 分层覆盖 / provenance）
         ▼
 param::ParamSchema            ← 键的声明：类型、范围、枚举、hot_reloadable
-        │  config_binder（键 → hal::CameraConfig）
+        │  config_binder（键 → adapted::CameraConfig）
         ▼
-hal::CameraConfig             ← 类型安全的结构体
+adapted::CameraConfig        ← 类型安全的结构体
         │  driver::make_camera()
         ▼
-hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
+adapted::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 ```
 
 `ConfigResolver` 只负责**加载 + 校验 + 记录来源**，不负责热加载；
@@ -73,8 +73,8 @@ hal::Camera（含 apply(CameraTuning)）  ← 运行期热改入口
 `width/height` 为 0 表示沿用设备当前值；组合约束（`offset + size ≤ 传感器范围`）
 由驱动在写入时按设备实际能力校验，**不**在 schema 里硬编码传感器尺寸。
 
-`pixel_format` 的取值集合与 `hal::PixelFormat` 枚举**逐字相同**，唯一事实来源是
-`src/diesel_platform_core/include/diesel/platform/hal/types.hpp`（枚举 +
+`pixel_format` 的取值集合与 `adapted::PixelFormat` 枚举**逐字相同**，唯一事实来源是
+`src/diesel_platform_core/include/diesel/platform/adapted/types.hpp`（枚举 +
 `to_string()` + `pixel_format_at()` 表）。文本按 Xilinx CFAPattern 的 2×2 拼写写全
 四字符（`RG`→`rgg8`、`GR`→`grbg8`、`GB`→`gbrg8`、`BG`→`bggr8`）：
 
@@ -228,7 +228,7 @@ void remove_change_listener(ListenerId id);
   但会记录一条错误日志并继续通知后续监听器。
 - 监听器在持锁状态下不得调用 `reload()`（文档标注，不做运行时检测）。
 
-### 5.2 `hal` 层：`Camera::apply`
+### 5.2 `adapted` 层：`Camera::apply`
 
 ```cpp
 /// @brief 运行期可热改的字段集合。未设置的字段保持不变。
@@ -291,7 +291,7 @@ manager.add_change_listener([&](const std::vector<ParamChange>& changes) {
 });
 ```
 
-映射**不要自己写**：仓内提供唯一入口 `hal::bind_camera_tuning`：
+映射**不要自己写**：仓内提供唯一入口 `adapted::bind_camera_tuning`：
 
 ```cpp
 /// @brief 把一批参数变更映射成 CameraTuning。
@@ -351,7 +351,7 @@ diesel-platform camera-tune --key camera.exposure_us --value 2500
 
 ## 7. 落地清单（已完成，2026-10-24）
 
-- [x] `hal/config.hpp`：`CameraConfig` 新增字段、`CameraTuning`、`TimestampSource`
+- [x] `adapted/config.hpp`：`CameraConfig` 新增字段、`CameraTuning`、`TimestampSource`
 - [x] `Camera` 接口：`apply()` 与 `supported_keys()`
 - [x] `config_binder.cpp`：42 个键的 schema 与赋值 + 交叉校验
 - [x] `param/manager`：`add_change_listener` / `remove_change_listener`

@@ -8,11 +8,11 @@
 #include <thread>
 #include <vector>
 
-#include "diesel/platform/hal/camera.hpp"
-#include "diesel/platform/hal/config.hpp"
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/frame_pool.hpp"
-#include "diesel/platform/hal/sensor_info.hpp"
+#include "diesel/platform/adapted/camera.hpp"
+#include "diesel/platform/adapted/config.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/frame_pool.hpp"
+#include "diesel/platform/adapted/sensor_info.hpp"
 #include "diesel/platform/result/result.hpp"
 #include "mvs_api.hpp"
 #include "timestamp.hpp"
@@ -20,7 +20,7 @@
 namespace diesel::platform::driver::hikvision::detail {
 
 /**
- * @brief `hal::Camera` 的 MVS 实现。
+ * @brief `adapted::Camera` 的 MVS 实现。
  *
  * 线程模型：
  * - `open/start/stop/close/recover/apply` 由控制线程调用，用 `control_mutex_` 串行化；
@@ -28,9 +28,9 @@ namespace diesel::platform::driver::hikvision::detail {
  * - `read()` 由单个消费线程调用，只碰帧池；
  * - SDK 异常回调运行在 SDK 线程上，**只**置状态与计数。
  */
-class CameraImpl final : public hal::Camera {
+class CameraImpl final : public adapted::Camera {
   public:
-    CameraImpl(hal::CameraConfig config, std::shared_ptr<MvsApi> api);
+    CameraImpl(adapted::CameraConfig config, std::shared_ptr<MvsApi> api);
 
     ~CameraImpl() override;
 
@@ -47,13 +47,14 @@ class CameraImpl final : public hal::Camera {
 
     Result<void> recover() override;
 
-    hal::DeviceState state() const noexcept override;
+    adapted::DeviceState state() const noexcept override;
 
-    hal::SensorInfo info() const override;
+    adapted::SensorInfo info() const override;
 
-    hal::SensorStats stats() const noexcept override;
+    adapted::SensorStats stats() const noexcept override;
 
-    Result<void> read(hal::FrameLease<hal::ImageFrame>& out, time::Duration timeout) override;
+    Result<void> read(adapted::FrameLease<adapted::ImageFrame>& out,
+                      time::Duration timeout) override;
 
     Result<void> set_exposure(std::optional<double> microseconds) override;
 
@@ -61,7 +62,7 @@ class CameraImpl final : public hal::Camera {
 
     Result<void> set_frame_rate(std::optional<double> hz) override;
 
-    Result<void> apply(const hal::CameraTuning& tuning) override;
+    Result<void> apply(const adapted::CameraTuning& tuning) override;
 
     Result<void> trigger() override;
 
@@ -93,17 +94,17 @@ class CameraImpl final : public hal::Camera {
     void publish_frame(const FrameView& frame);
 
     std::shared_ptr<MvsApi> api_;
-    hal::CameraConfig config_;
+    adapted::CameraConfig config_;
 
     void* handle_ = nullptr;
 
-    std::shared_ptr<hal::FramePool<hal::ImageFrame>> pool_;
+    std::shared_ptr<adapted::FramePool<adapted::ImageFrame>> pool_;
 
     std::thread grab_thread_;
 
     std::atomic<bool> stop_requested_{false};
 
-    std::atomic<hal::DeviceState> state_{hal::DeviceState::kClosed};
+    std::atomic<adapted::DeviceState> state_{adapted::DeviceState::kClosed};
 
     /// @brief 串行化控制接口与 `apply()`；取流线程不持有它。
     std::mutex control_mutex_;
@@ -123,7 +124,7 @@ class CameraImpl final : public hal::Camera {
 
     float gain_hint_db_ = 0.0F;
 
-    hal::SensorInfo info_;
+    adapted::SensorInfo info_;
 
     std::atomic<std::uint32_t> consecutive_errors_{0};
 

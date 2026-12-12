@@ -6,11 +6,15 @@
 #include <string>
 #include <string_view>
 
-#include "diesel/platform/hal/config.hpp"
+#include "diesel/platform/adapted/config.hpp"
+#include "diesel/platform/adapted/mvs_error.hpp"
 #include "diesel/platform/result/error.hpp"
-#include "mvs_error.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
+
+// 厂商码到平台错误码的翻译在 Adapted 层（include/diesel/platform/adapted/mvs_error.hpp）。
+// 本文件只用码常量，用别名保持 mvs_error::kXxx 写法不变。
+namespace mvs_error = adapted::mvs_error;
 
 namespace {
 
@@ -34,7 +38,7 @@ Result<void> set_optional_float(MvsApi& api, void* handle, std::string_view node
 /**
  * @brief 写 `LineDebouncerTime`；该节点在 MVS/GenICam 是 **Integer**，单位 µs。
  *
- * HAL 侧 `TriggerConfig::debounce_us` / `CameraTuning::trigger_debounce_us` 已经是微秒，
+ * Adapted 侧 `TriggerConfig::debounce_us` / `CameraTuning::trigger_debounce_us` 已经是微秒，
  * 与节点单位一致，因此只做取整、不做比例换算。整数节点没有小数位，
  * 用 `llround`（就近取整，远离零）而不是截断，避免 0.6 µs 被静默写成 0。
  */
@@ -52,52 +56,52 @@ Result<void> set_debounce_us(MvsApi& api, void* handle, double value_us) {
     return api.set_int(handle, node::kLineDebouncerTime, std::llround(value_us));
 }
 
-std::string_view to_mvs_auto_mode(hal::AutoMode mode) noexcept {
+std::string_view to_mvs_auto_mode(adapted::AutoMode mode) noexcept {
     switch (mode) {
-    case hal::AutoMode::kOff:
+    case adapted::AutoMode::kOff:
         return "Off";
-    case hal::AutoMode::kOnce:
+    case adapted::AutoMode::kOnce:
         return "Once";
-    case hal::AutoMode::kContinuous:
+    case adapted::AutoMode::kContinuous:
         return "Continuous";
     }
     return "Off";
 }
 
 /// @brief 触发源：`kSoftware` → `Software`，`kLineN` → `LineN`。
-std::string_view to_mvs_trigger_source(hal::TriggerMode mode) noexcept {
+std::string_view to_mvs_trigger_source(adapted::TriggerMode mode) noexcept {
     switch (mode) {
-    case hal::TriggerMode::kSoftware:
+    case adapted::TriggerMode::kSoftware:
         return "Software";
-    case hal::TriggerMode::kLine0:
+    case adapted::TriggerMode::kLine0:
         return "Line0";
-    case hal::TriggerMode::kLine1:
+    case adapted::TriggerMode::kLine1:
         return "Line1";
-    case hal::TriggerMode::kLine2:
+    case adapted::TriggerMode::kLine2:
         return "Line2";
-    case hal::TriggerMode::kLine3:
+    case adapted::TriggerMode::kLine3:
         return "Line3";
-    case hal::TriggerMode::kOff:
+    case adapted::TriggerMode::kOff:
         break;
     }
     return {};
 }
 
-std::string_view to_mvs_trigger_activation(hal::TriggerActivation activation) noexcept {
+std::string_view to_mvs_trigger_activation(adapted::TriggerActivation activation) noexcept {
     switch (activation) {
-    case hal::TriggerActivation::kRisingEdge:
+    case adapted::TriggerActivation::kRisingEdge:
         return "RisingEdge";
-    case hal::TriggerActivation::kFallingEdge:
+    case adapted::TriggerActivation::kFallingEdge:
         return "FallingEdge";
-    case hal::TriggerActivation::kLevelHigh:
+    case adapted::TriggerActivation::kLevelHigh:
         return "LevelHigh";
-    case hal::TriggerActivation::kLevelLow:
+    case adapted::TriggerActivation::kLevelLow:
         return "LevelLow";
     }
     return "RisingEdge";
 }
 
-Result<void> apply_geometry(MvsApi& api, void* handle, const hal::CameraConfig& config) {
+Result<void> apply_geometry(MvsApi& api, void* handle, const adapted::CameraConfig& config) {
     // 0 表示「保留设备当前分辨率」：裸写 0 会被 MVS 判成 MV_E_GC_RANGE。
     if (auto status = set_int_if_set(api, handle, node::kWidth, config.width); !status.ok()) {
         return status;
@@ -139,12 +143,12 @@ Result<void> apply_geometry(MvsApi& api, void* handle, const hal::CameraConfig& 
         return Result<void>(
             make_error(ErrorCode::kUnsupportedFormat,
                        std::string("Hikvision 驱动只支持 8 位 Mono/Bayer，当前配置为 ") +
-                           std::string(hal::to_string(config.pixel_format))));
+                           std::string(adapted::to_string(config.pixel_format))));
     }
     return api.set_enum_by_string(handle, node::kPixelFormat, pixel_format);
 }
 
-Result<void> apply_frame_rate(MvsApi& api, void* handle, const hal::CameraConfig& config) {
+Result<void> apply_frame_rate(MvsApi& api, void* handle, const adapted::CameraConfig& config) {
     const auto enable = api.set_bool(handle, node::kFrameRateEnable, config.frame_rate_enable);
     if (!enable.ok()) {
         return enable;
@@ -155,13 +159,13 @@ Result<void> apply_frame_rate(MvsApi& api, void* handle, const hal::CameraConfig
     return api.set_float(handle, node::kFrameRate, *config.frame_rate_hz);
 }
 
-Result<void> apply_exposure(MvsApi& api, void* handle, const hal::CameraConfig& config) {
+Result<void> apply_exposure(MvsApi& api, void* handle, const adapted::CameraConfig& config) {
     if (auto status = api.set_enum_by_string(handle, node::kExposureAuto,
                                              to_mvs_auto_mode(config.exposure_auto));
         !status.ok()) {
         return status;
     }
-    if (config.exposure_auto != hal::AutoMode::kOff) {
+    if (config.exposure_auto != adapted::AutoMode::kOff) {
         // 自动曝光模式下 `camera.exposure_us` 由设备接管：不下发 `ExposureTime`
         // （写了也会被自动算法立刻覆盖，只会让「配置的含义」变得不可解释）。
         // 切回手动时以 `config.exposure_us` 为准，见 `apply_tuning()`。
@@ -177,7 +181,7 @@ Result<void> apply_exposure(MvsApi& api, void* handle, const hal::CameraConfig& 
     return set_optional_float(api, handle, node::kExposureTime, config.exposure_us);
 }
 
-Result<void> apply_gain(MvsApi& api, void* handle, const hal::CameraConfig& config) {
+Result<void> apply_gain(MvsApi& api, void* handle, const adapted::CameraConfig& config) {
     if (auto status =
             api.set_enum_by_string(handle, node::kGainAuto, to_mvs_auto_mode(config.gain_auto));
         !status.ok()) {
@@ -194,9 +198,9 @@ Result<void> apply_gain(MvsApi& api, void* handle, const hal::CameraConfig& conf
     return set_optional_float(api, handle, node::kGainUpperLimit, config.gain_auto_upper_db);
 }
 
-Result<void> apply_trigger(MvsApi& api, void* handle, const hal::CameraConfig& config) {
-    const hal::TriggerMode mode = config.trigger.source.value_or(config.trigger.mode);
-    if (config.trigger.mode == hal::TriggerMode::kOff) {
+Result<void> apply_trigger(MvsApi& api, void* handle, const adapted::CameraConfig& config) {
+    const adapted::TriggerMode mode = config.trigger.source.value_or(config.trigger.mode);
+    if (config.trigger.mode == adapted::TriggerMode::kOff) {
         return api.set_enum_by_string(handle, node::kTriggerMode, "Off");
     }
 
@@ -214,7 +218,7 @@ Result<void> apply_trigger(MvsApi& api, void* handle, const hal::CameraConfig& c
     }
 
     // 软触发没有物理线路，TriggerActivation / LineDebouncerTime 对设备无意义。
-    if (mode == hal::TriggerMode::kSoftware) {
+    if (mode == adapted::TriggerMode::kSoftware) {
         return Result<void>();
     }
 
@@ -248,7 +252,7 @@ void report_optional_failure(std::string_view node_name, const Error& error) {
 }
 
 /// @brief GigE 调优与 PTP：现场网卡差异大，写失败只计数，不阻断 open。
-void apply_optional_nodes(MvsApi& api, void* handle, const hal::CameraConfig& config,
+void apply_optional_nodes(MvsApi& api, void* handle, const adapted::CameraConfig& config,
                           std::uint32_t& optional_errors) {
     const auto attempt = [&optional_errors](std::string_view node_name, Result<void> status) {
         if (!status.ok()) {
@@ -282,7 +286,7 @@ void apply_optional_nodes(MvsApi& api, void* handle, const hal::CameraConfig& co
 
 } // namespace
 
-Result<void> apply_config(MvsApi& api, void* handle, const hal::CameraConfig& config,
+Result<void> apply_config(MvsApi& api, void* handle, const adapted::CameraConfig& config,
                           std::uint32_t& optional_errors) {
     if (auto status = apply_geometry(api, handle, config); !status.ok()) {
         return status;
@@ -304,7 +308,7 @@ Result<void> apply_config(MvsApi& api, void* handle, const hal::CameraConfig& co
     return Result<void>();
 }
 
-Result<void> apply_tuning(MvsApi& api, void* handle, const hal::CameraTuning& tuning) {
+Result<void> apply_tuning(MvsApi& api, void* handle, const adapted::CameraTuning& tuning) {
     if (tuning.frame_rate_hz.has_value()) {
         const auto& frame_rate = *tuning.frame_rate_hz;
         if (frame_rate.has_value()) {
@@ -426,7 +430,7 @@ std::uint32_t query_tick_frequency(MvsApi& api, void* handle,
     return 0;
 }
 
-TimestampConfig make_timestamp_config(const hal::CameraConfig& config, bool ptp_slave,
+TimestampConfig make_timestamp_config(const adapted::CameraConfig& config, bool ptp_slave,
                                       std::uint32_t tick_frequency_hz) noexcept {
     TimestampConfig result;
     result.source = config.timestamp_source;
@@ -441,18 +445,18 @@ TimestampConfig make_timestamp_config(const hal::CameraConfig& config, bool ptp_
     return result;
 }
 
-/// @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
-std::string_view to_mvs_pixel_format(hal::PixelFormat format) noexcept {
+/// @brief Adapted 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
+std::string_view to_mvs_pixel_format(adapted::PixelFormat format) noexcept {
     switch (format) {
-    case hal::PixelFormat::kMono8:
+    case adapted::PixelFormat::kMono8:
         return "Mono8";
-    case hal::PixelFormat::kBayerRG8:
+    case adapted::PixelFormat::kBayerRG8:
         return "BayerRG8";
-    case hal::PixelFormat::kBayerGR8:
+    case adapted::PixelFormat::kBayerGR8:
         return "BayerGR8";
-    case hal::PixelFormat::kBayerGB8:
+    case adapted::PixelFormat::kBayerGB8:
         return "BayerGB8";
-    case hal::PixelFormat::kBayerBG8:
+    case adapted::PixelFormat::kBayerBG8:
         return "BayerBG8";
     default:
         return {};

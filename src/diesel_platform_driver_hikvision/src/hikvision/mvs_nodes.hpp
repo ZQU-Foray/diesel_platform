@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string_view>
 
-#include "diesel/platform/hal/config.hpp"
+#include "diesel/platform/adapted/config.hpp"
 #include "diesel/platform/result/result.hpp"
 #include "mvs_api.hpp"
 #include "timestamp.hpp"
@@ -63,7 +63,7 @@ inline constexpr std::string_view kTimestampTickFrequency = "TimestampTickFreque
  *
  * @param optional_errors 输出参数，累加可选写失败的次数。
  */
-Result<void> apply_config(MvsApi& api, void* handle, const hal::CameraConfig& config,
+Result<void> apply_config(MvsApi& api, void* handle, const adapted::CameraConfig& config,
                           std::uint32_t& optional_errors);
 
 /**
@@ -73,18 +73,18 @@ Result<void> apply_config(MvsApi& api, void* handle, const hal::CameraConfig& co
  * （例如把 `exposure_us` 清空表示交回自动曝光）。任一字段失败立即返回，调用方
  * 负责记录「部分生效」。
  */
-Result<void> apply_tuning(MvsApi& api, void* handle, const hal::CameraTuning& tuning);
+Result<void> apply_tuning(MvsApi& api, void* handle, const adapted::CameraTuning& tuning);
 
 /**
- * @brief HAL 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
+ * @brief Adapted 像素格式 → MVS `PixelFormat` 枚举名；空表示该格式不在驱动映射域内。
  *
- * 映射域必须恰好等于 `hal::is_supported_pixel_format()` 为 true 的集合——前者是
+ * 映射域必须恰好等于 `adapted::is_supported_pixel_format()` 为 true 的集合——前者是
  * 「能写进设备」，后者是「取流链路能解释」。两侧不一致时 `open()` 会写出帧池
  * 解释不了的格式，或者把本来支持的格式误判为 `kUnsupportedFormat`；
  * `config_mapping_test` 的 `PixelFormatMapMatchesSupportedSet` 遍历
  * `types.hpp` 的枚举表把这条不变式钉住。
  */
-std::string_view to_mvs_pixel_format(hal::PixelFormat format) noexcept;
+std::string_view to_mvs_pixel_format(adapted::PixelFormat format) noexcept;
 
 /// @brief `GevIEEE1588Status == "Slave"`；节点不存在或读取失败都返回 false。
 bool query_ptp_slave(MvsApi& api, void* handle) noexcept;
@@ -109,7 +109,7 @@ std::uint32_t query_tick_frequency(MvsApi& api, void* handle,
  *
  * 纯函数，便于单测：`ptp_slave` 与 `tick_frequency_hz` 由调用方探测后传入。
  */
-TimestampConfig make_timestamp_config(const hal::CameraConfig& config, bool ptp_slave,
+TimestampConfig make_timestamp_config(const adapted::CameraConfig& config, bool ptp_slave,
                                       std::uint32_t tick_frequency_hz) noexcept;
 
 } // namespace diesel::platform::driver::hikvision::detail

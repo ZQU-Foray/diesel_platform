@@ -58,7 +58,7 @@ TEST(PacketParserTest, ConvertsHighPrecisionPointsAndOffsets) {
     const Result<PacketHeader> header = parse_header(packet.data(), packet.size());
     ASSERT_TRUE(header.ok());
 
-    hal::PointXYZITL points[4];
+    adapted::PointXYZITL points[4];
     std::size_t count = 0;
     const Result<void> parsed = parse_points(header.value(), packet.data(), packet.size(), 4,
                                              5'000'000'000LL, points, 4, count);
@@ -89,7 +89,7 @@ TEST(PacketParserTest, ConvertsLowPrecisionPoints) {
     const Result<PacketHeader> header = parse_header(packet.data(), packet.size());
     ASSERT_TRUE(header.ok());
 
-    hal::PointXYZITL out{};
+    adapted::PointXYZITL out{};
     std::size_t count = 0;
     ASSERT_TRUE(
         parse_points(header.value(), packet.data(), packet.size(), 1, 0, &out, 1, count).ok());
@@ -113,7 +113,7 @@ TEST(PacketParserTest, ConvertsSphericalPoints) {
     const Result<PacketHeader> header = parse_header(packet.data(), packet.size());
     ASSERT_TRUE(header.ok());
 
-    hal::PointXYZITL out[2];
+    adapted::PointXYZITL out[2];
     std::size_t count = 0;
     ASSERT_TRUE(
         parse_points(header.value(), packet.data(), packet.size(), 1, 0, out, 2, count).ok());
@@ -129,7 +129,7 @@ TEST(PacketParserTest, RejectsShortPayload) {
     const Result<PacketHeader> header = parse_header(packet.data(), packet.size());
     ASSERT_TRUE(header.ok());
 
-    hal::PointXYZITL out{};
+    adapted::PointXYZITL out{};
     std::size_t count = 0;
     const Result<void> parsed =
         parse_points(header.value(), packet.data(), packet.size(), 1, 0, &out, 1, count);
@@ -143,7 +143,7 @@ TEST(PacketParserTest, RejectsDualEcho) {
     const Result<PacketHeader> header = parse_header(packet.data(), packet.size());
     ASSERT_TRUE(header.ok());
 
-    hal::PointXYZITL out{};
+    adapted::PointXYZITL out{};
     std::size_t count = 0;
     const Result<void> parsed =
         parse_points(header.value(), packet.data(), packet.size(), 4, 0, &out, 1, count);
@@ -164,7 +164,7 @@ TEST(PacketParserTest, ParsesImu) {
     const Result<PacketHeader> header = parse_header(packet.data(), packet.size());
     ASSERT_TRUE(header.ok());
 
-    hal::ImuSample sample;
+    adapted::ImuSample sample;
     ASSERT_TRUE(parse_imu(header.value(), packet.data(), packet.size(), sample).ok());
     EXPECT_FLOAT_EQ(sample.gyro_x, 0.1F);
     EXPECT_FLOAT_EQ(sample.gyro_y, 0.2F);
@@ -175,12 +175,12 @@ TEST(PacketParserTest, ParsesImu) {
 }
 
 TEST(PacketParserTest, MapsTimeType) {
-    EXPECT_EQ(sync_from_time_type(0), hal::TimestampSync::kNoSync);
-    EXPECT_EQ(sync_from_time_type(1), hal::TimestampSync::kPtp);
-    EXPECT_EQ(sync_from_time_type(2), hal::TimestampSync::kGpsPps);
-    EXPECT_EQ(sync_from_time_type(3), hal::TimestampSync::kPps);
-    EXPECT_EQ(sync_from_time_type(4), hal::TimestampSync::kPps);
-    EXPECT_EQ(sync_from_time_type(9), hal::TimestampSync::kUnknown);
+    EXPECT_EQ(sync_from_time_type(0), adapted::TimestampSync::kNoSync);
+    EXPECT_EQ(sync_from_time_type(1), adapted::TimestampSync::kPtp);
+    EXPECT_EQ(sync_from_time_type(2), adapted::TimestampSync::kGpsPps);
+    EXPECT_EQ(sync_from_time_type(3), adapted::TimestampSync::kPps);
+    EXPECT_EQ(sync_from_time_type(4), adapted::TimestampSync::kPps);
+    EXPECT_EQ(sync_from_time_type(9), adapted::TimestampSync::kUnknown);
 }
 
 TEST(PacketParserTest, ConvertsIpv4AndModel) {
