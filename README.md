@@ -89,7 +89,12 @@ colcon test --event-handlers console_direct+
 | 类型 | 依赖 |
 |---|---|
 | **自研仓** | `diesel_interfaces`（X2 接口契约层） |
-| **第三方** | yaml-cpp（参数热加载）· GTest（仅测试）· Eigen3 · ROS 2 Humble · Livox SDK2（可选，驱动编译开关）· Hikvision MVS（可选，驱动编译开关） |
+| **第三方** | yaml-cpp（参数热加载）· GTest（仅测试）· Eigen3 · ROS 2 Humble · zlib（manifest ZIP 解压，hikvision 驱动必需）· libusb-1.0（USB3 原生控制通道，可选）· Livox SDK2（可选，驱动编译开关）· Hikvision MVS（可选，驱动编译开关） |
+
+> USB3 原生控制通道的两项系统依赖：`zlib1g-dev`（rosdep key `zlib`；`find_package(ZLIB)`
+> 在 hikvision 驱动里是无条件依赖，缺失时 configure 直接失败）与 `libusb-1.0-0-dev`
+> （rosdep key `libusb-1.0-dev`；pkg-config 可见时 `DIESEL_HIKVISION_NATIVE_USB3=AUTO`
+> 自动开启，原生通道不需要 MVS SDK）。
 
 ## 接口
 
@@ -174,7 +179,7 @@ colcon test --event-handlers console_direct+
 | 包 | 接口 | 状态 |
 |---|---|---|
 | `diesel_platform_driver_livox` | `diesel::platform::driver::livox::make_lidar(const adapted::LidarConfig&)` | **代码、mock 测试与实机 HIL 已完成**（Mid-360s） |
-| `diesel_platform_driver_hikvision` | `diesel::platform::driver::hikvision::make_camera(const adapted::CameraConfig&)` | **代码、mock 测试与实机 HIL 已完成**（MV-CS004-10GC），见 [接入与封装方案](docs/driver_hikvision.md) |
+| `diesel_platform_driver_hikvision` | `diesel::platform::driver::hikvision::make_camera(const adapted::CameraConfig&)` | **代码、mock 测试与实机 HIL 已完成**（MV-CS004-10GC；USB3 控制通道另在 MV-CS016-10UC 上以原生后端验证），见 [接入与封装方案](docs/driver_hikvision.md) |
 
 Livox 驱动特性：
 
@@ -203,7 +208,15 @@ Hikvision 驱动特性：
 - `DIESEL_HIKVISION_BUILD_TOOLS=ON` 提供 `diesel_hikvision_dump`
   （配置 + 取 N 帧 + 帧率/丢帧统计，`--trigger-software` 走软触发）；
   构建期找到 SDL2 时还支持 `--view` 开窗口实时预览画面（可选依赖，
-  找不到也不影响工具其余功能）。
+  找不到也不影响工具其余功能）；
+- USB3 不再依赖 MVS：`DIESEL_HIKVISION_NATIVE_USB3` 默认 `AUTO`（找到 libusb-1.0
+  即开），原生后端覆盖枚举/open/ABRM/GenCP 1.1/manifest/GenICam 节点读写；
+  `diesel_hikvision_up --transport usb3 --probe` 打印 model/serial/transport 并验证
+  `start()` 的 S4 边界（返回 `kNotSupported`，不进入取流）；
+  `DIESEL_HIKVISION_USB3_BACKEND=mvs` 可把 USB3 临时切回 MVS 后端（默认不设置
+  = 原生接管，值大小写不敏感）；
+- 单次读按 12 B 帧头声明的 payload 长度收满：2048/2060 B 真机通过，≥4096 B 设备
+  不回应但链路自行恢复；1500 B 分片是时延策略，不是设备硬上限。
 
 **设备自举**：作为硬件抽象层的一部分，本仓必须能一键把雷达 / GigE 相机
 所在的物理网口挂进对应网桥、配置主机地址与巨帧 MTU，也要让 USB3 相机在
@@ -229,8 +242,10 @@ Hikvision 驱动特性：
   `cmake --install` 后位于 `share/diesel/udev/`，离线两步装进
   `/etc/udev/rules.d/` 再 `udevadm control --reload-rules && udevadm trigger`；
   权限不足时 `usb3_permissions` 给出含规则名与两条命令的修复提示；
-- USB3 协议级自举（USB3 Vision 控制通道）在 `pref/usb3-vision-native` 分支实现，
-  GVSP 取流不在本轮范围（S4 单开 PR）。
+- USB3 协议级自举（USB3 Vision 控制通道）由 PR #33 实现并合入 `dev`，覆盖
+  枚举、GenCP 1.1、manifest/GenICam 节点读写与权限诊断；GVSP 取流不在本轮范围
+  （S4 单开 PR）；运行时可用 `DIESEL_HIKVISION_USB3_BACKEND=mvs` 把 USB3 交回
+  MVS 后端。
 
 **急停硬路径**：最终安全降级（`cmd_vel` 超时归零、发射机构断电）**不依赖中间件**，
 位于最靠近执行器的执行器抽象内部，使用独立实时线程 + 超时定时器，

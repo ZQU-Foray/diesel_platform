@@ -2,13 +2,10 @@
 
 > 承接 [issue #22](https://github.com/ZQU-Foray/diesel_platform/issues/22) 与
 > [issue #19](https://github.com/ZQU-Foray/diesel_platform/issues/19)。
-> 分支：`pref/usb3-vision-native`（从 `refactor/three-layer-architecture` 7cb7d27 切出，
-> 当前 HEAD `c8d4f17`）。PR 目标分支暂为 `refactor/three-layer-architecture`；待三层
-> 重构合入 `dev` 后再改指向 `dev`（AGENTS.md 要求 PR 目标 `dev`，此处是唯一例外，
-> 因为 `dev` 仍是 `hal::` 旧结构，而 issue 通篇按 `adapted::` 描述）。
+> 分支：`pref/usb3-vision-native`，已 rebase 到 `dev`（基线 `f09c0ff`）；PR #33
+> 的目标分支为 `dev`。
 >
-> **状态（2026-12-12）**：S0–S3 已完成，并通过独立验证（`.dsh-tmp/reports/verification.md`）
-> 与独立审计（`.dsh-tmp/reports/audit.md`，P0 = 0）；S4/S5 显式挂起。逐条验收记录见 §8。
+> **状态（2026-12-12）**：S0–S3 已完成；S4/S5 显式挂起。逐条验收记录见 §8。
 
 ## 1. 目标
 
@@ -20,20 +17,21 @@ USB3 Vision 控制通道，并把它接入现有 `detail::MvsApi` 抽象；取�
 
 | 阶段 | 内容 | 状态（2026-12-12） |
 |---|---|---|
-| S0 | udev 规则、安装路径、权限不足的可执行提示（#19） | 完成（`9d5b3c8`、`c8d4f17`） |
-| S1 | U3V 控制核心：枚举/open/claim/release、U3VCP 组帧、READ/WRITE、ACK 校验、重试、ABRM | 完成（`08c8e15`） |
-| S2 | manifest ZIP + GenICam XML + 节点树 + 类型感知读写 + Gain/Exposure/FrameRate 语义 | 完成（`09ceac1`） |
-| S3 | 驱动集成：`NativeMvsApi` + 后端选择 + `camera_up --transport usb3` 打通控制通道 | 完成（`dc722b3`） |
+| S0 | udev 规则、安装路径、权限不足的可执行提示（#19） | 完成 |
+| S1 | U3V 控制核心：枚举/open/claim/release、U3VCP 组帧、READ/WRITE、ACK 校验、重试、ABRM | 完成 |
+| S2 | manifest ZIP + GenICam XML + 节点树 + 类型感知读写 + Gain/Exposure/FrameRate 语义 | 完成 |
+| S3 | 驱动集成：`NativeMvsApi` + 后端选择 + `camera_up --transport usb3` 打通控制通道 | 完成 |
 | S4 | GVSP 取流（含帧率、时间戳、丢包统计） | 未做，挂起待单开 PR |
 | S5 | 拔插恢复、事件通道、心跳、多相机、DMA 大缓冲 | 未做，仅记录欠账（§7） |
 
-## 3. 证据链（只读，禁止删改）
+## 3. 复核方式（可复现）
 
-| 材料 | 路径 | 用途 |
-|---|---|---|
-| t1 独立探针（纯 libusb，28 检查点全过） | `.dsh-tmp/usb3-probe/` | 协议/接口/ABRM 事实来源，可移植 |
-| t2 独立重写（44 检查点全过） | `.dsh-tmp/usb3-verify/` | 关键数值、XML/ZIP 逐字节校验、wedge 边界 |
-| 实测基线 | manifest ZIP `73c9bee3…aa7e7c`（100,375 B）、GenICam XML `fbe0348b…2f6a`（1,119,900 B） | S2 验收哈希 |
+协议事实用两个独立实现交叉复核：t1 纯 libusb 探针（28 检查点）与 t2 独立重写
+（44 检查点）。两者都在本机临时目录完成、未入库；结论已由仓库内离线单测
+（`u3v_tests` 等）与 §8 的命令复现（CI 没有相机，HIL 结论单独记账）。
+
+实测基线：manifest ZIP `73c9bee3…aa7e7c`（100,375 B）、GenICam XML
+`fbe0348b…2f6a`（1,119,900 B）、解出 1685 个节点。
 
 移植原则：以 t1/t2 的**事实**为准，代码按本仓规范重写；t1 报告里的两处错误
 （ACK status 在 offset 4 而非 6；SBRM hexdump 与 log 不符）不得沿用。
@@ -93,13 +91,16 @@ S1：
 3. 1000 次 `READ 0x100000+` 0 失败（含 1024/1500 B）。
 4. ACK id 错配 → 丢弃并重试，上层看到成功。
 5. 反向端点（OUT 收到 CM D）被拒绝并报错。
-6. `READ size >= 2048` 在**调用侧**拒绝（`kInvalidArgument`），不发给设备。
+6. 单次 `READ` 不再设 2048 B 硬上限：收帧按 12 B 帧头声明的 payload 长度收满；
+   2048/2060 B 单次读真机通过，≥4096 B 设备不回应但链路自行恢复。
 7. 离线单测：组帧 golden bytes（12 B 头、READ/WRITE payload）、status 分类、
    分块边界、ACK id 错配重试、超时重试次数上限。
 
-**结论（S1，PASS）**：真机 1000 次 READ 0 失败（90 ms，1024 B）；单次 2048 B 在调用侧
-被拒且 `commands_sent` 不变（坏请求没有真的发给设备）；反向端点、ACK id 错配、PENDING、
-超时重试与 wedge 判定均有离线用例，`u3v_tests` 77/77。
+**结论（S1，PASS）**：真机 1000 次 READ 0 失败（90 ms，1024 B）；2048/2060 B 单次读
+通过，≥4096 B 设备不回应后链路自行恢复（旧「READ ≥2048 B 必 wedge、需拔插」结论
+是主机接收缓冲 2048 B 小于 ACK 帧 12+payload 导致的误诊）；1500 B 是 `read()` 的
+分片/时延策略而非设备上限；反向端点、ACK id 错配、PENDING、超时重试与恢复判定
+均有离线用例，`u3v_tests` 全绿。
 
 S2：
 
@@ -127,11 +128,14 @@ S3：
 4. 现有 mock 单测全绿（core 测试不链 SDK、不 include MVS 头）。
 5. 离线：用伪 `RegisterIo` + 仓库内小 XML fixture 驱动 `NativeMvsApi`，
    覆盖 open/apply_config/start 三条路径（无硬件可回归）。
+6. 运行时回退：设置 `DIESEL_HIKVISION_USB3_BACKEND=mvs` 时 USB3 交回 MVS 后端；
+   默认（不设置）由原生后端接管，值大小写不敏感。
 
 **结论（S3，PASS）**：`camera_up --transport usb3 --serial DB2967158 --probe` 退出码 0，
 打印 model/serial/transport 与 S4 文案；`start()` 返回 `kNotSupported`、状态保持
-`kOpen`；`apply_config()` 逐项生效；注入式 `native_tests` 32/32、`backend_tests` 6/6
-钉住分派语义（`kUsb3`→原生、`kGigE`→MVS/stub、`kAny` 合并）。
+`kOpen`；`apply_config()` 逐项生效；注入式 `native_tests`、`backend_tests` 全绿
+（计数见 PR #33 正文），钉住分派语义（`kUsb3`→原生、`kGigE`→MVS/stub、`kAny` 合并）
+与环境变量回退。
 
 ## 6. 并行 DAG
 
@@ -149,38 +153,40 @@ S3 写 `native_mvs_api` 与 `camera_public_factory.cpp`；`CMakeLists.txt` 只�
 
 ## 7. 风险与欠账
 
-- **READ ≥ 2048 B 会让设备 wedge**（`libusb_reset_device` / drain / `clear_halt` 都无效，
-  必须物理拔插，见 `.dsh-tmp/usb3-verify/REPORT.md` §5.2）：已落实为单次 1500 B 硬上限
-  且**发帧前**拒绝（`kSingleReadLimit`，`kInvalidArgument`），manifest 等大读按 1500 B
-  分片；HIL 中 1000 次 READ 未触发。
+- **单次大读（≥4096 B）设备不回应**：真机复核表明旧结论「READ ≥2048 B 必 wedge、
+  需物理拔插」是主机接收缓冲只有 2048 B、小于 ACK 帧（12+payload）导致的尾部字节
+  滞留端点失步，不是设备硬限制；现收帧改为「先收 12 B 头、再按头里声明的长度收满」，
+  2048/2060 B 单次读通过，≥4096 B 设备不回应但链路自行恢复。生产路径仍按 1500 B
+  分片（`kSingleReadLimit`）是**时延策略**（单事务更可控），不是设备上限。
 - 真机 HIL 结论依赖当下插着的相机（MV-CS016-10UC `DB2967158`，Bus 004 Dev 007）；
   **CI 永远没有相机**，所以协议/语义层由离线单测覆盖，HIL 结论单独记账（§8）。
   换一台主机或另一台相机的复跑未做。
 - SBRM 布局与 U3V 1.0 不符（以实测为准）；事件通道 `0x82`、心跳/会话、拔插恢复、
   多相机、DMA 大缓冲均未实现或未验证（S5）。
 - 时间戳语义、GigE 路径回归、Windows 构建未覆盖。
-- 已知技术债（`audit.md` 的 P2 共 21 条，下列 8 条与 USB3 直接相关）：`FloatReg` 缺 `register_type` 门；
+- 已知技术债（审计共 21 条 P2，下列 8 条与 USB3 直接相关）：`FloatReg` 缺 `register_type` 门；
   `plan_usb3_open` 返回码与头注释不符；未知节点占位文案自相矛盾；factory 内 `fprintf`
   写 stderr；PENDING 超时未按 payload 缩放；wedge 统计不对称（只计接收超时）；
   ZIP data descriptor / EOCD 无 fixture；`apply_config` 无回滚。
 
-## 8. 验收记录（2026-12-12，HEAD `c8d4f17`）
+## 8. 验收记录（2026-12-12）
 
 环境：Ubuntu 22.04（内核 6.8.0）、GCC 11.4、CMake 3.22.1、libusb 1.0.25、zlib 1.2.11；相机
 MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，Bus 004 Dev 007，固件
 `V4.5.3 251219 1723896`）。
 
-构建与单测（默认 `DIESEL_HIKVISION_NATIVE_USB3=AUTO→ON`）：`ctest` 222/222；`=OFF`
-189/189；`u3v_tests` 77/77、`native_tests` 32/32、`backend_tests` 6/6、
-`usb3_permissions` 4/4；clang-format `--dry-run --Werror` 全绿；colcon 4 包构建 rc=0；
-`ldd` 无 MVS 库，core 测试源码无 MVS 头。完整日志见 `.dsh-tmp/reports/verification.md`。
+构建与单测（默认 `DIESEL_HIKVISION_NATIVE_USB3=AUTO→ON`）：`ctest` 全绿（`AUTO→ON`
+与显式 `=OFF` 两种构建；分组计数见 PR #33 正文）；clang-format `--dry-run --Werror`
+全绿；colcon 4 包构建 rc=0；`ldd` 无 MVS 库，core 测试源码无 MVS 头。复跑命令：
+`cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure`
+（native OFF 追加 `-DDIESEL_HIKVISION_NATIVE_USB3=OFF`）。
 
 ### Issue #22（USB3 Vision 控制通道脱离 MVS）
 
 | 阶段 | 验收要点 | 结论 | 证据 |
 |---|---|---|---|
-| S0 | udev 规则、安装路径、可执行权限提示 | PASS | `usb3_permissions` 4/4；安装树逐字节一致 |
-| S1 | 枚举 / 组帧 / ACK / ABRM / 分片 / wedge 防护 | PASS | HIL 47/47；1000 READ 0 失败；2048 调用侧拒绝 |
+| S0 | udev 规则、安装路径、可执行权限提示 | PASS | `usb3_permissions` 用例全绿；安装树逐字节一致 |
+| S1 | 枚举 / 组帧 / ACK / ABRM / 分片 / 大读恢复 | PASS | HIL 检查点全过；1000 READ 0 失败；2048/2060 B 单次读通过 |
 | S2 | manifest / ZIP / XML / 节点语义与换算 | PASS | 哈希与基线一致；1685 节点；七节点 20 轮 ≤7 ms |
 | S3 | `NativeMvsApi` + 后端分派 + `camera_up --transport usb3` | PASS | `--probe` EXIT=0；`start()` kNotSupported 且状态不变 |
 | S4 | GVSP 取流 | 未做（挂起） | `start_grabbing()` / `get_frame()` 恒 `kNotSupported` |

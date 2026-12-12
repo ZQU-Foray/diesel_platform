@@ -1924,6 +1924,14 @@ Decision:
    （1024/1500 实测稳定，2048 必挂），`LibusbRegisterIo::read()` 在**发帧前**拒绝超限请求
    （`kInvalidArgument`），更大的逻辑读（manifest 100,375 B、XML 1,119,900 B）由上层按
    1500 B 分片。HIL 断言「拒绝时 `commands_sent` 不变」，确保坏请求没有真的发给设备。
+
+> **追记（2026-12-12 审计后更正）：本条的归因是错的。** 主机侧接收缓冲只有 2048 B，而
+> `READ 2048` 的 ACK 是 12 B 头 + 2048 B 载荷 = 2060 B 一个 bulk 包；`libusb_bulk_transfer`
+> 只收走 2048 B，尾 12 B 滞留端点，此后每个事务都读到上一帧的残尾，表现为「全超时、reset/
+> clear_halt/drain 无效」。真机复测 1500 / 2048 / 2060 B 单次 READ 全部成功，`wedges=0`。
+> 因此现实现**不在调用侧拒绝 2048 B**：`u3v::kSingleReadLimit = 1500` 降级为「单次申请的分片
+> 大小」（时延策略），收帧改为「按帧头声明长度收满」（见文末 §1）。设备侧的真实硬边界是
+> 寄存器窗口（`0x60000` 的 manifest 只接受 64 B），不是 2048 B。
 5. **ACK 不置 Resend 位、不做自动重发**：t2 在 228+145 条命令上实测 0 次重试，
    设备对 RESEND 的语义未验证。本轮只做：ACK id 错配 → 丢弃并重试（上限 3 次）、
    PENDING → 继续等 ACK、超时 → 有限重试 + 连续超时 wedge 判定并提示拔插。
@@ -1951,6 +1959,9 @@ Decision:
    `hal::` 旧结构，而 issue #22 通篇按 `adapted::` 与新目录描述；指向 `dev` 会让 diff 里
    混入整次改名。三层重构合入 `dev` 后，本分支 PR 立即改指 `dev`（`git rebase dev` 同步），
    此例外随该次合入一起消失。
+
+> **追记（2026-12-12）：例外已到期并撤销。** #18 已合入 `dev`（`f09c0ff`），本分支已
+> `git rebase dev`，PR #33 目标分支改回 `dev`。当前 HEAD 见 `plan.md` 的「当前 HEAD」。
 
 Reason:
 - 控制面先行的收益最大：枚举/打开/调参是「相机能不能用」的前置，GVSP 是独立的大工程，
@@ -1992,6 +2003,8 @@ Consequence:
   节点并给出可读权限诊断；`start()` 明确报 S4。2026-12-12 真机 HIL 47/47 + 15/15、
   `--probe` EXIT=0（`.dsh-tmp/hil-20261212/{hil_attempt2,hil2_attempt2,probe_attempt2}.log`）；
   默认构建 222/222、native OFF 189/189（`.dsh-tmp/reports/verification.md`）。
+  **追记**：上述计数与 `.dsh-tmp` 路径均已被审计轮取代——`.dsh-tmp/**` 不入库、不可复现，
+  不再作为验收证据；当前计数见 `plan.md`「验证矩阵」，`--probe` 的 GenCP 版本现显示 `1.1`。
 - 限制：GVSP 取流、事件通道 `0x82`、心跳/会话、拔插恢复、多相机、时间戳语义均未实现
   或未验证；GigE 路径只做了构建回归。
 - 已知技术债（`audit.md` 的 P2 共 21 条，下列 8 条与 USB3 直接相关）：
@@ -2002,3 +2015,122 @@ Consequence:
 - 文档：`docs/usb3_vision_native_plan.md`（计划 + 验收记录）、`README.md`（设备自举）、
   `docs/driver_deployment.md`（规则与共存）、`docs/driver_hikvision.md`（通道现状）、
   `tree.md` / `plan.md` 同批更新。
+
+## 2026-12-12 PR #33 审计修复：收帧失步的真因、GenCP 版本、导出依赖与运行时回退
+
+Context: PR #33 进评审前做了四路独立审计（u3v 协议 / GenICam 语义 / 集成与安装包 / 仓库与流程）加独立验证复跑，合计 4 blocker / 8 high / 15 medium / 10 low。其中一条 blocker 与一条 high 属于**结论层**错误——「单次 READ ≥2048 B 会 wedge 设备」与「ABRM 版本 0.1.1」——文档、测试注释与 HIL 断言都按它们写，照抄会把错误固化成设计前提。本节记录判据、改动与已知限制；逐条明细在 PR 描述里。
+
+Decision:
+
+### 1. 收帧失步的真因是主机缓冲不足，不是设备 wedge（SPEC-01）
+
+- 判据链：`READ 2048` 的 ACK 是 12 B 头 + 2048 B 载荷 = 2060 B，单个 bulk 包；旧
+  `kReceiveBufferSize = 2048` 只收走 2048 B，尾 12 B 滞留端点；旧 HIL 日志自己记着
+  `received=2036`（= 2048 − 12）；另一次复现里 12 B 申请对 16 B ACK 直接返回
+  `LIBUSB_ERROR_OVERFLOW(-8)`。此后每个事务都读到上一帧残尾，表现为全超时、`reset` /
+  `clear_halt` / drain 全部无效——看起来像设备 wedge，实际是主机没把帧收完。
+- 改动：`receive_frame()` 首轮申请整缓冲，按帧头 `size` 收满，后续只申请差额（单帧最多
+  `kMaxFrameTransfers` 次）；`kReceiveBufferSize = kHeaderSize + kMaxPayloadSize`，并用
+  `static_assert` 守住「单次分片必须放得进缓冲」；删去「2048 必 wedge / 必须拔插」的文档
+  与夹具断言。
+- 真机：1500 / 2048 / 2060 B 单次 READ 全部成功，`wedges=0`；`≥4096 B` 设备不回应，但链路
+  自行恢复（不是 wedge）。设备侧的真实硬边界是寄存器窗口：`0x60000` 的 manifest 只接受
+  64 B，`0x100000` 数据区可读任意分片。
+- 语义保留：1500 B 仍是默认分片大小（时延策略，不是设备上限）；`transact` 对坏帧、迟到
+  id、未知 PENDING 的丢弃与计数语义不变。
+
+### 2. GenCP 版本从 0.1.1 更正为 1.1（SPEC-02）
+
+`0x00010001` 不是「0.1.1」。GenCP 1.1 把版本打包成 16 bit Major + 16 bit Minor，解码应为
+`major = v >> 16`、`minor = v & 0xffff`；测试里固化的旧断言一并改。`gencp_version_supported()`
+的数值下界（`0x00010001`）不变，真机 ACK 值就是它，行为无回归。README/PR 里「ABRM 0.1.1」
+的表述是错的，已全部更正为 GenCP 1.1。
+
+### 3. GenICam 数值边界：XML 不可信 → 回绕语义 + 聚合上限（GCV-H1/H2）
+
+- 表达式：C++ 有符号整数溢出是 UB，`INT64_MAX + 1` 被 UBSan 抓到，且在实际机器上回绕成
+  `INT64_MIN` 却静默成功——设备 XML 里一个越界常量就能让 `apply_config` 写入错误值。
+  改为显式 64 bit 回绕（`memcpy` 位解释 + `wrap_add/sub/mul/neg`），`INT64_MIN` 的除法、
+  取模、取负按回绕定义，除 0 仍报错。
+- ZIP：manifest 来自设备，是不可信输入。除单条 64 MiB 上限外新增**聚合上限** 64 MiB（按
+  `uncompressed_size` 在解压前累计判定），杜绝「多条 64 MiB 条目 × 数千条」的放大。
+
+### 4. 导出接口补依赖、USB3 增加运行期回退（I-1/I-2/I-3）
+
+- 导出：core 的对象代码无条件把 `ZLIB::ZLIB`、native 打开时把 `PkgConfig::LIBUSB` 以
+  `$<LINK_ONLY:...>` 带进导出接口。而 `Config.cmake.in` 只 `find_dependency(Threads)` /
+  core / MVS——**native OFF 的安装包在无 MVS 的机器上 `find_package` 成功、链接期报
+  「找不到 -lZLIB::ZLIB」**，是可复现的 blocker（CI 只 grep SDK 绝对路径，所以全绿隐身）。
+  修法：无条件 `find_dependency(ZLIB)`；native 包内 `find_dependency(PkgConfig)` +
+  `pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)` 重建同名导入目标（导入
+  目标只能由 `pkg_check_modules(IMPORTED_TARGET)` 产生）；`package.xml` 补 `zlib` 与
+  `libusb-1.0-dev`。CI 增「tools 真的编」与「两个安装包各被一个独立 consumer 用起来」两个
+  step。
+- 回退：默认语义不变（USB3 走原生），新增 `DIESEL_HIKVISION_USB3_BACKEND=mvs` 回到 PR 前
+  行为（USB3 交给 MVS / 未编译即 `kSdkUnavailable`），失败消息自带「已由环境变量切回 MVS」
+  提示。不新增 `Transport` 枚举——上一轮已裁决 `kNative` 会耦合「设备在哪条总线」与「用哪个
+  后端」两件正交的事。
+
+### 5. `kAny` 枚举按 serial 去重、库内不再打 stderr（I-3 Medium）
+
+同一台相机在 MVS 侧与原生侧各出现一次时按非空 serial 合并、USB3 优先；空 serial 不去重
+（不同设备可能都没有 serial）。库路径不打 stderr——`CAM-API-002` 的约定是库不写日志，失败
+原因保留在 `Error.message`。
+
+### 6. 文档与证据口径（R3 系列，治理）
+
+- `.dsh-tmp/**` 被 gitignore，其中的报告 / 日志 / 日志行号**不能**充当验收证据。文档只保留
+  可复现命令与稳定数字（帧长、节点数、设备 serial），不写死日志路径。
+- README 依赖表补 zlib / libusb；`DIESEL_HIKVISION_NATIVE_USB3=AUTO` 的前提是 **libusb**，
+  不是 MVS SDK；PR 正文的「基于 refactor 分支、多 47 提交」「ABRM 0.1.1」一并重写。
+- 分支口径：PR 目标为 `dev`；上一节的「指向 refactor 分支」例外随 #18 合入 `dev`（`f09c0ff`）
+  而失效，本分支已 `git rebase dev`。
+- commit scope：`foray_docs/repository_structure.md` §6.6 的 `diesel_platform` 词表
+  （time/math/param/log/hal/chassis/gimbal/shooter/serial/can）里**没有** hikvision，但 driver
+  已从三层架构拆包，词表滞后。本 PR 继续用 `hikvision`，并把「词表需补 driver scope」记在
+  这里，待 `foray_docs` 更新。
+
+Reason:
+
+- 结论层错误比实现 bug 危险。文档、测试与 HIL 断言全引用「2048 必 wedge」，评审者会把它当
+  设计前提；纠正归因后，代码改动只是「把一帧收满」，测试从「必须拒绝 2048」变成「2048 与
+  2060 必须成功」——护栏方向正好相反，不写清楚就会被下一个人改回去。
+- 导出依赖是「装上就坏」，且只在消费者工程里暴露；必须由 CI 用独立 consumer 覆盖，不能靠
+  肉眼。包安装路径的正确性不能只测「能装」，要测「别人能用」。
+- 运行时回退是给现场留的唯一安全阀：原生通道的取流、多相机、长稳都没验证，环境变量比编译
+  期开关能救急（现场不改构建就能回到 MVS）。
+
+Alternatives:
+
+- 保留调用侧 1500 B 拒绝、只在文档里改口：会让 2048 / 2060 的合法请求永久失败，等于用参数
+  错误掩盖缓冲缺陷；否决。
+- GenCP 版本改成「未知」：ABRM 字段语义由规范固定，硬件返回 `0x00010001` 完全可解释；报
+  `0.1.1` 会让读日志的人误判设备代际。
+- 在 `Config.cmake.in` 里 `find_package(libusb)`：libusb 没有官方 CMake config，只有
+  pkg-config；除非自写 `FindLibusb`，否则找不到。
+- `kAny` 单侧失败改打 ROS 日志：库层不依赖 rclcpp 日志（`CAM-API-002`），`Error.message`
+  是唯一不破层级的落点。
+
+Rejected:
+
+- 用 `-fwrapv` 掩盖公式溢出：只对整数溢出有效、依赖编译器开关，而且会把「越界」伪装成
+  正常值。
+- manifest 解压改成流式：ZIP 只有一份、总量已知，聚合上限 + 一次解压已足够；流式会引入
+  ZIP64 / 流偏移的新复杂度，收益不明。
+- 把本 PR 拆成「代码修复 PR + 文档 PR」：文档描述的就是本 PR 的代码与实测，拆开会出现两边
+  都不完整的中间态。
+
+Consequence:
+
+- 已修：SPEC-01/02、GCV-H1/H2、I-1/I-2/I-3、R3-01/03/04，外加 R3 high 里的 README 依赖表、
+  `net_bootstrap.md` 过期描述、`usb3_permissions` 二进制口径。R3-02（README 在功能提交内改写
+  需求原文）按「文档同步」处理并在此留痕：README 是本仓唯一需求来源，功能落地后回写实现事实
+  属于文档同步；此后如再改需求语义，须单独 PR。
+- 未修、已进「已知限制」：GCV-M3～M5（pMin/pMax/FpsUnit 宽度、StructReg 子寄存器、静态
+  Min/Max/Inc 钳位）、SPEC 余项（RESEND 仍不置位、PENDING 超时未按 payload 缩放）、udev
+  路径配置期烤死、`--frames` 对 usb3 静默忽略、MVS 真链接机的 `mvs` 端到端、多相机 HIL、
+  GitHub 托管 CI 实跑。
+- 验证矩阵见 `plan.md`：普通 / ASan+UBSan / native OFF / tools ON / consumer 双形态 / 真机 HIL。
+
+Doc: `README.md`、`docs/driver_deployment.md`、`docs/usb3_vision_native_plan.md`、
+`docs/net_bootstrap.md`、`docs/driver_hikvision.md` 同批回写；`plan.md` / `tree.md` 同步。

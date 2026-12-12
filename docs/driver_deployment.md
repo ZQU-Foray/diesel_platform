@@ -316,6 +316,11 @@ cmake -S . -B build -DDIESEL_BUILD_DRIVER_HIKVISION=ON -DDIESEL_MVS_ROOT=/opt/MV
   规则且普通用户能打开相机的机器，本仓规则可以只留一份不装；权限仍不足时
   驱动侧 `usb3_permissions` 会给出含规则文件名、上述两条命令与当前权限位的
   修复提示；
+- **规则路径的两个变量**：`DIESEL_USB3_UDEV_RULE_DIR` 是配置期写入的编译宏
+  （`CMAKE_INSTALL_FULL_DATADIR/diesel/udev`，随 `-DCMAKE_INSTALL_PREFIX` 变化），
+  决定提示里展示的安装目录；运行时 `DIESEL_USB3_UDEV_RULE=<绝对路径>` 可覆盖
+  「规则文件在哪」的判定（只接受可读文件；未设置或不可读时依次回退到编译期
+  目录、源码树 `data/udev/`、`/usr/share/diesel/udev/`、`/usr/local/share/diesel/udev/`）；
 - GigE：巨帧 MTU ≥ 9014；`camera.packet_size = 0` 时驱动调
   `MV_CC_GetOptimalPacketSize` 自动取值，也可用 `camera.inter_packet_delay_us`
   显式给 `GevSCPD`；
@@ -327,11 +332,18 @@ cmake -S . -B build -DDIESEL_BUILD_DRIVER_HIKVISION=ON -DDIESEL_MVS_ROOT=/opt/MV
 - 一键自举：`diesel_hikvision_up --iface enp0s13f0u1 --bridge br-camera --frames 3`
   自动完成挂桥 → 主机地址（LLA 推导）→ 巨帧 MTU → 枚举 → 取帧；相机已是
   `br-camera` slave 且地址在位时跳过网络步骤（`--dry-run` 只打印计划）；
-- USB3 Vision 控制通道已由 `pref/usb3-vision-native` 分支落地（原生实现，
-  不依赖 MVS）：构建时 `DIESEL_HIKVISION_NATIVE_USB3=ON`（SDK 开启时默认）后，
-  `diesel_hikvision_up --transport usb3 --probe` 走 ABRM → manifest → GenICam 节点，
-  打印设备信息与控制通道状态后退出；`start()` 仍返回 `kNotSupported`
-  （GVSP 取流属 S4/S5，单开 PR）。USB3 相机不经过网桥。
+- USB3 Vision 控制通道已由 PR #33 落地（原生实现，不需要 MVS）：
+  `DIESEL_HIKVISION_NATIVE_USB3` 默认 `AUTO`，**只看 libusb-1.0 是否被 pkg-config
+  找到**（与 MVS SDK 开关无关）——找到即 ON，否则 OFF 并打印提示；显式 `=ON`
+  但缺 libusb 时 configure 直接 `FATAL_ERROR`。构建依赖：`zlib1g-dev`
+  （无条件，缺了 configure 失败）与 `libusb-1.0-0-dev`；原生通道用 pkg-config
+  探测 `libusb-1.0.pc`（libusb 的 autotools 安装产物），只有 CMake 而没有
+  pkg-config 的环境看不到它，AUTO 会退回 OFF；
+- `diesel_hikvision_up --transport usb3 --probe` 走 ABRM → GenCP 1.1 → manifest →
+  GenICam 节点，打印设备信息与控制通道状态后退出；`start()` 仍返回 `kNotSupported`
+  （GVSP 取流属 S4/S5，单开 PR）。USB3 相机不经过网桥；
+- 运行时回退：`DIESEL_HIKVISION_USB3_BACKEND=mvs` 让 USB3 交回 MVS 后端（默认不
+  设置 = 原生接管；值大小写不敏感），用于现场对照或 MVS 侧临时接管。
 
 ## 5. 部署检查清单
 

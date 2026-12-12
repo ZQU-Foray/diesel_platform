@@ -136,8 +136,11 @@ diesel_hikvision_up --iface enp0s13f0u1 --dry-run
   （IP / 安装姿态 / 主机端口 / PPS），写后 `query_internal_info` 读回校验；
 - `diesel_hikvision_up` 在 GigE 下先自举 `br-camera`、再枚举/选设备/取帧；
   相机保持链路本地地址（LLA）时按 RFC 3927 规划 `169.254.x/16`；
-- `diesel_hikvision_up --transport usb3` 目前只枚举设备并打印
-  `TODO: USB3 协议自举尚未完善`，USB3 Vision 控制通道留到后续单元；
+- `diesel_hikvision_up --transport usb3` 走原生 U3V 控制通道，不再经过网桥：
+  枚举 → open → ABRM（打印 model/serial）→ GenCP 1.1 → manifest/GenICam 节点读写；
+  加 `--probe` 时还会调用 `start()`，把「GVSP 取流未实现」的 S4 边界打印成可观察的
+  退出路径（`kNotSupported`，状态不进入 streaming），不需要 MVS SDK；
+  设 `DIESEL_HIKVISION_USB3_BACKEND=mvs` 可临时切回 MVS 后端；
 - 网络自举失败时工具给出明确退出码，不静默继续。
 
 ## 6. 测试
