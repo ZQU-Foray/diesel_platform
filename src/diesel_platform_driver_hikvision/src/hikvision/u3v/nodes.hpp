@@ -29,10 +29,10 @@ struct NodeAccessOptions {
     std::function<void(std::chrono::milliseconds)> sleep;
 };
 
-/// @brief Gain 寄存器 raw 与 dB 的换算系数，来源见 `.cpp` 的注释。
-double gain_raw_to_db(std::int64_t raw);
-/// @brief dB → Gain 寄存器 raw（四舍五入，不含钳位）。
-std::int64_t gain_db_to_raw(double db);
+/// @brief Gain 寄存器 raw → dB，斜率/偏移取自 @p node 的 XML 公式参数。
+double gain_raw_to_db(const NodeModel& node, std::int64_t raw);
+/// @brief dB → Gain 寄存器 raw（四舍五入，不含钳位），参数取自 @p node。
+std::int64_t gain_db_to_raw(const NodeModel& node, double db);
 
 /**
  * @brief 在 `FeatureModel` 之上执行按名字的节点读写。
@@ -109,8 +109,7 @@ class NodeAccess {
     Result<std::int64_t> read_unit_register(const NodeModel& node);
 
     Result<void> verify_integer(const NodeModel& node, std::int64_t expected);
-    Result<void> verify_bytes(const NodeModel& node,
-                              const std::vector<std::uint8_t>& expected);
+    Result<void> verify_bytes(const NodeModel& node, const std::vector<std::uint8_t>& expected);
 
     RegisterIo& io_;
     const FeatureModel& model_;

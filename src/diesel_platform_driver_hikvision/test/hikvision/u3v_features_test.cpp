@@ -249,6 +249,11 @@ TEST_F(u3vFeaturesTest, ModelsGainConversionAndClampRegisters) {
     EXPECT_EQ(gain->min_register_address, 0x310U);
     EXPECT_TRUE(gain->max_register_known);
     EXPECT_EQ(gain->max_register_address, 0x314U);
+    // 斜率/偏移必须来自 XML 公式与 GainValOffset 常量，而不是 .cpp 里的常数。
+    EXPECT_TRUE(gain->gain_params_known);
+    EXPECT_NEAR(gain->gain_slope, 0.0359, 1e-12);
+    EXPECT_NEAR(gain->gain_offset, 64.0, 1e-12);
+    EXPECT_TRUE(gain->conversion_error.empty());
 }
 
 TEST_F(u3vFeaturesTest, ModelsExposureTimeAsFloatOverInteger) {
@@ -269,6 +274,9 @@ TEST_F(u3vFeaturesTest, ModelsFrameRateWithFpsUnitAndMask) {
     EXPECT_TRUE(rate->scale_register_known);
     EXPECT_EQ(rate->scale_register_address, 0xA00U);
     EXPECT_EQ(rate->scale_register, "FpsUnit_Reg");
+    EXPECT_EQ(rate->scale_register_length, 4U);
+    EXPECT_FALSE(rate->frame_rate_fixed_scale_known);
+    EXPECT_TRUE(rate->conversion_error.empty());
     EXPECT_TRUE(rate->masked);
     EXPECT_EQ(rate->mask_lsb, 0);
     EXPECT_EQ(rate->mask_msb, 29);
@@ -318,8 +326,122 @@ TEST_F(u3vFeaturesTest, RejectsNonRegisterDescriptionRoot) {
     ASSERT_TRUE(document.ok()) << document.error().message;
     auto model_result = build_feature_model(document.value());
     EXPECT_FALSE(model_result.ok());
-    EXPECT_NE(model_result.error().message.find("RegisterDescription"),
-              std::string::npos);
+    EXPECT_NE(model_result.error().message.find("RegisterDescription"), std::string::npos);
+}
+
+namespace {
+
+std::string substitute(std::string text, const std::string& token, const std::string& value) {
+    std::size_t position = 0;
+    while ((position = text.find(token, position)) != std::string::npos) {
+        text.replace(position, token.size(), value);
+        position += value.size();
+    }
+    return text;
+}
+
+std::string make_gain_xml(const std::string& slope, const std::string& offset) {
+    std::string xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="GainCam">
+  <Converter Name="GainAbsVal_Float">
+    <pVariable Name="OFFSET">GainValOffset</pVariable>
+    <FormulaTo>FROM / @SLOPE@ + OFFSET</FormulaTo>
+    <FormulaFrom>(@SLOPE@ * (TO - OFFSET))</FormulaFrom>
+    <pValue>Gain_Int</pValue>
+  </Converter>
+  <Integer Name="GainValOffset"><Value>@OFFSET@</Value></Integer>
+  <Integer Name="Gain_Int"><pValue>GainAbsVal_Reg</pValue></Integer>
+  <IntReg Name="GainAbsVal_Reg">
+    <Address>0x300</Address><Length>4</Length><AccessMode>RW</AccessMode>
+  </IntReg>
+  <Float Name="Gain"><Unit>dB</Unit><ImposedAccessMode>RW</ImposedAccessMode>
+    <pValue>GainAbsVal_Float</pValue>
+  </Float>
+</RegisterDescription>)";
+    xml = substitute(std::move(xml), "@SLOPE@", slope);
+    return substitute(std::move(xml), "@OFFSET@", offset);
+}
+
+} // namespace
+
+TEST(u3vFeaturesFormulaTest, GainParametersFollowXmlFormula) {
+    auto document = parse_xml(make_gain_xml("0.1", "32"));
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    const NodeModel* gain = parsed.value().find("Gain");
+    ASSERT_NE(gain, nullptr);
+    EXPECT_EQ(gain->conversion, NodeConversion::kGainDecibel);
+    EXPECT_TRUE(gain->gain_params_known);
+    EXPECT_NEAR(gain->gain_slope, 0.1, 1e-12);
+    EXPECT_NEAR(gain->gain_offset, 32.0, 1e-12);
+}
+
+TEST(u3vFeaturesFormulaTest, GainWithoutFormulaIsFlaggedNotDefaulted) {
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="NoFormulaCam">
+  <IntReg Name="GainAbsVal_Reg">
+    <Address>0x300</Address><Length>4</Length><AccessMode>RW</AccessMode>
+  </IntReg>
+  <Float Name="Gain"><Unit>dB</Unit><ImposedAccessMode>RW</ImposedAccessMode>
+    <pValue>GainAbsVal_Reg</pValue>
+  </Float>
+</RegisterDescription>)";
+    auto document = parse_xml(xml);
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    const NodeModel* gain = parsed.value().find("Gain");
+    ASSERT_NE(gain, nullptr);
+    EXPECT_EQ(gain->conversion, NodeConversion::kNone);
+    EXPECT_FALSE(gain->gain_params_known);
+    EXPECT_FALSE(gain->conversion_error.empty());
+    ASSERT_FALSE(parsed.value().warnings.empty());
+    EXPECT_NE(parsed.value().warnings.front().find("Gain"), std::string::npos);
+}
+
+TEST(u3vFeaturesFormulaTest, FixedFrameRateScaleIsParsedFromFormula) {
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="FpsCam">
+  <Converter Name="FpsConv">
+    <FormulaTo>FROM * 1000</FormulaTo>
+    <FormulaFrom>TO / 1000</FormulaFrom>
+    <pValue>FpsReg</pValue>
+  </Converter>
+  <IntReg Name="FpsReg">
+    <Address>0x900</Address><Length>4</Length><AccessMode>RW</AccessMode><Sign>Unsigned</Sign>
+  </IntReg>
+  <Float Name="AcquisitionFrameRate">
+    <Unit>Fps</Unit><ImposedAccessMode>RW</ImposedAccessMode><pValue>FpsConv</pValue>
+  </Float>
+</RegisterDescription>)";
+    auto document = parse_xml(xml);
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    const NodeModel* rate = parsed.value().find("AcquisitionFrameRate");
+    ASSERT_NE(rate, nullptr);
+    EXPECT_EQ(rate->conversion, NodeConversion::kFrameRateHertz);
+    EXPECT_TRUE(rate->frame_rate_fixed_scale_known);
+    EXPECT_NEAR(rate->frame_rate_fixed_scale, 1000.0, 1e-12);
+    EXPECT_FALSE(rate->scale_register_known);
+}
+
+TEST(u3vFeaturesWarningTest, KeepsOverflowSummaryWhenMoreThanCapWarnings) {
+    std::string xml = R"(<?xml version="1.0" encoding="utf-8"?><RegisterDescription>
+  <IntReg Name="Keep"><Address>0x100</Address><Length>4</Length><AccessMode>RO</AccessMode></IntReg>)";
+    for (int index = 0; index < 70; ++index) {
+        // 有名字但缺 pValue 的节点，每个产生一条告警。
+        xml += "<Integer Name=\"W" + std::to_string(index) + "\"></Integer>";
+    }
+    xml += "</RegisterDescription>";
+    auto document = parse_xml(xml);
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    // 64 条正文 + 1 条溢出汇总；汇总不能被 std::move(warnings_) 覆盖掉。
+    ASSERT_EQ(parsed.value().warnings.size(), 65U);
+    EXPECT_NE(parsed.value().warnings.back().find("另有 6 条"), std::string::npos);
 }
 
 } // namespace

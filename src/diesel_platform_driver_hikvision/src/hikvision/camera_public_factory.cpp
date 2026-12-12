@@ -1,6 +1,7 @@
 #include "diesel/platform/driver/hikvision/camera.hpp"
 
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <new>
 #include <string>
@@ -21,15 +22,76 @@ namespace {
 
 using adapted::Transport;
 
+/// @brief 把一侧枚举结果转成可嵌进错误消息的短描述（保留失败侧来源）。
+std::string describe_enum_side(const Result<std::vector<DeviceDescriptor>>& result,
+                               std::string_view side) {
+    if (result.ok()) {
+        return std::string(side) + "：未发现设备";
+    }
+    return std::string(side) + "：枚举失败（" + result.error().message + "）";
+}
+
+} // namespace
+
+/**
+ * @brief 合并 USB3 与 GigE 两侧的枚举结果（`kAny` 语义，公开以便单测）。
+ *
+ * 语义（审计 P1-5）：
+ * - 任一侧有设备即成功，USB3 设备排在前面；
+ * - 只有一侧有设备、另一侧失败时，成功结果保留，同时把失败侧原因打到
+ *   stderr（Result 无法同时携带成功值和诊断，因此用日志留痕，不再静默丢弃）；
+ * - 两侧都没有设备时返回错误：错误码取第一个非 `kSdkUnavailable` 的真实
+ *   错误（USB3 优先）；两侧都是「未发现设备」或「SDK 未启用」时用
+ *   `kDeviceNotFound`；错误消息始终带 USB3/GigE 两侧来源。
+ */
+Result<std::vector<DeviceDescriptor>>
+merge_any_enumerations(Result<std::vector<DeviceDescriptor>> usb3,
+                       Result<std::vector<DeviceDescriptor>> gige) {
+    std::vector<DeviceDescriptor> merged;
+    if (usb3.ok()) {
+        merged.insert(merged.end(), std::make_move_iterator(usb3.value().begin()),
+                      std::make_move_iterator(usb3.value().end()));
+    }
+    if (gige.ok()) {
+        merged.insert(merged.end(), std::make_move_iterator(gige.value().begin()),
+                      std::make_move_iterator(gige.value().end()));
+    }
+    if (!merged.empty()) {
+        // 成功路径没有 message 字段：把失败侧原因写到 stderr，避免静默丢弃。
+        if (!usb3.ok()) {
+            std::fprintf(stderr, "[hikvision] kAny 枚举：USB3 侧失败：code=%d message=%s\n",
+                         static_cast<int>(usb3.error().code), usb3.error().message.c_str());
+        }
+        if (!gige.ok()) {
+            std::fprintf(stderr, "[hikvision] kAny 枚举：GigE 侧失败：code=%d message=%s\n",
+                         static_cast<int>(gige.error().code), gige.error().message.c_str());
+        }
+        return Result<std::vector<DeviceDescriptor>>::success(std::move(merged));
+    }
+
+    ErrorCode code = ErrorCode::kDeviceNotFound;
+    if (!usb3.ok() && usb3.error().code != ErrorCode::kSdkUnavailable) {
+        code = usb3.error().code;
+    } else if (!gige.ok() && gige.error().code != ErrorCode::kSdkUnavailable) {
+        code = gige.error().code;
+    }
+    const std::string message = "枚举完成但两侧都没有设备（" + describe_enum_side(usb3, "USB3") +
+                                "；" + describe_enum_side(gige, "GigE") + "）";
+    return Result<std::vector<DeviceDescriptor>>::failure(make_error(code, message));
+}
+
+namespace {
+
 /// @brief 分派句柄魔数（"DISP"），拒绝把后端原生句柄直接交给分派器。
 constexpr std::uint32_t kDispatchHandleMagic = 0x44495350U;
 
 /**
  * @brief 按 `DeviceDescriptor::transport` 把调用转发给 MVS 或原生 USB3 后端。
  *
- * 只有 `kUsb3` 会走原生后端；`kGigE`/`kAny` 保持原 MVS（或 stub）行为，
- * 因此接入原生后端不改变现有 GigE 路径。句柄里记住创建它的后端，
- * 后续所有操作都回到同一个后端，避免一个设备的 open/close 跨后端。
+ * `kUsb3` 只走原生后端；`kGigE` 只走 MVS（或 stub）；`kAny` 合并两侧枚举
+ * （见 `merge_any_enumerations`），但设备句柄仍按 `transport` 路由到唯一后端。
+ * 句柄里记住创建它的后端，后续所有操作都回到同一个后端，避免一个设备的
+ * open/close 跨后端。
  */
 class DispatchMvsApi final : public MvsApi {
   public:
@@ -42,26 +104,8 @@ class DispatchMvsApi final : public MvsApi {
             return (native_ != nullptr ? native_ : fallback_)->enumerate(transport);
         }
         if (transport == adapted::Transport::kAny && native_ != nullptr) {
-            auto usb3 = native_->enumerate(transport);
-            auto gige = fallback_->enumerate(transport);
-            if (usb3.ok() && gige.ok()) {
-                std::vector<DeviceDescriptor> merged = std::move(usb3.value());
-                merged.insert(merged.end(), std::make_move_iterator(gige.value().begin()),
-                              std::make_move_iterator(gige.value().end()));
-                return merged;
-            }
-            if (usb3.ok()) {
-                return usb3;
-            }
-            if (gige.ok()) {
-                return gige;
-            }
-            // 两边都失败时优先报非「SDK 未启用」的那个：USB3 有权限/硬件错误时
-            // 不能因为 MVS 是 stub 就把真实原因盖掉。
-            if (usb3.error().code != ErrorCode::kSdkUnavailable) {
-                return Result<std::vector<DeviceDescriptor>>(usb3.error());
-            }
-            return Result<std::vector<DeviceDescriptor>>(gige.error());
+            return merge_any_enumerations(native_->enumerate(transport),
+                                          fallback_->enumerate(transport));
         }
         return fallback_->enumerate(transport);
     }

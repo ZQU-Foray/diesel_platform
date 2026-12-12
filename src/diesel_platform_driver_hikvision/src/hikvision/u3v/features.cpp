@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -95,13 +96,12 @@ bool parse_u64(std::string_view text, std::uint64_t& out) {
         if (digit < 0 || digit >= base) {
             return false;
         }
-        if (value > (std::numeric_limits<std::uint64_t>::max() -
-                     static_cast<std::uint64_t>(digit)) /
-                        static_cast<std::uint64_t>(base)) {
+        if (value >
+            (std::numeric_limits<std::uint64_t>::max() - static_cast<std::uint64_t>(digit)) /
+                static_cast<std::uint64_t>(base)) {
             return false;
         }
-        value = value * static_cast<std::uint64_t>(base) +
-                static_cast<std::uint64_t>(digit);
+        value = value * static_cast<std::uint64_t>(base) + static_cast<std::uint64_t>(digit);
     }
     out = value;
     return true;
@@ -130,8 +130,7 @@ bool parse_i64(std::string_view text, std::int64_t& out) {
             out = -static_cast<std::int64_t>(magnitude);
         }
     } else {
-        if (magnitude >
-            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        if (magnitude > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
             return false;
         }
         out = static_cast<std::int64_t>(magnitude);
@@ -154,6 +153,137 @@ bool parse_double(std::string_view text, double& out) {
     return true;
 }
 
+/// @brief 去掉公式里的全部空白，便于按固定形态匹配。
+std::string strip_spaces(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char character : text) {
+        if (!std::isspace(static_cast<unsigned char>(character))) {
+            out.push_back(character);
+        }
+    }
+    return out;
+}
+
+/// @brief 从 @p position 起解析一个浮点字面量，返回结束位置。
+bool parse_double_at(std::string_view text, std::size_t position, double& out, std::size_t& end) {
+    if (position >= text.size()) {
+        return false;
+    }
+    const std::string copy(text.substr(position));
+    char* parsed_end = nullptr;
+    const double parsed = std::strtod(copy.c_str(), &parsed_end);
+    if (parsed_end == nullptr || parsed_end == copy.c_str()) {
+        return false;
+    }
+    end = position + static_cast<std::size_t>(parsed_end - copy.c_str());
+    out = parsed;
+    return true;
+}
+
+/**
+ * @brief 解析 GenICam Converter 的 Gain 公式，得到斜率。
+ *
+ * 设备实测形态（Hikrobot GainAbsVal_Float）：
+ * - `FormulaTo   = FROM / 0.0359 + OFFSET`
+ * - `FormulaFrom = (0.0359 * (TO - OFFSET))`
+ * 两条公式的斜率必须一致，否则返回 false；OFFSET 必须由 pVariable 绑定到常量。
+ */
+bool parse_gain_formula(std::string_view formula_to, std::string_view formula_from,
+                        std::string_view offset_alias, double& slope) {
+    const std::string to = strip_spaces(formula_to);
+    const std::string from = strip_spaces(formula_from);
+    const std::string prefix = "FROM/";
+    if (to.compare(0, prefix.size(), prefix) != 0) {
+        return false;
+    }
+    double slope_to = 0.0;
+    std::size_t end = 0;
+    if (!parse_double_at(to, prefix.size(), slope_to, end)) {
+        return false;
+    }
+    const std::string rest = to.substr(end);
+    if (offset_alias.empty()) {
+        if (!rest.empty()) {
+            return false;
+        }
+    } else if (rest != "+" + std::string(offset_alias)) {
+        return false;
+    }
+    std::string body = from;
+    if (body.size() >= 2 && body.front() == '(' && body.back() == ')') {
+        body = body.substr(1, body.size() - 2);
+    }
+    const std::size_t star = body.find('*');
+    if (star == std::string::npos) {
+        return false;
+    }
+    double slope_from = 0.0;
+    std::size_t factor_end = 0;
+    if (!parse_double_at(body, 0, slope_from, factor_end) || factor_end != star) {
+        return false;
+    }
+    std::string right = body.substr(star + 1);
+    if (right.size() >= 2 && right.front() == '(' && right.back() == ')') {
+        right = right.substr(1, right.size() - 2);
+    }
+    const std::string expected = offset_alias.empty() ? "TO" : "TO-" + std::string(offset_alias);
+    if (right != expected) {
+        return false;
+    }
+    if (!(slope_to > 0.0) || !(slope_from > 0.0)) {
+        return false;
+    }
+    const double tolerance = 1e-9 * std::max(std::fabs(slope_to), std::fabs(slope_from));
+    if (std::fabs(slope_to - slope_from) > tolerance) {
+        return false;
+    }
+    slope = slope_from;
+    return true;
+}
+
+/// @brief 匹配 `FormulaTo=FROM*VAR` 且 `FormulaFrom=TO/VAR` 的帧率形态。
+bool matches_frame_rate_variable(std::string_view formula_to, std::string_view formula_from,
+                                 std::string_view variable) {
+    const std::string to = strip_spaces(formula_to);
+    const std::string from = strip_spaces(formula_from);
+    const std::string name(variable);
+    return to == "FROM*" + name && from == "TO/" + name;
+}
+
+/**
+ * @brief 解析没有 pVariable 的固定比例帧率公式，如 `FROM * 1000` / `TO / 1000`。
+ *
+ * 审计 P1-3 指出不同机型可能用固定分母而不是 FpsUnit 寄存器；这里把比例
+ * 提取出来，避免退化成“直接把浮点值写进换算寄存器”。
+ */
+bool parse_fixed_frame_rate_formula(std::string_view formula_to, std::string_view formula_from,
+                                    double& scale) {
+    const std::string to = strip_spaces(formula_to);
+    const std::string from = strip_spaces(formula_from);
+    const std::string prefix = "FROM*";
+    if (to.compare(0, prefix.size(), prefix) != 0 || from.compare(0, 3, "TO/") != 0) {
+        return false;
+    }
+    double scale_to = 0.0;
+    double scale_from = 0.0;
+    std::size_t to_end = 0;
+    std::size_t from_end = 0;
+    if (!parse_double_at(to, prefix.size(), scale_to, to_end) || to_end != to.size() ||
+        !parse_double_at(from, 3, scale_from, from_end) || from_end != from.size()) {
+        return false;
+    }
+    if (!(scale_to > 0.0) || !(scale_from > 0.0)) {
+        return false;
+    }
+    const double tolerance = 1e-9 * std::max(std::fabs(scale_to), std::fabs(scale_from));
+    if (std::fabs(scale_to - scale_from) > tolerance) {
+        return false;
+    }
+    scale = scale_from;
+    return true;
+}
+
 /// 节点名在 Name 属性上（不是子元素），告警里统一用它，避免出现空名字。
 std::string element_name(const XmlElement& element) {
     const std::string* name = element.attribute("Name");
@@ -161,13 +291,13 @@ std::string element_name(const XmlElement& element) {
 }
 
 bool is_register_tag(std::string_view tag) {
-    return tag == "Register" || tag == "IntReg" || tag == "FloatReg" ||
-           tag == "StringReg" || tag == "MaskedIntReg" || tag == "StructReg";
+    return tag == "Register" || tag == "IntReg" || tag == "FloatReg" || tag == "StringReg" ||
+           tag == "MaskedIntReg" || tag == "StructReg";
 }
 
 bool is_feature_tag(std::string_view tag) {
-    return tag == "Integer" || tag == "Float" || tag == "Boolean" ||
-           tag == "Enumeration" || tag == "String" || tag == "Command";
+    return tag == "Integer" || tag == "Float" || tag == "Boolean" || tag == "Enumeration" ||
+           tag == "String" || tag == "Command";
 }
 
 bool is_converter_tag(std::string_view tag) {
@@ -210,8 +340,8 @@ std::string access_text(const XmlElement& element) {
 }
 
 struct RegisterInfo {
-    bool resolved = false;       ///< 至少找到了叶节点（寄存器或常量）。
-    bool constant = false;       ///< 叶节点是常量（<Value>），没有寄存器。
+    bool resolved = false; ///< 至少找到了叶节点（寄存器或常量）。
+    bool constant = false; ///< 叶节点是常量（<Value>），没有寄存器。
     std::int64_t constant_value = 0;
     bool address_known = false;
     std::uint64_t address = 0;
@@ -247,8 +377,7 @@ struct AddressPart {
  */
 class IntExpression {
   public:
-    IntExpression(std::string_view expression,
-                  const std::map<std::string, std::int64_t>& variables)
+    IntExpression(std::string_view expression, const std::map<std::string, std::int64_t>& variables)
         : expression_(expression), variables_(variables) {
     }
 
@@ -478,22 +607,20 @@ class IntExpression {
                     ++position_;
                 }
             } else {
-                while (position_ < expression_.size() &&
-                       expression_[position_] >= '0' && expression_[position_] <= '9') {
+                while (position_ < expression_.size() && expression_[position_] >= '0' &&
+                       expression_[position_] <= '9') {
                     ++position_;
                 }
             }
             std::uint64_t parsed = 0;
             if (!parse_u64(expression_.substr(begin, position_ - begin), parsed) ||
-                parsed > static_cast<std::uint64_t>(
-                             std::numeric_limits<std::int64_t>::max())) {
+                parsed > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
                 return fail("公式里的整数字面量非法");
             }
             value = static_cast<std::int64_t>(parsed);
             return true;
         }
-        if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') ||
-            first == '_') {
+        if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_') {
             const std::size_t begin = position_;
             while (position_ < expression_.size()) {
                 const char character = expression_[position_];
@@ -554,15 +681,15 @@ class ModelBuilder {
             model.nodes.push_back(std::move(node));
         }
 
+        // 先接管已收集的告警，再追加溢出汇总：反过来会把汇总覆盖掉（审计 P1-4）。
+        model.warnings = std::move(warnings_);
         if (warning_overflow_ > 0) {
             model.warnings.push_back("另有 " + std::to_string(warning_overflow_) +
                                      " 条解析告警未显示");
         }
-        model.warnings = std::move(warnings_);
         if (model.nodes.empty()) {
             return Result<FeatureModel>::failure(make_error(
-                ErrorCode::kInvalidArgument,
-                "XML 中没有可识别的 GenICam 节点，拒绝建立空模型"));
+                ErrorCode::kInvalidArgument, "XML 中没有可识别的 GenICam 节点，拒绝建立空模型"));
         }
         return Result<FeatureModel>::success(std::move(model));
     }
@@ -652,8 +779,7 @@ class ModelBuilder {
                     part.reason = "地址分量既没有 Value 也没有 pValue";
                 }
             }
-        } else if (element->name == "IntSwissKnife" ||
-                   element->name == "SwissKnife") {
+        } else if (element->name == "IntSwissKnife" || element->name == "SwissKnife") {
             std::int64_t result = 0;
             std::string error;
             if (evaluate_formula(*element, depth + 1, result, error)) {
@@ -701,8 +827,8 @@ class ModelBuilder {
         return part;
     }
 
-    bool evaluate_formula(const XmlElement& element, std::size_t depth,
-                          std::int64_t& result, std::string& error) {
+    bool evaluate_formula(const XmlElement& element, std::size_t depth, std::int64_t& result,
+                          std::string& error) {
         std::map<std::string, std::int64_t> variables;
         for (const XmlElement* variable : element.children_named("pVariable")) {
             std::string variable_name;
@@ -738,8 +864,8 @@ class ModelBuilder {
      *
      * 只用于地址公式变量与常量节点，不涉及寄存器读取。
      */
-    bool resolve_constant(const XmlElement* element, std::size_t depth,
-                          std::int64_t& result, std::string& error) {
+    bool resolve_constant(const XmlElement* element, std::size_t depth, std::int64_t& result,
+                          std::string& error) {
         if (element == nullptr) {
             error = "常量节点不存在";
             return false;
@@ -760,8 +886,7 @@ class ModelBuilder {
             if (!ok) {
                 error = "Value 无法解析：" + value_text;
             }
-        } else if (element->name == "IntSwissKnife" ||
-                   element->name == "SwissKnife") {
+        } else if (element->name == "IntSwissKnife" || element->name == "SwissKnife") {
             ok = evaluate_formula(*element, depth + 1, result, error);
         } else {
             const std::string target = element->child_text("pValue");
@@ -779,8 +904,7 @@ class ModelBuilder {
     /**
      * @brief 沿 pValue/转换器指针链解析到最终寄存器。
      */
-    bool resolve_register(const XmlElement* element, std::size_t depth,
-                          RegisterInfo& info) {
+    bool resolve_register(const XmlElement* element, std::size_t depth, RegisterInfo& info) {
         if (element == nullptr) {
             return false;
         }
@@ -827,8 +951,8 @@ class ModelBuilder {
                         }
                     }
                 } else {
-                    add_warning("节点 " + element_name(*element) +
-                                " 的 pValue 目标 " + target_name + " 无法解析");
+                    add_warning("节点 " + element_name(*element) + " 的 pValue 目标 " +
+                                target_name + " 无法解析");
                 }
             } else if (element->name == "Integer") {
                 // 注意：这里不能调用 resolve_constant(element)，因为当前元素已经在
@@ -843,17 +967,17 @@ class ModelBuilder {
                     info.terminal = name != nullptr ? *name : std::string();
                     ok = true;
                 } else {
-                    add_warning("常量节点 " + element_name(*element) +
-                                " 的 Value 无法解析：" + value_text);
+                    add_warning("常量节点 " + element_name(*element) + " 的 Value 无法解析：" +
+                                value_text);
                 }
             } else if (element->has_child("Address")) {
                 // 少数 XML 直接在 feature 上写 Address（String 常见）。
                 RegisterInfo leaf;
                 leaf.terminal = element_name(*element);
-                leaf.type = element->name == "String" ? RegisterType::kString
-                                                      : RegisterType::kInteger;
-                leaf.length = element->name == "String" ? kDefaultStringLength
-                                                       : kDefaultRegisterLength;
+                leaf.type =
+                    element->name == "String" ? RegisterType::kString : RegisterType::kInteger;
+                leaf.length =
+                    element->name == "String" ? kDefaultStringLength : kDefaultRegisterLength;
                 std::uint64_t address = 0;
                 if (parse_u64(element->child_text("Address"), address)) {
                     leaf.address = address;
@@ -871,8 +995,7 @@ class ModelBuilder {
     }
 
     /// 解析真正的寄存器元素（IntReg/FloatReg/StringReg/Register/MaskedIntReg）。
-    bool resolve_leaf_register(const XmlElement& element, std::size_t depth,
-                               RegisterInfo& info) {
+    bool resolve_leaf_register(const XmlElement& element, std::size_t depth, RegisterInfo& info) {
         const std::string* name = element.attribute("Name");
         info.resolved = true;
         info.terminal = name != nullptr ? *name : std::string();
@@ -933,16 +1056,14 @@ class ModelBuilder {
             if (!parts.empty()) {
                 address_known = true;
                 for (const XmlElement* part : parts) {
-                    AddressPart resolved =
-                        resolve_address_part(find_node(part->text), depth + 1);
+                    AddressPart resolved = resolve_address_part(find_node(part->text), depth + 1);
                     if (!resolved.known) {
                         address_known = false;
                         add_warning("寄存器 " + info.terminal + " 的地址分量无法解析：" +
                                     resolved.reason);
                         break;
                     }
-                    if (address > std::numeric_limits<std::uint64_t>::max() -
-                                      resolved.value) {
+                    if (address > std::numeric_limits<std::uint64_t>::max() - resolved.value) {
                         address_known = false;
                         add_warning("寄存器 " + info.terminal + " 的地址求和高出 64 位");
                         break;
@@ -962,8 +1083,8 @@ class ModelBuilder {
         if (!min_name.empty()) {
             info.min_register = min_name;
             RegisterInfo min_info;
-            if (resolve_register(find_node(min_name), depth + 1, min_info) &&
-                !min_info.constant && min_info.address_known) {
+            if (resolve_register(find_node(min_name), depth + 1, min_info) && !min_info.constant &&
+                min_info.address_known) {
                 info.has_min_register = true;
                 info.min_register_address = min_info.address;
             }
@@ -972,13 +1093,20 @@ class ModelBuilder {
         if (!max_name.empty()) {
             info.max_register = max_name;
             RegisterInfo max_info;
-            if (resolve_register(find_node(max_name), depth + 1, max_info) &&
-                !max_info.constant && max_info.address_known) {
+            if (resolve_register(find_node(max_name), depth + 1, max_info) && !max_info.constant &&
+                max_info.address_known) {
                 info.has_max_register = true;
                 info.max_register_address = max_info.address;
             }
         }
         return true;
+    }
+
+    /// @brief 记录“XML 声称需要换算但参数无法推导”，并告警（不得静默用默认值）。
+    void mark_conversion_missing(NodeModel& node, std::string reason) {
+        node.conversion = NodeConversion::kNone;
+        node.conversion_error = reason;
+        add_warning("节点 " + node.name + " 的换算参数无法从 XML 推导：" + reason);
     }
 
     /**
@@ -988,6 +1116,9 @@ class ModelBuilder {
      * `FormulaTo = FROM * FPSUNIT`、`FormulaFrom = TO / FPSUNIT`，
      * FPSUNIT 是 `pVariable` 指向的只读寄存器（FpsUnit_Reg）。
      * 因此 `register_raw = 帧率 × FpsUnit`，换算时必须在运行时读该寄存器。
+     *
+     * 机型也可能把比例写成常数（`FROM * 1000`）：此时把常数存进模型，
+     * 不再要求必须有 FpsUnit 寄存器；两种形态都不匹配时记录 conversion_error。
      */
     void detect_frame_rate_conversion(const XmlElement& element, NodeModel& node) {
         if (element.name != "Float") {
@@ -995,51 +1126,121 @@ class ModelBuilder {
         }
         const std::string converter_name = element.child_text("pValue");
         const XmlElement* converter = find_node(converter_name);
-        if (converter == nullptr || !is_converter_tag(converter->name)) {
-            return;
-        }
-        const auto variables = converter->children_named("pVariable");
-        if (variables.empty()) {
+        if (converter == nullptr || converter->name != "Converter") {
             return;
         }
         const std::string formula_to = converter->child_text("FormulaTo");
         const std::string formula_from = converter->child_text("FormulaFrom");
-        // Gain 的公式是 FROM / 0.0359、GainAbsVal_Float 的 FormulaFrom 带 '*'；
-        // 这里要求「正变换乘变量、反变换除变量」，只有 FpsUnit 这一类转换器符合。
-        if (formula_to.find('*') == std::string::npos ||
-            formula_from.find('/') == std::string::npos) {
+        const auto variables = converter->children_named("pVariable");
+        if (variables.empty()) {
+            // 固定比例形态只对帧率节点生效：ExposureTime 也有 `FROM * 1`
+            // 之类的单位换算，不能把它误当成帧率。
+            if (node.unit != "Fps") {
+                return;
+            }
+            double scale = 0.0;
+            if (parse_fixed_frame_rate_formula(formula_to, formula_from, scale)) {
+                node.conversion = NodeConversion::kFrameRateHertz;
+                node.frame_rate_fixed_scale_known = true;
+                node.frame_rate_fixed_scale = scale;
+                return;
+            }
+            if (node.unit == "Fps") {
+                mark_conversion_missing(
+                    node, "帧率转换器既没有 FpsUnit 变量，也不是 FROM*常数/TO/常数 形态");
+            }
             return;
         }
         for (const XmlElement* variable : variables) {
-            const std::string variable_name =
-                variable->attribute("Name") != nullptr
-                    ? *variable->attribute("Name")
-                    : std::string(trim_view(variable->text));
+            const std::string variable_name = variable->attribute("Name") != nullptr
+                                                  ? *variable->attribute("Name")
+                                                  : std::string(trim_view(variable->text));
             if (variable_name.empty() ||
-                formula_to.find(variable_name) == std::string::npos ||
-                formula_from.find(variable_name) == std::string::npos) {
+                !matches_frame_rate_variable(formula_to, formula_from, variable_name)) {
                 continue;
             }
-            const std::string register_name =
-                std::string(trim_view(variable->text));
+            const std::string register_name = std::string(trim_view(variable->text));
             RegisterInfo unit_info;
-            if (resolve_register(find_node(register_name), 0, unit_info) &&
-                !unit_info.constant && unit_info.address_known) {
-                node.conversion = NodeConversion::kFrameRateHertz;
-                node.scale_register = register_name;
-                node.scale_register_address = unit_info.address;
-                node.scale_register_known = true;
-                // 换算寄存器是只读的，借它有意义的长度做校验（FpsUnit_Reg 实测 4 B）。
-                if (unit_info.length != 4) {
-                    node.scale_register_known = false;
-                }
-                return;
+            if (!resolve_register(find_node(register_name), 0, unit_info) || unit_info.constant ||
+                !unit_info.address_known) {
+                continue;
             }
+            const bool length_ok = unit_info.length == 1 || unit_info.length == 2 ||
+                                   unit_info.length == 4 || unit_info.length == 8;
+            if (!length_ok) {
+                continue;
+            }
+            node.conversion = NodeConversion::kFrameRateHertz;
+            node.scale_register = register_name;
+            node.scale_register_address = unit_info.address;
+            node.scale_register_length = unit_info.length;
+            node.scale_register_known = true;
+            return;
+        }
+        if (node.unit == "Fps") {
+            mark_conversion_missing(node, "帧率转换器的 FpsUnit 变量未绑定到可解析的整数寄存器");
         }
     }
 
-    bool fill_common(const XmlElement& element, const RegisterInfo& info,
-                     NodeModel& node) {
+    /**
+     * @brief 从 XML 的 Gain Converter 推导 dB ↔ raw 换算参数。
+     *
+     * 设备实测：`GainAbsVal_Float` 的 FormulaTo=`FROM / 0.0359 + OFFSET`、
+     * FormulaFrom=`0.0359 * (TO - OFFSET)`，OFFSET 由 pVariable 指向常量
+     * `GainValOffset=64`。这里把斜率与偏移都存进模型，`NodeAccess` 只使用模型
+     * 参数，不再写死 0.0359/64；公式缺失时记录 conversion_error 并告警。
+     */
+    void detect_gain_conversion(const XmlElement& element, NodeModel& node) {
+        if (element.name != "Float") {
+            return;
+        }
+        const bool scaled_integer_gain =
+            node.unit == "dB" && node.register_type == RegisterType::kInteger;
+        const std::string converter_name = element.child_text("pValue");
+        const XmlElement* converter = find_node(converter_name);
+        if (converter == nullptr || converter->name != "Converter") {
+            if (scaled_integer_gain) {
+                mark_conversion_missing(node, "Unit=dB 的整数寄存器节点没有 Converter 公式");
+            }
+            return;
+        }
+        const std::string formula_to = converter->child_text("FormulaTo");
+        const std::string formula_from = converter->child_text("FormulaFrom");
+        std::string offset_alias;
+        std::string offset_target;
+        for (const XmlElement* variable : converter->children_named("pVariable")) {
+            if (variable->attribute("Name") != nullptr &&
+                *variable->attribute("Name") == "OFFSET") {
+                offset_alias = "OFFSET";
+                offset_target = std::string(trim_view(variable->text));
+            }
+        }
+        double slope = 0.0;
+        if (!parse_gain_formula(formula_to, formula_from, offset_alias, slope)) {
+            if (scaled_integer_gain) {
+                mark_conversion_missing(
+                    node, "FormulaTo/FormulaFrom 不是 FROM/斜率+OFFSET 与 斜率*(TO-OFFSET)");
+            }
+            return;
+        }
+        double offset = 0.0;
+        if (!offset_alias.empty()) {
+            RegisterInfo offset_info;
+            const XmlElement* offset_node = find_node(offset_target);
+            if (offset_node == nullptr || !resolve_register(offset_node, 0, offset_info) ||
+                !offset_info.constant) {
+                mark_conversion_missing(node, "OFFSET 变量 " + offset_target + " 不是常量");
+                return;
+            }
+            offset = static_cast<double>(offset_info.constant_value);
+        }
+        node.conversion = NodeConversion::kGainDecibel;
+        node.gain_params_known = true;
+        node.gain_slope = slope;
+        node.gain_offset = offset;
+    }
+
+    bool fill_common(const XmlElement& element, const RegisterInfo& info, NodeModel& node) {
         if (info.resolved) {
             node.address_known = info.address_known;
             node.address = info.address;
@@ -1123,10 +1324,7 @@ class ModelBuilder {
         } else if (element.name == "Float") {
             node.kind = NodeKind::kFloat;
             fill_common(element, info, node);
-            // 来源：设备 XML 的 GainAbsVal_Float（FormulaTo = FROM/0.0359 + 64）。
-            if (node.unit == "dB") {
-                node.conversion = NodeConversion::kGainDecibel;
-            }
+            detect_gain_conversion(element, node);
             detect_frame_rate_conversion(element, node);
         } else if (element.name == "Boolean") {
             node.kind = NodeKind::kBoolean;
@@ -1196,8 +1394,7 @@ class ModelBuilder {
             return false;
         }
 
-        if (!resolved && !is_register_tag(element.name) &&
-            element.name != "Command") {
+        if (!resolved && !is_register_tag(element.name) && element.name != "Command") {
             // 保留节点，但明确标记不可用；NodeAccess 会返回可读错误。
             node.readable = false;
             node.writable = false;
@@ -1217,9 +1414,9 @@ class ModelBuilder {
 
 Result<FeatureModel> build_feature_model(const XmlElement& root) {
     if (root.name != "RegisterDescription") {
-        return Result<FeatureModel>::failure(make_error(
-            ErrorCode::kInvalidArgument,
-            "XML 根元素是 <" + root.name + ">，不是 GenICam 的 <RegisterDescription>"));
+        return Result<FeatureModel>::failure(
+            make_error(ErrorCode::kInvalidArgument,
+                       "XML 根元素是 <" + root.name + ">，不是 GenICam 的 <RegisterDescription>"));
     }
     ModelBuilder builder(root);
     return builder.build();

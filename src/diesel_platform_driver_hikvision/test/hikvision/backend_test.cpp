@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "diesel/platform/driver/hikvision/camera.hpp"
+#include "hikvision/mvs_api.hpp"
 
 namespace diesel::platform::driver::hikvision {
 namespace {
@@ -55,4 +56,86 @@ TEST(HikvisionBackend, PublicFactoryReportsSdkUnavailable) {
 #endif
 
 } // namespace
+
+namespace detail {
+
+/// 被测函数在 camera_public_factory.cpp，测试只依赖公开的 Result 语义。
+Result<std::vector<DeviceDescriptor>>
+merge_any_enumerations(Result<std::vector<DeviceDescriptor>> usb3,
+                       Result<std::vector<DeviceDescriptor>> gige);
+
+namespace {
+
+Result<std::vector<DeviceDescriptor>> no_devices() {
+    return Result<std::vector<DeviceDescriptor>>::success(std::vector<DeviceDescriptor>{});
+}
+
+Result<std::vector<DeviceDescriptor>> one_device() {
+    DeviceDescriptor device;
+    device.transport = adapted::Transport::kUsb3;
+    device.serial = "USB3-TEST";
+    return Result<std::vector<DeviceDescriptor>>::success(std::vector<DeviceDescriptor>{device});
+}
+
+TEST(HikvisionAnyEnumeration, KeepsUsb3ErrorWhenGigeHasNoDevices) {
+    auto merged = merge_any_enumerations(Result<std::vector<DeviceDescriptor>>::failure(make_error(
+                                             ErrorCode::kPermissionDenied, "USB3 无权限访问设备")),
+                                         no_devices());
+    ASSERT_FALSE(merged.ok());
+    EXPECT_EQ(merged.error().code, ErrorCode::kPermissionDenied);
+    EXPECT_NE(merged.error().message.find("USB3"), std::string::npos);
+    EXPECT_NE(merged.error().message.find("无权限"), std::string::npos);
+    EXPECT_NE(merged.error().message.find("GigE"), std::string::npos);
+}
+
+TEST(HikvisionAnyEnumeration, BothEmptyIsDeviceNotFound) {
+    auto merged = merge_any_enumerations(no_devices(), no_devices());
+    ASSERT_FALSE(merged.ok());
+    EXPECT_EQ(merged.error().code, ErrorCode::kDeviceNotFound);
+    EXPECT_NE(merged.error().message.find("USB3"), std::string::npos);
+    EXPECT_NE(merged.error().message.find("GigE"), std::string::npos);
+}
+
+TEST(HikvisionAnyEnumeration, EmptyUsb3AndSdkUnavailableGigeIsDeviceNotFound) {
+    auto merged = merge_any_enumerations(
+        no_devices(), Result<std::vector<DeviceDescriptor>>::failure(
+                          make_error(ErrorCode::kSdkUnavailable, "MVS SDK 未启用")));
+    ASSERT_FALSE(merged.ok());
+    EXPECT_EQ(merged.error().code, ErrorCode::kDeviceNotFound);
+    EXPECT_NE(merged.error().message.find("MVS SDK 未启用"), std::string::npos);
+}
+
+TEST(HikvisionAnyEnumeration, KeepsDevicesWhenOtherSideFails) {
+    auto merged = merge_any_enumerations(
+        one_device(), Result<std::vector<DeviceDescriptor>>::failure(
+                          make_error(ErrorCode::kSdkUnavailable, "MVS SDK 未启用")));
+    ASSERT_TRUE(merged.ok()) << merged.error().message;
+    ASSERT_EQ(merged.value().size(), 1U);
+    EXPECT_EQ(merged.value().front().serial, "USB3-TEST");
+}
+
+} // namespace
+} // namespace detail
+
+#if DIESEL_HIKVISION_HAS_NATIVE_USB3 && !DIESEL_DRIVER_HIKVISION_HAS_SDK
+/**
+ * @brief `kAny` 在 USB3 为空（或 serial 不匹配）时不再退化成「MVS SDK 未启用」。
+ *
+ * 原测试把传输固定成 `kGigE` 钉住 stub 契约；这里补上 native 开启后的新语义：
+ * 默认 `kAny` 会枚举 USB3，没有匹配相机时直接 `kDeviceNotFound`。用不存在的
+ * serial 触发，避免单测真的打开现场相机。
+ */
+TEST(HikvisionBackend, PublicFactoryAnyReportsDeviceNotFound) {
+    auto config = make_config();
+    config.selector.transport = adapted::Transport::kAny;
+    config.selector.serial = "NO-SUCH-SERIAL-0000";
+    auto camera = make_camera(config);
+
+    ASSERT_TRUE(camera.ok()) << camera.error().message;
+    const auto status = camera.value()->open();
+    ASSERT_FALSE(status.ok());
+    EXPECT_EQ(status.error().code, ErrorCode::kDeviceNotFound);
+}
+#endif
+
 } // namespace diesel::platform::driver::hikvision

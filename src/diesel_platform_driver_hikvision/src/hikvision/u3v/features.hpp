@@ -41,8 +41,8 @@ enum class NodeConversion {
 
 /// @brief 枚举项（名字 ↔ 整数值）。
 struct EnumEntry {
-    std::string name;          ///< 枚举名，如 `BayerRG8`。
-    std::int64_t value = 0;    ///< 枚举值，如 0x01080009。
+    std::string name;       ///< 枚举名，如 `BayerRG8`。
+    std::int64_t value = 0; ///< 枚举值，如 0x01080009。
 };
 
 /**
@@ -52,22 +52,22 @@ struct EnumEntry {
  * 换算方式。运行时的值由 `NodeAccess` 通过 `RegisterIo` 读写。
  */
 struct NodeModel {
-    std::string name;          ///< 节点名（唯一键）。
-    std::string display_name;  ///< DisplayName，缺省等于 name。
-    std::string unit;          ///< Unit，如 `dB`、`us`。
-    std::string description;   ///< Description/ToolTip，仅用于诊断。
+    std::string name;         ///< 节点名（唯一键）。
+    std::string display_name; ///< DisplayName，缺省等于 name。
+    std::string unit;         ///< Unit，如 `dB`、`us`。
+    std::string description;  ///< Description/ToolTip，仅用于诊断。
 
     NodeKind kind = NodeKind::kInteger;
     RegisterType register_type = RegisterType::kInteger;
     NodeConversion conversion = NodeConversion::kNone;
 
-    bool readable = true;      ///< AccessMode 允许读。
-    bool writable = false;     ///< AccessMode 允许写。
-    bool address_known = false; ///< 地址是否已静态解析出来。
-    std::uint64_t address = 0; ///< 最终寄存器地址。
-    std::uint32_t length = 4;  ///< 最终寄存器长度（字节）。
-    bool is_signed = false;    ///< 整数寄存器的符号性。
-    bool big_endian = false;   ///< 寄存器字节序（U3V 设备通常是小端）。
+    bool readable = true;          ///< AccessMode 允许读。
+    bool writable = false;         ///< AccessMode 允许写。
+    bool address_known = false;    ///< 地址是否已静态解析出来。
+    std::uint64_t address = 0;     ///< 最终寄存器地址。
+    std::uint32_t length = 4;      ///< 最终寄存器长度（字节）。
+    bool is_signed = false;        ///< 整数寄存器的符号性。
+    bool big_endian = false;       ///< 寄存器字节序（U3V 设备通常是小端）。
     std::string terminal_register; ///< 指针链尽头的寄存器节点名，便于诊断。
 
     /// @brief MaskedIntReg 的位段（LSB..MSB）；普通寄存器 masked=false。
@@ -98,7 +98,25 @@ struct NodeModel {
     /// @brief 帧率换算用的 FpsUnit 寄存器（仅 kFrameRateHertz 有意义）。
     std::string scale_register;
     std::uint64_t scale_register_address = 0;
+    std::uint32_t scale_register_length = 0;
     bool scale_register_known = false;
+
+    /// @brief 帧率换算的固定比例（XML 公式里没有 pVariable 时，如 `FROM * 1000`）。
+    bool frame_rate_fixed_scale_known = false;
+    double frame_rate_fixed_scale = 0.0;
+
+    /// @brief Gain 换算参数（kGainDecibel 专用）：dB = gain_slope × (raw - gain_offset)。
+    bool gain_params_known = false;
+    double gain_slope = 0.0;
+    double gain_offset = 0.0;
+
+    /**
+     * @brief XML 声称需要换算、但公式参数无法静态推导时的原因。
+     *
+     * 非空时 `NodeAccess` 的读/写直接返回 kNotSupported，避免把原始码值
+     * 静默当成物理量返回（P1-3：不得用默认常数兜底）。
+     */
+    std::string conversion_error;
 
     /// @brief `<CommandValue>`（命令节点专用）。
     std::int64_t command_value = 1;
@@ -113,9 +131,9 @@ struct NodeModel {
 
 /// @brief 由一份 GenICam XML 建立的节点模型集合。
 struct FeatureModel {
-    std::vector<NodeModel> nodes;   ///< 节点表，按 XML 文档顺序。
+    std::vector<NodeModel> nodes;      ///< 节点表，按 XML 文档顺序。
     std::vector<std::string> warnings; ///< 解析告警（地址无法静态解析等），有上限。
-    std::string device_model;       ///< DeviceModelName 常量（若 XML 提供）。
+    std::string device_model;          ///< DeviceModelName 常量（若 XML 提供）。
 
     /// @brief 按名字查找节点，不存在返回 nullptr。
     const NodeModel* find(std::string_view name) const;

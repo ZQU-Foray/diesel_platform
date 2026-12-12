@@ -102,16 +102,15 @@ const char kNodesXml[] = R"(<?xml version="1.0" encoding="utf-8"?>
 
 class FakeRegisterIo : public RegisterIo {
   public:
-    Result<std::vector<std::uint8_t>> read(std::uint64_t address,
-                                           std::size_t size) override {
+    Result<std::vector<std::uint8_t>> read(std::uint64_t address, std::size_t size) override {
         std::vector<std::uint8_t> output;
         output.reserve(size);
         for (std::size_t index = 0; index < size; ++index) {
             const auto found = memory.find(address + index);
             if (found == memory.end()) {
-                return Result<std::vector<std::uint8_t>>::failure(make_error(
-                    ErrorCode::kInternal,
-                    "伪寄存器未初始化：0x" + std::to_string(address + index)));
+                return Result<std::vector<std::uint8_t>>::failure(
+                    make_error(ErrorCode::kInternal,
+                               "伪寄存器未初始化：0x" + std::to_string(address + index)));
             }
             output.push_back(found->second);
         }
@@ -119,8 +118,7 @@ class FakeRegisterIo : public RegisterIo {
         return Result<std::vector<std::uint8_t>>::success(std::move(output));
     }
 
-    Result<void> write(std::uint64_t address, const std::uint8_t* data,
-                       std::size_t size) override {
+    Result<void> write(std::uint64_t address, const std::uint8_t* data, std::size_t size) override {
         ++write_count;
         if (ignore_writes) {
             return Result<void>::success();
@@ -141,8 +139,7 @@ class FakeRegisterIo : public RegisterIo {
     std::uint32_t get_u32(std::uint64_t address) const {
         std::uint32_t value = 0;
         for (int index = 0; index < 4; ++index) {
-            const auto found =
-                memory.find(address + static_cast<std::uint64_t>(index));
+            const auto found = memory.find(address + static_cast<std::uint64_t>(index));
             if (found != memory.end()) {
                 value |= static_cast<std::uint32_t>(found->second) << (8 * index);
             }
@@ -231,11 +228,11 @@ TEST_F(u3vNodesTest, RejectsWrongTypeInsteadOfReinterpretingBits) {
 TEST_F(u3vNodesTest, ConvertsGainBetweenDbAndRaw) {
     auto initial = access->read_float("Gain");
     ASSERT_TRUE(initial.ok()) << initial.error().message;
-    EXPECT_NEAR(initial.value(), gain_raw_to_db(2844), 1e-9);
+    EXPECT_NEAR(initial.value(), gain_raw_to_db(*model.find("Gain"), 2844), 1e-9);
     EXPECT_NEAR(initial.value(), 99.802, 0.001);
 
     ASSERT_TRUE(access->write_float("Gain", 36.0).ok());
-    const std::int64_t expected_raw = gain_db_to_raw(36.0);
+    const std::int64_t expected_raw = gain_db_to_raw(*model.find("Gain"), 36.0);
     EXPECT_EQ(static_cast<std::int64_t>(io.get_u32(0x300)), expected_raw);
 
     auto roundtrip = access->read_float("Gain");
@@ -248,7 +245,7 @@ TEST_F(u3vNodesTest, ClampsGainToDeviceRange) {
     EXPECT_EQ(io.get_u32(0x300), 4095U);
     auto clamped = access->read_float("Gain");
     ASSERT_TRUE(clamped.ok()) << clamped.error().message;
-    EXPECT_NEAR(clamped.value(), gain_raw_to_db(4095), 1e-9);
+    EXPECT_NEAR(clamped.value(), gain_raw_to_db(*model.find("Gain"), 4095), 1e-9);
 
     ASSERT_TRUE(access->write_float("Gain", -1000.0).ok());
     EXPECT_EQ(io.get_u32(0x300), 64U);
@@ -361,6 +358,161 @@ TEST_F(u3vNodesTest, ReadbackTimeoutIsBoundedByRounds) {
     const int reads_after_write = 3; // fake 的 read 调用没有直接计数，用写次数间接确认只写一次
     EXPECT_EQ(io.write_count, 1);
     (void)reads_after_write;
+}
+
+namespace {
+
+/// @brief 生成一个带可调 Gain 公式参数的 XML（斜率/偏移都从公式与常量节点来）。
+std::string make_gain_xml(const std::string& slope, const std::string& offset) {
+    std::string xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="GainCam">
+  <Converter Name="GainAbsVal_Float">
+    <pVariable Name="OFFSET">GainValOffset</pVariable>
+    <FormulaTo>FROM / @SLOPE@ + OFFSET</FormulaTo>
+    <FormulaFrom>(@SLOPE@ * (TO - OFFSET))</FormulaFrom>
+    <pValue>Gain_Int</pValue>
+  </Converter>
+  <Integer Name="GainValOffset"><Value>@OFFSET@</Value></Integer>
+  <Integer Name="Gain_Int"><pValue>GainAbsVal_Reg</pValue></Integer>
+  <IntReg Name="GainAbsVal_Reg">
+    <Address>0x300</Address><Length>4</Length><AccessMode>RW</AccessMode>
+  </IntReg>
+  <Float Name="Gain">
+    <DisplayName>Gain</DisplayName><Unit>dB</Unit>
+    <ImposedAccessMode>RW</ImposedAccessMode><pValue>GainAbsVal_Float</pValue>
+  </Float>
+</RegisterDescription>)";
+    const std::string slope_token = "@SLOPE@";
+    const std::string offset_token = "@OFFSET@";
+    std::size_t position = 0;
+    while ((position = xml.find(slope_token, position)) != std::string::npos) {
+        xml.replace(position, slope_token.size(), slope);
+        position += slope.size();
+    }
+    position = 0;
+    while ((position = xml.find(offset_token, position)) != std::string::npos) {
+        xml.replace(position, offset_token.size(), offset);
+        position += offset.size();
+    }
+    return xml;
+}
+
+/// @brief 生成固定比例帧率 XML（没有 FpsUnit 寄存器，比例写在公式里）。
+std::string make_fixed_fps_xml(const std::string& scale) {
+    std::string xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="FpsCam">
+  <Converter Name="FpsConv">
+    <FormulaTo>FROM * @SCALE@</FormulaTo>
+    <FormulaFrom>TO / @SCALE@</FormulaFrom>
+    <pValue>FpsReg</pValue>
+  </Converter>
+  <IntReg Name="FpsReg">
+    <Address>0x900</Address><Length>4</Length><AccessMode>RW</AccessMode><Sign>Unsigned</Sign>
+  </IntReg>
+  <Float Name="AcquisitionFrameRate">
+    <DisplayName>Frame Rate</DisplayName><Unit>Fps</Unit>
+    <ImposedAccessMode>RW</ImposedAccessMode><pValue>FpsConv</pValue>
+  </Float>
+</RegisterDescription>)";
+    const std::string token = "@SCALE@";
+    std::size_t position = 0;
+    while ((position = xml.find(token, position)) != std::string::npos) {
+        xml.replace(position, token.size(), scale);
+        position += scale.size();
+    }
+    return xml;
+}
+
+} // namespace
+
+TEST(u3vNodesGainFormulaTest, UsesSlopeAndOffsetFromXmlInsteadOfConstants) {
+    auto document = parse_xml(make_gain_xml("0.1", "32"));
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    const FeatureModel& model = parsed.value();
+    const NodeModel* gain = model.find("Gain");
+    ASSERT_NE(gain, nullptr);
+    ASSERT_TRUE(gain->gain_params_known);
+    EXPECT_NEAR(gain->gain_slope, 0.1, 1e-12);
+    EXPECT_NEAR(gain->gain_offset, 32.0, 1e-12);
+
+    FakeRegisterIo io;
+    io.put_u32(0x300, 100);
+    NodeAccessOptions options;
+    options.readback_rounds = 3;
+    options.readback_interval = std::chrono::milliseconds(0);
+    options.readback_timeout = std::chrono::milliseconds(20);
+    options.sleep = [](std::chrono::milliseconds) {};
+    NodeAccess access(io, model, options);
+
+    auto db = access.read_float("Gain");
+    ASSERT_TRUE(db.ok()) << db.error().message;
+    EXPECT_NEAR(db.value(), 6.8, 1e-9); // 0.1 × (100 - 32)，不是 0.0359 的换算
+
+    ASSERT_TRUE(access.write_float("Gain", 3.8).ok());
+    EXPECT_EQ(io.get_u32(0x300), 70U); // round(3.8 / 0.1 + 32)
+}
+
+TEST(u3vNodesGainFormulaTest, MissingFormulaReturnsUnsupportedNotRawValue) {
+    const char* xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="NoFormulaCam">
+  <IntReg Name="GainAbsVal_Reg">
+    <Address>0x300</Address><Length>4</Length><AccessMode>RW</AccessMode>
+  </IntReg>
+  <Float Name="Gain">
+    <Unit>dB</Unit><ImposedAccessMode>RW</ImposedAccessMode><pValue>GainAbsVal_Reg</pValue>
+  </Float>
+</RegisterDescription>)";
+    auto document = parse_xml(xml);
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    const NodeModel* gain = parsed.value().find("Gain");
+    ASSERT_NE(gain, nullptr);
+    EXPECT_EQ(gain->conversion, NodeConversion::kNone);
+    EXPECT_FALSE(gain->conversion_error.empty());
+    EXPECT_FALSE(parsed.value().warnings.empty());
+
+    FakeRegisterIo io;
+    io.put_u32(0x300, 100);
+    NodeAccessOptions options;
+    options.readback_rounds = 3;
+    options.sleep = [](std::chrono::milliseconds) {};
+    NodeAccess access(io, parsed.value(), options);
+    auto read = access.read_float("Gain");
+    EXPECT_FALSE(read.ok());
+    EXPECT_EQ(read.error().code, ErrorCode::kNotSupported);
+    EXPECT_NE(read.error().message.find("换算"), std::string::npos);
+    auto write = access.write_float("Gain", 10.0);
+    EXPECT_FALSE(write.ok());
+    EXPECT_EQ(write.error().code, ErrorCode::kNotSupported);
+}
+
+TEST(u3vNodesFrameRateFormulaTest, FixedScaleComesFromFormula) {
+    auto document = parse_xml(make_fixed_fps_xml("1000"));
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    auto parsed = build_feature_model(document.value());
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    const NodeModel* rate = parsed.value().find("AcquisitionFrameRate");
+    ASSERT_NE(rate, nullptr);
+    ASSERT_TRUE(rate->frame_rate_fixed_scale_known);
+    EXPECT_NEAR(rate->frame_rate_fixed_scale, 1000.0, 1e-12);
+    EXPECT_FALSE(rate->scale_register_known);
+
+    FakeRegisterIo io;
+    io.put_u32(0x900, 25000);
+    NodeAccessOptions options;
+    options.readback_rounds = 3;
+    options.sleep = [](std::chrono::milliseconds) {};
+    NodeAccess access(io, parsed.value(), options);
+
+    auto fps = access.read_float("AcquisitionFrameRate");
+    ASSERT_TRUE(fps.ok()) << fps.error().message;
+    EXPECT_NEAR(fps.value(), 25.0, 1e-12);
+
+    ASSERT_TRUE(access.write_float("AcquisitionFrameRate", 30.0).ok());
+    EXPECT_EQ(io.get_u32(0x900), 30000U);
 }
 
 } // namespace
