@@ -1054,3 +1054,91 @@ Consequence:
   仅在雷达不回话时触发。
 - 新增 core 测试文件 `test/livox/control_await_test.cpp`（T1–T6 + 两条注册表契约用例），
   SDK 关闭时也执行。
+
+---
+
+## Decision
+
+Date: 2026-12-12
+
+Context: 组织仓 `ZQU-Foray/.github` 的 #26（2026-12-11T09:25Z 合并）删除了 4 个单仓专用
+reusable workflow：`ci-cxx-cmake` / `ci-cxx-sdk` / `ci-check-dir-layout` /
+`ci-check-layer-gate`。`dev` 的 `.github/workflows/ci.yml` 仍 `uses` 这四个文件，
+而 `uses` 的解析发生在 workflow 启动之前——引用不存在的 reusable workflow 会让**整个
+workflow** `startup_failure`，连原本正常的 `lint-python` / `cxx` 也拿不到结论。
+`main` 上 PR #30 已把这 4 处 `uses` 删掉，workflow 能启动了，但四类检查随之消失。
+
+Decision: 把这四类门禁**收回到本仓内联**（`cxx-cmake`、`cxx-sdk-hikvision`、
+`cxx-sdk-livox`、`check-dir-layout`、`check-layer-gate`）。其中目录规范与依赖方向的判定
+逻辑落到 `scripts/ci/check-dir-layout.sh` 与 `scripts/ci/check-layer-gate.sh`，
+`ci.yml` 只负责调用；两个脚本都带 `--self-test` 负例自检，CI 作业**先跑自检、再跑真实校验**。
+公共门禁（`lint-python` / `test-python` / `cxx` / `ros2`）继续走组织仓剩余的 4 个
+reusable workflow，不复制进本仓。
+
+Reason:
+- `startup_failure` 是 workflow 级失败：它不会把已有检查跑红，而是让所有检查一起消失。
+  用「删引用」修它只能换来一个没有门槛的绿，所以必须同时把检查补回来。
+- 这四类检查依赖本仓的布局知识（`src/<包名>` 树、`.diesel-layer` 的层号、两个驱动包的
+  SDK 组合与探测口径）。把它们继续放在组织仓，等于让组织仓维护一份只对本仓成立的规则；
+  org #26 的删除与「公共门禁集中、单仓专用门禁下沉」的边界一致，不应逆向恢复。
+- 内联后规则与本仓目录约定同仓演化：改布局时同一个 PR 里改脚本即可，不需要跨仓 PR +
+  等组织仓发版，也不会再出现「组织仓删了/改了、本仓 CI 静默失效」这种跨仓耦合故障。
+- 判定逻辑放进脚本而不是 `run:` 内联，是为了能在本地原样重放
+  （`bash scripts/ci/check-dir-layout.sh`）——CI 与本地同源，且能被 `--self-test` 覆盖。
+- `--self-test` 针对的是门禁脚本自身的退化风险：脚本随仓演化，若有人把 glob 或正则写错，
+  真实校验会**恒绿**而没人发现。自检在临时目录造最小结构、注入一次已知违规，并要求脚本
+  对违规返回非零；「注入违规后仍然绿」本身就让自检失败。这等于给门禁脚本加了单测。
+
+Alternatives:
+- 恢复组织仓的 4 个 reusable workflow：与 org #26 的决策相反，且本仓无权要求组织仓为
+  单个仓的布局保留专用模板。
+- 只删 4 处 `uses`（`main` 上 #30 的做法）：workflow 不再 `startup_failure`，但四类检查
+  彻底消失——用删检查换来绿，与 Issue #29 的目标相反。
+- 判定继续写在 `ci.yml` 的 `run:` 里：无法本地重放、无法自检、每次改规则都要靠推 CI 验证。
+
+Rejected:
+- 用 `continue-on-error` / `if: false` / 注释掉步骤让作业「绿」：检查在名义上存在、实际
+  不再拦截，比删掉更糟。
+- 引入 action 市场的第三方目录规范 action：新增依赖，且无法表达本仓 `.diesel-layer` 规则。
+
+Consequence:
+- 本仓 `ci.yml` 从「纯 caller」变成「caller + 5 个内联作业」，这 5 个作业由本仓维护；
+  组织仓只剩 `ci-cxx` / `ci-lint-python` / `ci-ros2` / `ci-test-python` 四个通用模板。
+- 新增 `scripts/ci/` 两个脚本（只用 bash + git + grep + cmake/ctest），无第三方依赖。
+- `check-dir-layout` / `check-layer-gate` 各多一步自检（数秒），换来「门禁脚本自身不会
+  静默失效」的长期保证。
+- 内联的 `cxx-cmake` 保留「仓库里有 `CMakeLists.txt` 但 `src/` 下一个已知包都没探测到
+  就报错」的口径：探测路径写错时作业必须红，不得以「跳过」姿态通过。
+
+---
+
+## Decision
+
+Date: 2026-12-12
+
+Context: `dev` 的 `cxx` 作业里 `lint-c` 用固定版本的 `clang-format` 跑
+`--dry-run --Werror`，当前在 25 个入库 C/C++ 文件上报违规（`core` 的 link/net/hal 实现与
+测试、两个驱动的实现与 mock）。格式门禁是契约，不能靠放宽配置或加白名单绕过。
+
+Decision: 用与 CI 相同的 23.1.5 对**只报违规的 25 个文件**执行 `clang-format -i`，
+收敛到 `.clang-format` 声明的风格；不动任何逻辑，不做与格式无关的重构。改完
+`git ls-files -z -- '*.c' '*.h' '*.cc' '*.cpp' '*.hpp' | xargs -0 -r clang-format --dry-run --Werror`
+必须 exit 0。
+
+Reason:
+- 门禁已经在 CI 上拦截合并，红着只是把成本推给下一个 PR；一次性收敛后新增代码只需遵守
+  同一份 `.clang-format`。
+- 只改报违规的文件（而不是全仓 `clang-format -i`），把 diff 限制在门禁实际要求的范围内，
+  review 时能确认「改动全部来自 clang-format」。
+
+Alternatives:
+- 在 `.clang-format` 里放宽规则（例如 `ColumnLimit: 0`）让存量通过：等于把风格契约改成
+  「现状」，后续无法再约束新代码。
+- 给存量文件加 `// clang-format off`：把违规固化进源码，且新代码照抄会继续违规。
+
+Rejected:
+- 借格式修复顺带改逻辑或重命名：混合 diff 无法 review，也无法用「重新格式化应幂等」验证。
+
+Consequence:
+- 25 个文件的 diff 全为格式（换行/缩进/对齐/同块 include 排序），`git diff -w` 后剩余差异
+  只来自被合并或拆分的行；`cxx-cmake` 作业的构建与 ctest 覆盖编译层回归。
