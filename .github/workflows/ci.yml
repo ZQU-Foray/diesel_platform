@@ -2,7 +2,8 @@
 # 单仓专用检查（dir-layout、layer-gate、cxx-cmake、cxx-sdk）已按 org #26 回收到仓内：
 # 组织仓删除 ci-cxx-cmake / ci-cxx-sdk / ci-check-dir-layout / ci-check-layer-gate 之后，
 # 本文件必须自带这些作业的实现，否则 workflow 级 startup_failure。
-# 公共门禁改组织仓；下面 4 个内联作业直接改本文件。
+# 公共门禁改组织仓；下面 4 个内联作业直接改本文件，
+# 其中 dir-layout / layer-gate 的判定逻辑在 scripts/ci/ 下（带负例自检）。
 
 name: CI
 
@@ -67,7 +68,7 @@ jobs:
           # 只有仓里确实一个包都没有（模板意义上的空仓）才跳过。
           found=false
           pkg_count=0
-          for pkg in diesel_platform_core diesel_platform_driver_livox diesel_platform_driver_hikvision; do
+          for pkg in diesel_platform_core diesel_platform_exchange diesel_platform_driver_livox diesel_platform_driver_hikvision; do
             if [ -f "src/$pkg/CMakeLists.txt" ]; then
               found=true
               pkg_count=$((pkg_count + 1))
@@ -100,7 +101,7 @@ jobs:
           set -euo pipefail
           PREFIX="$PWD/build/cmake-prefix"
 
-          # 核心包：core + hal + net + link 一次构建/测试/安装。
+          # 核心包：core + adapted + net + link 一次构建/测试/安装。
           # 驱动包 find_package(diesel_platform_core)，故必须先 install 到 PREFIX。
           if [ -f src/diesel_platform_core/CMakeLists.txt ]; then
             cmake -S src/diesel_platform_core -B build/platform \
@@ -113,8 +114,12 @@ jobs:
             cmake --install build/platform
           fi
 
-          # 驱动包：SDK 默认 OFF，逐个探测；不存在则跳过
-          for pkg in diesel_platform_driver_livox diesel_platform_driver_hikvision; do
+          # 驱动包：SDK 默认 OFF，逐个探测；不存在则跳过。
+          # exchange 也在这个循环里编（纯 C++ 形态）：它是独立包、带 ipc 单测，
+          # 不编等于这些单测在无 ROS 环境零覆盖 —— ros2 作业只 colcon build 不跑
+          # ctest，且那里 WITH_ROS=ON 会把 rclcpp 拉进来。这里显式 OFF 是闸门：
+          # rclcpp 一旦渗进无 ROS 作业，configure 就会因为找不到 rclcpp 而失败。
+          for pkg in diesel_platform_exchange diesel_platform_driver_livox diesel_platform_driver_hikvision; do
             if [ ! -f "src/$pkg/CMakeLists.txt" ]; then
               echo "跳过 $pkg（尚未落地）"
               continue
@@ -124,6 +129,7 @@ jobs:
               -DCMAKE_INSTALL_PREFIX="$PREFIX" \
               -DCMAKE_PREFIX_PATH="$PREFIX" \
               -DDIESEL_PLATFORM_BUILD_TESTS=ON \
+              -DDIESEL_PLATFORM_WITH_ROS=OFF \
               -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
               -DDIESEL_BUILD_DRIVER_LIVOX=OFF
             cmake --build "build/$pkg" -j"$(nproc)"
@@ -226,6 +232,12 @@ jobs:
           CORE_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_tests
           BACKEND_TESTS=build/hikvision-on/diesel_platform_driver_hikvision_backend_tests
 
+          # 二进制必须真实存在。ldd 的失败被 `|| true` 吞掉时，下面的 grep 会「查不到」，
+          # core 侧断言就退化成静默放行；显式断言存在，杜绝空路径上的恒绿。
+          for b in "$CORE_TESTS" "$BACKEND_TESTS"; do
+            [ -x "$b" ] || { echo "缺少测试二进制：$b" >&2; exit 1; }
+          done
+
           # 契约：只有 backend 测试链接 MVS，core 测试保持零 SDK 依赖。
           if grep -qi 'MvCameraControl' <<< "$(ldd "$CORE_TESTS" 2>/dev/null || true)"; then
             echo "core 测试不应链接 MVS SDK" >&2
@@ -240,6 +252,7 @@ jobs:
             echo "安装导出包含构建机绝对 SDK 路径" >&2
             exit 1
           fi
+          echo "边界断言通过：core 测试零 MVS 依赖，backend 测试链接 MVS，导出无构建机绝对路径"
 
   cxx-sdk-livox:
     runs-on: ubuntu-22.04
@@ -345,8 +358,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # 把 SDK 的 lib 显式放进 ld 搜索路径：下面既断言「该链的链上了」，
+          # 也断言「没有解析不到的依赖」，两条都要求 ld 能找到 PREBUILT SDK。
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/livox-sdk2-prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           CORE_TESTS=build/livox-on/diesel_platform_driver_livox_tests
           BACKEND_TESTS=build/livox-on/diesel_platform_driver_livox_backend_tests
+
+          # 二进制必须真实存在。ldd 的失败被 `|| true` 吞掉时，下面的 grep 会「查不到」，
+          # core 侧断言就退化成静默放行；显式断言存在，杜绝空路径上的恒绿。
+          for b in "$CORE_TESTS" "$BACKEND_TESTS"; do
+            [ -x "$b" ] || { echo "缺少测试二进制：$b" >&2; exit 1; }
+            # ldd 打印 "not found" = 链接期通过、运行期缺库：ctest 可能因进程
+            # 起不来而假绿，必须当成失败。
+            if ldd "$b" 2>/dev/null | grep -q 'not found'; then
+              echo "存在未解析的共享库依赖：$b" >&2
+              ldd "$b" | grep 'not found' >&2
+              exit 1
+            fi
+          done
 
           if grep -q 'livox_lidar_sdk' <<< "$(ldd "$CORE_TESTS" 2>/dev/null || true)"; then
             echo "core 测试不应链接 Livox SDK" >&2
@@ -362,6 +391,7 @@ jobs:
             echo "安装导出包含构建机绝对 SDK 路径" >&2
             exit 1
           fi
+          echo "边界断言通过：core 测试不链 Livox SDK，backend 测试链接 Livox SDK，导出无构建机绝对路径"
 
   ros2:
     uses: ZQU-Foray/.github/.github/workflows/ci-ros2.yml@main
@@ -381,6 +411,7 @@ jobs:
           -DDIESEL_BUILD_DRIVER_LIVOX=OFF
 
   # 内联自组织仓 ci-check-dir-layout 工作流的 platform 规则集（org #26 已删除该可复用工作流）。
+  # 判定逻辑在 scripts/ci/check-dir-layout.sh；第一步先跑负例自检，保证「故意违规必须红」。
   check-dir-layout:
     runs-on: ubuntu-latest
     steps:
@@ -388,51 +419,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: 门禁自检（注入违规必须判红）
+        shell: bash
+        run: bash scripts/ci/check-dir-layout.sh --self-test
+
       - name: 校验目录规范
         shell: bash
-        run: |
-          fail=0
-
-          # 1) 仓根不得平铺 ROS 包
-          for pkg in */package.xml; do
-            [ -e "$pkg" ] || continue
-            echo "::error::$(dirname "$pkg") 是包但不在 src/ 下"
-            fail=1
-          done
-
-          # 2) src/ 下包名与目录名一致、包内不得有 tools/、工程包须有 include 与 test
-          #    只判定带 package.xml 的目录：colcon 只把这类目录当包，src/ 下的
-          #    其它条目（`.cache/`、脚本包之外的散文件目录）本来就不是包，
-          #    要求它们有 package.xml 会让作业对合规仓库误红。
-          for dir in src/*/; do
-            [ -d "$dir" ] || continue
-            name="${dir%/}"; name="${name##*/}"
-            [ -f "$dir/package.xml" ] || continue
-            declared="$(sed -n 's:.*<name>[[:space:]]*\([^<]*\)[[:space:]]*</name>.*:\1:p' "$dir/package.xml" | head -1)"
-            if [ "$declared" != "$name" ]; then
-              echo "::error::$dir 的包名「$declared」与目录名「$name」不一致"
-              fail=1
-            fi
-            if [ -d "$dir/tools" ]; then
-              echo "::error::$dir 存在 tools/，C++ 可执行小工具应放 apps/"
-              fail=1
-            fi
-            case "$name" in
-              *_tools|*_bringup) ;;
-              *)
-                [ -d "$dir/include" ] || { echo "::error::$dir 缺少 include/"; fail=1; }
-                [ -d "$dir/test" ]    || { echo "::error::$dir 缺少 test/"; fail=1; }
-                ;;
-            esac
-          done
-
-          if [ "$fail" -ne 0 ]; then
-            echo "目录规范校验失败，规则见 tree.md「命名规则」"
-            exit 1
-          fi
-          echo "目录规范校验通过"
+        run: bash scripts/ci/check-dir-layout.sh
 
   # 内联自组织仓 ci-check-layer-gate 工作流（org #26 已删除该可复用工作流）。
+  # 判定逻辑在 scripts/ci/check-layer-gate.sh；第一步先跑负例自检。
   check-layer-gate:
     runs-on: ubuntu-latest
     steps:
@@ -440,112 +436,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: 门禁自检（注入违规必须判红）
+        shell: bash
+        run: bash scripts/ci/check-layer-gate.sh --self-test
+
       - name: 校验依赖方向
         shell: bash
-        run: |
-          set -euo pipefail
-
-          # 组织层号词表（与 repository_structure.md §6.5 一致）：
-          #   A=算法 · B=行为 · C=控制 · D=驱动 · M=管理 · X=部署 · L=执行 · R=装配根
-          # 只认识 L/X/M/D/C/B/A 七类可校验层；R（装配根）与 META 不参与
-          # 层号比较，出现即判配置错误（-1）。
-          layer_rank() {
-            case "$1" in
-              L*) echo 2 ;;
-              X*) echo 3 ;;
-              M*) echo 4 ;;
-              D*) echo 5 ;;
-              C*) echo 6 ;;
-              B*) echo 7 ;;
-              A*) echo 8 ;;
-              *) echo -1 ;;
-            esac
-          }
-
-          if [ ! -f .diesel-layer ]; then
-            echo "::error::缺少 .diesel-layer（tree.md 要求每个仓声明所属层）"
-            exit 1
-          fi
-
-          declared="$(sed -n 's/^layer:[[:space:]]*\([^[:space:]#]*\).*/\1/p' .diesel-layer | head -1)"
-          [ -n "$declared" ] || { echo "::error::.diesel-layer 缺少 layer: 行"; exit 1; }
-          rank="$(layer_rank "$declared")"
-          if [ "$rank" -le 0 ]; then
-            echo "::error::.diesel-layer 的 layer=$declared 不是可校验的层号（只接受 A/B/C/D/M/X/L 系列）"
-            exit 1
-          fi
-          echo "本仓声明层：$declared（rank=$rank）"
-
-          fail=0
-          # 收集比本仓更高层的仓名：A 层在前，故从最高层往下枚举到 rank+1。
-          higher=()
-          # 层前缀自高到低：A B C D M X L
-          for cls in A B C D M X L; do
-            cls_rank="$(layer_rank "$cls")"
-            [ "$cls_rank" -gt "$rank" ] && higher+=("$cls")
-          done
-          if [ "${#higher[@]}" -eq 0 ]; then
-            echo "本仓已是最高可校验层，无需校验更高层依赖"
-          fi
-
-          # 依赖的匹配串：各仓名一律 diesel_<名字>，故用层前缀匹配仓名主干。
-          forbidden=()
-          for cls in "${higher[@]}"; do
-            case "$cls" in
-              A) forbidden+=('diesel_alg') ;;
-              B) forbidden+=('diesel_behav') ;;
-              C) forbidden+=('diesel_control') ;;
-              D) forbidden+=('diesel_navig' 'diesel_driver') ;;
-              M) forbidden+=('diesel_map' 'diesel_manage') ;;
-              X) forbidden+=('diesel_deploy' 'diesel_sim') ;;
-              L) forbidden+=('diesel_robots') ;;
-            esac
-          done
-          # 装配根永远不可依赖（含 diesel_robots 及其别名 foray_robots）。
-          forbidden+=('diesel_robots' 'foray_robots')
-
-          echo "禁止依赖的仓名主干：${forbidden[*]}"
-
-          # 1) 源码 include：只认自研仓的 include 路径，第三方与系统头不在此列。
-          hits_file="$(mktemp)"
-          : > "$hits_file"
-          for pat in "${forbidden[@]}"; do
-            # 源码目录只扫本仓认领的源码根，避免把 .dsh-tmp/ 等本地目录算进来。
-            grep -rInE "#[[:space:]]*include[[:space:]]*[<\"]$pat" \
-              --include='*.h' --include='*.hpp' --include='*.c' --include='*.cc' --include='*.cpp' \
-              src apps 2>/dev/null >> "$hits_file" || true
-          done
-          if [ -s "$hits_file" ]; then
-            while IFS= read -r line; do echo "::error::源码依赖了更高层仓：$line"; done < "$hits_file"
-            fail=1
-          fi
-
-          # 2) CMake 依赖：find_package / FetchContent / ExternalProject 引用他仓。
-          cmake_hits="$(mktemp)"
-          : > "$cmake_hits"
-          for pat in "${forbidden[@]}"; do
-            grep -rInE "^[^#]*(find_package|FetchContent_Declare|ExternalProject_Add)\([[:space:]]*$pat" \
-              --include='CMakeLists.txt' --include='*.cmake' \
-              . 2>/dev/null | grep -v '^./.dsh-tmp/' >> "$cmake_hits" || true
-          done
-          if [ -s "$cmake_hits" ]; then
-            while IFS= read -r line; do echo "::error::CMake 依赖了更高层仓：$line"; done < "$cmake_hits"
-            fail=1
-          fi
-
-          # 3) 声明可解析：depends_on_layers 里的层号必须属于组织词表
-          #    （只校验格式，不校验高低——见本作业顶部说明）。
-          deps="$(sed -n 's/^depends_on_layers:[[:space:]]*\[\(.*\)\].*/\1/p' .diesel-layer | head -1)"
-          for dep in $(echo "$deps" | tr ',' ' '); do
-            dep_rank="$(layer_rank "$dep")"
-            if [ "$dep_rank" -le 0 ]; then
-              echo "::error::depends_on_layers 含无法识别的层号：$dep"
-              fail=1
-            fi
-          done
-
-          if [ "$fail" -ne 0 ]; then
-            echo "依赖方向校验失败，规则见 foray_docs/repository_structure.md §6.5"
-            exit 1
-          fi
-          echo "依赖方向校验通过：$declared 未依赖任何更高层或装配根"
+        run: bash scripts/ci/check-layer-gate.sh

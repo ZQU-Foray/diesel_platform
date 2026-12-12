@@ -271,6 +271,20 @@
       序号配对、`FramePool::dropped()` 修正读者持有期漏计
 - [ ] 配置栈后续：参数序列/数组类型、`supported_keys()` 配置期比对（`camera-config --check`，
       当前只提供 `bind_camera_tuning`，比对工具另立条目）
+- [x] 2026-12-12：CI 门禁回收到仓内（Issue #29）。组织仓 #26 删除了 `ci-cxx-cmake` /
+      `ci-cxx-sdk` / `ci-check-dir-layout` / `ci-check-layer-gate` 四个 reusable workflow，
+      `dev` 的 `ci.yml` 因残留 4 处 `uses` 会整体 `startup_failure`；本 PR 去掉这 4 处引用，
+      改为仓内作业 `cxx-cmake` / `cxx-sdk-hikvision` / `cxx-sdk-livox` / `check-dir-layout` /
+      `check-layer-gate`。目录规范与依赖方向的判定逻辑落到 `scripts/ci/check-dir-layout.sh`、
+      `scripts/ci/check-layer-gate.sh`，两者带 `--self-test` 负例自检，CI 作业先自检再校验，
+      把「故意违规必须红」固化成长期门禁。同时用 clang-format 23.1.5 收敛 25 个文件的存量
+      格式（`lint-c` 恢复绿）。决策留痕：decision.md「2026-12-12 门禁回收到仓内」。
+
+- [x] 2026-12-12：`dev` 合入三层分支（给 PR #18 解冲突）。`ci.yml` 以 `dev`（#32）为基线，
+      保留门禁的脚本化实现与负例自检，再把三层布局适配重新落上去：`ros2` 保持
+      `-DDIESEL_PLATFORM_WITH_ROS=ON`；`cxx-cmake` 恢复 `diesel_platform_exchange` 的探测
+      与构建，并以 `WITH_ROS=OFF` 跑 ipc 单测（`739c9a1` 内联实现时漏掉，`3e2e399` 曾加过）。
+      决策留痕：decision.md「2026-12-12 合并 dev 到三层分支」。
 
 ### M15 交付物（三层重构：Exchange / Hardware Adapted / Lower Driver，Issue #17）
 
