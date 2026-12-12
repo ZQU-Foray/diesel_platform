@@ -289,11 +289,16 @@ std::string usb3_rule_path() {
     }
 
     const std::string file_name(kUsb3UdevRuleName);
-    const std::array<std::string, 5> candidates = {
+    // 安装前缀在配置期确定（colcon 下不是 /usr/local），提示必须指向真实位置。
+#ifdef DIESEL_USB3_UDEV_RULE_DIR
+    const std::string installed_dir(DIESEL_USB3_UDEV_RULE_DIR);
+#else
+    const std::string installed_dir("/usr/local/share/diesel/udev");
+#endif
+    const std::array<std::string, 4> candidates = {
+        installed_dir + "/" + file_name,
         "data/udev/" + file_name,
-        "/usr/local/share/diesel/udev/" + file_name,
         "/usr/share/diesel/udev/" + file_name,
-        "/opt/diesel/share/diesel/udev/" + file_name,
         "/usr/local/share/diesel/udev/" + file_name,
     };
     for (const std::string& candidate : candidates) {
@@ -301,7 +306,7 @@ std::string usb3_rule_path() {
             return candidate;
         }
     }
-    return "/usr/local/share/diesel/udev/" + file_name;
+    return installed_dir + "/" + file_name;
 }
 
 Error append_usb3_permission_hint(Error error, std::string_view device_node) {

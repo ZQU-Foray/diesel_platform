@@ -160,6 +160,11 @@ else()
     target_compile_definitions(diesel_hikvision_backend_objects
         PRIVATE DIESEL_HIKVISION_HAS_NATIVE_USB3=0)
 endif()
+# udev 规则的安装目录在配置期确定，供错误提示里的“规则在哪”指向真实安装位置
+# （colcon 前缀不是 /usr/local，硬编码会让提示指错）。见 native_mvs_api.cpp。
+target_compile_definitions(diesel_hikvision_backend_objects PRIVATE
+    DIESEL_USB3_UDEV_RULE_DIR="${CMAKE_INSTALL_FULL_DATADIR}/diesel/udev")
+
 if(DIESEL_BUILD_DRIVER_HIKVISION)
     target_link_libraries(diesel_hikvision_backend_objects PRIVATE MVS::MvCameraControl)
 endif()
