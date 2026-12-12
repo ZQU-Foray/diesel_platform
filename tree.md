@@ -119,10 +119,18 @@
 │       │   ├── camera_up.cpp    一键自举：挂桥 + 地址 + MTU + 取帧健康确认
 │       │   └── viewer.cpp/.hpp  SDL2 预览窗口（8 位 Mono/Bayer → RGB24）
 │       └── test/hikvision/      mock 单测（生命周期/映射/时间戳/地址规划/后端能力）
+├── scripts/
+│   └── ci/                      仓内 CI 门禁脚本（ci.yml 只负责调用）
+│       ├── check-dir-layout.sh  目录规范：包位置/包名/`tools/`/`include`+`test`
+│       └── check-layer-gate.sh  依赖方向：.diesel-layer 层号与更高层仓引用
 └── .github/
     └── workflows/
-        └── ci.yml               组织 CI 模板 + 目录规范 lint
+        └── ci.yml               组织 CI 模板调用 + 仓内四类门禁作业
 ```
+
+> `scripts/ci/*.sh` 都带 `--self-test`：在临时目录造最小结构并注入一次违规，断言脚本
+> 对违规返回非零。CI 里 `check-dir-layout` / `check-layer-gate` 两个作业先跑自检再跑真实
+> 校验，把「故意违规必须红」固化成长期门禁。
 
 > L2 HAL（同包 `hal` target）已落地；`link` target 的 USB CDC 与候选 RoboLink 编解码、主机链路
 > 已离线全绿（尚无装配程序，未与 MCU 固件联调）。v0.2 协议对齐后测试数据在
@@ -140,6 +148,8 @@
 | `src/diesel_platform_driver_livox/` | L2 传感器驱动（HAL 插件） | 只依赖 `diesel_platform::hal` / `::net` |
 | `src/diesel_platform_driver_hikvision/` | L2 传感器驱动（HAL 插件） | 只依赖 `diesel_platform::hal` / `::net` |
 | `docs/` | 设计文档 | — |
+| `scripts/ci/` | 仓内 CI 门禁脚本：目录规范、依赖方向；均带 `--self-test` 负例自检 | 只用 bash + git + grep；不引入第三方依赖 |
+| `.github/workflows/ci.yml` | CI 入口：公共门禁走组织仓可复用工作流，单仓专用门禁在本仓内联 | 不得引用组织仓已删除的 reusable workflow；作业不得以「跳过」掩盖探测失败 |
 | `.diesel-layer` | 声明 `layer: L1`、`depends_on_layers: [X2]` | CI 校验依赖方向 |
 
 ## 命名规则

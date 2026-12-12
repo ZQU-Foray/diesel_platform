@@ -265,6 +265,14 @@
       序号配对、`FramePool::dropped()` 修正读者持有期漏计
 - [ ] 配置栈后续：参数序列/数组类型、`supported_keys()` 配置期比对（`camera-config --check`，
       当前只提供 `bind_camera_tuning`，比对工具另立条目）
+- [x] 2026-12-12：CI 门禁回收到仓内（Issue #29）。组织仓 #26 删除了 `ci-cxx-cmake` /
+      `ci-cxx-sdk` / `ci-check-dir-layout` / `ci-check-layer-gate` 四个 reusable workflow，
+      `dev` 的 `ci.yml` 因残留 4 处 `uses` 会整体 `startup_failure`；本 PR 去掉这 4 处引用，
+      改为仓内作业 `cxx-cmake` / `cxx-sdk-hikvision` / `cxx-sdk-livox` / `check-dir-layout` /
+      `check-layer-gate`。目录规范与依赖方向的判定逻辑落到 `scripts/ci/check-dir-layout.sh`、
+      `scripts/ci/check-layer-gate.sh`，两者带 `--self-test` 负例自检，CI 作业先自检再校验，
+      把「故意违规必须红」固化成长期门禁。同时用 clang-format 23.1.5 收敛 25 个文件的存量
+      格式（`lint-c` 恢复绿）。决策留痕：decision.md「2026-12-12 门禁回收到仓内」。
 
 ## 测试计数口径
 
