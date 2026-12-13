@@ -441,6 +441,95 @@ int bootstrap_network(const Options& options) {
 }
 
 /// @brief USB3 路径：原生 U3V 控制通道打开、打印 info、应用配置，并按需验证 start() 边界。
+/// @brief 起流 → 按 `--frames` 收帧 → 停流，GigE 与 USB3 两条路径共用。
+///
+/// 只负责取流阶段：相机必须已经 `open()`，函数返回时调用方仍需 `close()`。
+/// 返回 0 表示收到目标帧数，`kExitNoFrames` 表示相机没出图，`kExitDriver` 表示驱动报错。
+int grab_frames(Camera& camera, const Options& options) {
+    auto status = camera.start();
+    if (!status.ok()) {
+        std::fprintf(stderr, "启动取流失败: %s (code=%s)\n", status.error().message.c_str(),
+                     diesel::platform::to_string(status.error().code));
+        return kExitDriver;
+    }
+    const auto frames_wanted = static_cast<std::uint64_t>(options.frames);
+    std::uint64_t received = 0;
+    std::uint64_t read_timeouts = 0;
+    std::uint32_t consecutive_timeouts = 0;
+    const std::int64_t loop_begin_ns = steady_now_ns();
+    std::int64_t first_stamp_ns = 0;
+    std::int64_t last_stamp_ns = 0;
+    std::uint32_t last_width = 0;
+    std::uint32_t last_height = 0;
+    bool read_failed = false;
+
+    while (frames_wanted == 0U || received < frames_wanted) {
+        FrameLease<ImageFrame> lease;
+        status = camera.read(lease, Duration::from_milliseconds(options.timeout_ms));
+        if (!status.ok()) {
+            if (status.error().code == ErrorCode::kTimeout ||
+                status.error().code == ErrorCode::kNoData) {
+                ++read_timeouts;
+                ++consecutive_timeouts;
+                // 按目标帧数给同样的超时预算：连续 frames 次读超时说明相机没有出图。
+                if (frames_wanted != 0U && consecutive_timeouts >= frames_wanted) {
+                    std::fprintf(stderr, "连续 %u 次读超时，相机没有出图\n", consecutive_timeouts);
+                    read_failed = true;
+                    break;
+                }
+                continue;
+            }
+            std::fprintf(stderr, "读帧失败: %s (code=%s)\n", status.error().message.c_str(),
+                         diesel::platform::to_string(status.error().code));
+            read_failed = true;
+            break;
+        }
+        if (!lease) {
+            continue;
+        }
+
+        const ImageFrame& frame = *lease;
+        ++received;
+        consecutive_timeouts = 0;
+        if (received == 1U) {
+            first_stamp_ns = frame.stamp.nanoseconds_since_epoch();
+        }
+        last_stamp_ns = frame.stamp.nanoseconds_since_epoch();
+        last_width = frame.width;
+        last_height = frame.height;
+        std::printf("帧 %llu: %ux%u stride=%u seq=%llu dev_no=%u sync=%s\n",
+                    static_cast<unsigned long long>(received), frame.width, frame.height,
+                    frame.stride, static_cast<unsigned long long>(frame.sequence),
+                    frame.device_frame_number, diesel::platform::adapted::to_string(frame.sync));
+    }
+
+    if (received > 1U && first_stamp_ns != 0 && last_stamp_ns > first_stamp_ns) {
+        const double span_s = static_cast<double>(last_stamp_ns - first_stamp_ns) / 1e9;
+        std::printf("平均帧率: %.2f Hz（%llu 帧 / %.3f s，%ux%u）\n",
+                    static_cast<double>(received - 1U) / span_s,
+                    static_cast<unsigned long long>(received - 1U), span_s, last_width,
+                    last_height);
+    } else if (received > 1U) {
+        const double span_s = static_cast<double>(steady_now_ns() - loop_begin_ns) / 1e9;
+        if (span_s > 0.0) {
+            std::printf("平均帧率（主机节拍）: %.2f Hz（%llu 帧 / %.3f s，%ux%u）\n",
+                        static_cast<double>(received) / span_s,
+                        static_cast<unsigned long long>(received), span_s, last_width, last_height);
+        }
+    }
+    if (read_timeouts != 0U) {
+        std::printf("读超时 %llu 次\n", static_cast<unsigned long long>(read_timeouts));
+    }
+
+    (void)camera.stop();
+    print_stats(camera);
+
+    if (read_failed || (frames_wanted != 0U && received < frames_wanted)) {
+        return kExitNoFrames;
+    }
+    return 0;
+}
+
 int run_usb3(const Options& options) {
     using diesel::platform::adapted::Transport;
 
@@ -533,12 +622,15 @@ int run_usb3(const Options& options) {
                 diesel::platform::adapted::to_string(info.transport));
 
     if (options.probe) {
-        // S3 只打通控制通道：这里主动调用 start()，把 S4 边界变成可观察的退出路径。
+        // S4 起 USB3 原生后端能真正起流：probe 的结论是「控制通道 + 一帧 GVSP」，
+        // 不再只验证控制通道。失败时区分「没有数据端点」（kNotSupported，非取流故障）
+        // 与真正的起流失败，前者仍按 S3 语义退出 0。
         const auto started = camera->start();
         if (!started.ok()) {
             if (started.error().code == ErrorCode::kNotSupported) {
                 std::printf("启动取流: %s\n", started.error().message.c_str());
-                std::printf("probe 结论: 控制通道 OK，GVSP 取流留待 S4（状态未进入 streaming）\n");
+                std::printf("probe 结论: 控制通道 OK，但没有可用的 GVSP 数据端点"
+                            "（状态未进入 streaming）\n");
             } else {
                 std::fprintf(stderr, "启动取流失败: %s (code=%s)\n",
                              started.error().message.c_str(),
@@ -547,16 +639,39 @@ int run_usb3(const Options& options) {
                 return kExitDriver;
             }
         } else {
-            std::fprintf(stderr, "意外: S3 的 start() 返回成功，但 GVSP 取流尚未实现；"
-                                 "请检查后端分派\n");
-            (void)camera->stop();
-            (void)camera->close();
-            return kExitDriver;
+            FrameLease<ImageFrame> lease;
+            const auto read_status =
+                camera->read(lease, Duration::from_milliseconds(options.timeout_ms));
+            if (!read_status.ok()) {
+                std::fprintf(stderr, "probe 读帧失败: %s (code=%s)\n",
+                             read_status.error().message.c_str(),
+                             diesel::platform::to_string(read_status.error().code));
+                (void)camera->stop();
+                (void)camera->close();
+                return kExitDriver;
+            }
+            std::printf("probe 结论: 控制通道 + GVSP 取流 OK（%ux%u seq=%llu dev_no=%u）\n",
+                        lease->width, lease->height,
+                        static_cast<unsigned long long>(lease->sequence),
+                        lease->device_frame_number);
+            lease = FrameLease<ImageFrame>();
+            const auto stopped = camera->stop();
+            if (!stopped.ok()) {
+                std::fprintf(stderr, "probe 停流失败: %s (code=%s)\n",
+                             stopped.error().message.c_str(),
+                             diesel::platform::to_string(stopped.error().code));
+                (void)camera->close();
+                return kExitDriver;
+            }
         }
     }
 
+    int exit_code = 0;
+    if (!options.probe) {
+        exit_code = grab_frames(*camera, options);
+    }
     (void)camera->close();
-    return 0;
+    return exit_code;
 }
 
 int run_camera(const Options& options) {
@@ -614,91 +729,9 @@ int run_camera(const Options& options) {
     std::printf("已连接: %s %s serial=%s fw=%s ip=%s\n", info.vendor.c_str(), info.model.c_str(),
                 info.serial.c_str(), info.firmware_version.c_str(), info.ip_address.c_str());
 
-    status = camera->start();
-    if (!status.ok()) {
-        std::fprintf(stderr, "启动取流失败: %s (code=%s)\n", status.error().message.c_str(),
-                     diesel::platform::to_string(status.error().code));
-        (void)camera->close();
-        return kExitDriver;
-    }
-
-    const auto frames_wanted = static_cast<std::uint64_t>(options.frames);
-    std::uint64_t received = 0;
-    std::uint64_t read_timeouts = 0;
-    std::uint32_t consecutive_timeouts = 0;
-    const std::int64_t loop_begin_ns = steady_now_ns();
-    std::int64_t first_stamp_ns = 0;
-    std::int64_t last_stamp_ns = 0;
-    std::uint32_t last_width = 0;
-    std::uint32_t last_height = 0;
-    bool read_failed = false;
-
-    while (frames_wanted == 0U || received < frames_wanted) {
-        FrameLease<ImageFrame> lease;
-        status = camera->read(lease, Duration::from_milliseconds(options.timeout_ms));
-        if (!status.ok()) {
-            if (status.error().code == ErrorCode::kTimeout ||
-                status.error().code == ErrorCode::kNoData) {
-                ++read_timeouts;
-                ++consecutive_timeouts;
-                // 按目标帧数给同样的超时预算：连续 frames 次读超时说明相机没有出图。
-                if (frames_wanted != 0U && consecutive_timeouts >= frames_wanted) {
-                    std::fprintf(stderr, "连续 %u 次读超时，相机没有出图\n", consecutive_timeouts);
-                    read_failed = true;
-                    break;
-                }
-                continue;
-            }
-            std::fprintf(stderr, "读帧失败: %s (code=%s)\n", status.error().message.c_str(),
-                         diesel::platform::to_string(status.error().code));
-            read_failed = true;
-            break;
-        }
-        if (!lease) {
-            continue;
-        }
-
-        const ImageFrame& frame = *lease;
-        ++received;
-        consecutive_timeouts = 0;
-        if (received == 1U) {
-            first_stamp_ns = frame.stamp.nanoseconds_since_epoch();
-        }
-        last_stamp_ns = frame.stamp.nanoseconds_since_epoch();
-        last_width = frame.width;
-        last_height = frame.height;
-        std::printf("帧 %llu: %ux%u stride=%u seq=%llu dev_no=%u sync=%s\n",
-                    static_cast<unsigned long long>(received), frame.width, frame.height,
-                    frame.stride, static_cast<unsigned long long>(frame.sequence),
-                    frame.device_frame_number, diesel::platform::adapted::to_string(frame.sync));
-    }
-
-    if (received > 1U && first_stamp_ns != 0 && last_stamp_ns > first_stamp_ns) {
-        const double span_s = static_cast<double>(last_stamp_ns - first_stamp_ns) / 1e9;
-        std::printf("平均帧率: %.2f Hz（%llu 帧 / %.3f s，%ux%u）\n",
-                    static_cast<double>(received - 1U) / span_s,
-                    static_cast<unsigned long long>(received - 1U), span_s, last_width,
-                    last_height);
-    } else if (received > 1U) {
-        const double span_s = static_cast<double>(steady_now_ns() - loop_begin_ns) / 1e9;
-        if (span_s > 0.0) {
-            std::printf("平均帧率（主机节拍）: %.2f Hz（%llu 帧 / %.3f s，%ux%u）\n",
-                        static_cast<double>(received) / span_s,
-                        static_cast<unsigned long long>(received), span_s, last_width, last_height);
-        }
-    }
-    if (read_timeouts != 0U) {
-        std::printf("读超时 %llu 次\n", static_cast<unsigned long long>(read_timeouts));
-    }
-
-    (void)camera->stop();
-    print_stats(*camera);
+    const int grab_code = grab_frames(*camera, options);
     (void)camera->close();
-
-    if (read_failed || (frames_wanted != 0U && received < frames_wanted)) {
-        return kExitNoFrames;
-    }
-    return 0;
+    return grab_code;
 }
 
 } // namespace
