@@ -302,6 +302,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         add_executable(diesel_platform_driver_hikvision_native_tests
             test/hikvision/u3v_transport_test.cpp
             test/hikvision/native_backend_test.cpp
+            test/hikvision/u3v_stream_test.cpp
         )
         target_include_directories(diesel_platform_driver_hikvision_native_tests
             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
