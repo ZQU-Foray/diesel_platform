@@ -24,8 +24,9 @@ namespace diesel::platform::driver::hikvision::detail {
  * @brief 无 MVS 的 USB3 Vision 后端：把 U3V 控制通道接到 `MvsApi` 上。
  *
  * 控制通道（枚举 / 打开 / GenICam 节点读写）走 libusb + ABRM + manifest，
- * 不依赖 MVS SDK。取流（GVSP）留给 S4：`start_grabbing()` / `get_frame()`
- * 明确返回 `kNotSupported`，绝不假装成功。
+ * 不依赖 MVS SDK。取流（GVSP）由 `u3v::UvspSession` 承担：SIRM 协商 + UVSP 帧组装
+ * 已实现；只有缺数据端点、或像素格式不在支持范围等分支才返回 `kNotSupported`，
+ * 绝不假装成功。
  *
  * 两种构造方式：
  * - 默认构造：打开时用 `u3v::U3vControl` 真机枚举/打开，读 manifest 建节点模型；
@@ -48,9 +49,12 @@ class NativeMvsApi final : public MvsApi {
      * @param io 伪寄存器接缝，必须比 `NativeMvsApi` 活得久（测试持有）。
      * @param device 枚举时应返回的设备描述。
      * @param nodes 已由同一模型建立的节点访问器；为空时 `open_device()` 失败。
+     * @param stream 伪数据端点（S4 取流测试用）；为空时 `start_grabbing()` 按
+     *        「没有数据端点」失败。只在第一个 `create_handle()` 上生效。
      */
     NativeMvsApi(std::shared_ptr<u3v::RegisterIo> io, DeviceDescriptor device,
-                 std::unique_ptr<u3v::NodeAccess> nodes);
+                 std::unique_ptr<u3v::NodeAccess> nodes,
+                 std::unique_ptr<u3v::StreamEndpoint> stream = nullptr);
 
     /// @brief 是否处于注入模式（测试用）。
     bool injected() const noexcept;
@@ -121,6 +125,7 @@ class NativeMvsApi final : public MvsApi {
     std::shared_ptr<u3v::RegisterIo> injected_io_;
     DeviceDescriptor injected_device_;
     std::unique_ptr<u3v::NodeAccess> injected_nodes_;
+    std::unique_ptr<u3v::StreamEndpoint> injected_stream_;
 
     /// 最近一次枚举结果，用于 DeviceDescriptor → bus/address 映射。
     mutable std::mutex cache_mutex_;

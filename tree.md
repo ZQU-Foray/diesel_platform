@@ -131,16 +131,17 @@
 │       │   ├── mvs_api.hpp      MVS 函数表抽象 + make_platform_mvs_api() 平台入口
 │       │   ├── mvs_api_real.cpp MVS ON 时的真实实现
 │       │   ├── mvs_api_stub.cpp MVS OFF 时的 stub
-│       │   ├── native_mvs_api.cpp/.hpp  NativeMvsApi：U3V 控制通道适配成 MvsApi（取流 kNotSupported）
+│       │   ├── native_mvs_api.cpp/.hpp  NativeMvsApi：U3V 控制与 GVSP 取流适配成 MvsApi（start/get_frame 实装）
 │       │   ├── mvs_nodes.cpp/.hpp   CameraConfig/CameraTuning → 节点名与值（含像素格式映射域）
 │       │   ├── usb3_permissions.cpp/.hpp  USB3 设备节点权限判定 + 修复提示（纯函数，不做 IO）
 │       │   ├── timestamp.cpp/.hpp   PTP / 标定偏移 / 主机接收三路径换算
-│       │   └── u3v/              USB3 Vision 控制通道（内部头，不进 include/）
+│       │   └── u3v/              USB3 Vision 控制与取流（内部头，不进 include/）
 │       │       ├── register_io.hpp      RegisterIo：64 位地址读写接缝（无依赖）
 │       │       ├── protocol.cpp/.hpp   12 B U3VCP 组帧/解帧、命令与状态码、ACK 校验、请求 id 回绕
 │       │       ├── abrm.cpp/.hpp       ABRM 字段表（Model/Serial/manifest/SBRM/Heartbeat/ResponseTime）
-│       │       ├── transport.cpp/.hpp  libusb 枚举/claim/bulk 事务/超时重试/wedge 防护/LibusbRegisterIo
-│       │       ├── control.cpp/.hpp    U3vControl 门面：enumerate → open → ABRM → 寄存器读写
+│       │       ├── transport.cpp/.hpp  libusb 枚举/claim（控制/数据/事件接口）/bulk 事务/取流通道/超时重试/`LibusbRegisterIo`
+│       │       ├── control.cpp/.hpp    U3vControl 门面：enumerate → open（控制/取流模式）→ ABRM → 寄存器读写
+│       │       ├── stream.cpp/.hpp     SIRM 协商 + UVSP leader/trailer 解析 + 帧组装 + `UvspSession` 起停流（不依赖 libusb）
 │       │       ├── zip.cpp/.hpp        ZIP 目录解析 + raw deflate（zlib inflate，windowBits=-15）
 │       │       ├── xml.cpp/.hpp        够用级 XML 解析（注释/PI/实体/CDATA），不引第三方
 │       │       ├── features.cpp/.hpp   节点树：类型、地址链、枚举、量程、Converter
@@ -148,12 +149,12 @@
 │       │       └── manifest.cpp/.hpp   0x60000 manifest 表 → ZIP → 哈希校验（按 1500 B 分片读）
 │       ├── apps/
 │       │   ├── camera_dump.cpp  配置 + 取 N 帧 + 帧率/丢帧统计 + --view 预览
-│       │   ├── camera_up.cpp    一键自举：挂桥 + 地址 + MTU + 取帧；--transport usb3 走原生控制通道
+│       │   ├── camera_up.cpp    一键自举：挂桥 + 地址 + MTU + 取帧；--transport usb3 走原生控制与取流
 │       │   └── viewer.cpp/.hpp  SDL2 预览窗口（8 位 Mono/Bayer → RGB24）
 │       ├── data/udev/
 │       │   └── 99-diesel-usb3vision.rules  idVendor=2bdf、MODE=0660、GROUP=plugdev（与 MVS 规则共存）
 │       └── test/hikvision/      单测：生命周期/映射/时间戳/地址规划/后端能力（mock）
-│                                + u3v_{protocol,abrm,transport,zip,xml,features,nodes,manifest}_test.cpp
+│                                + u3v_{protocol,abrm,transport,zip,xml,features,nodes,manifest,stream}_test.cpp
 │                                + usb3_permissions_test.cpp / native_backend_test.cpp
 ├── scripts/
 │   └── ci/                      仓内 CI 门禁脚本（ci.yml 只负责调用）
@@ -173,24 +174,24 @@
 > 已离线全绿（尚无装配程序，未与 MCU 固件联调）。v0.2 协议对齐后测试数据在
 > `src/diesel_platform_core/test/link/data/`（固件黄金向量 `golden_v0_2.txt` 及其来源说明）；Livox 驱动已落地（mock 全绿，真实 SDK 待部署验证）；
 > Hikvision 驱动已落地（mock 全绿，MV-CS004-10GC 实机取流已验证）；
-> USB3 相机另有原生 U3V 控制通道（`src/hikvision/u3v/`，MV-CS016-10UC 实机 HIL 通过，
-> GVSP 取流留待 S4，见 [docs/usb3_vision_native_plan.md](docs/usb3_vision_native_plan.md)）；
+> USB3 相机另有原生 U3V 控制与 GVSP 取流通道（`src/hikvision/u3v/`，MV-CS016-10UC 实机 HIL 通过：
+> `--probe` EXIT=0、30 帧 1440x1080 BayerRG8；见 [docs/usb3_vision_native_plan.md](docs/usb3_vision_native_plan.md) §8）；
 > Exchange 层包 `diesel_platform_exchange` 已落地（ipc 直通 + 可选 ros 发布，时间语义对照有单测）；
 > `link` 与以上驱动同属 Lower Driver 层。ROS 适配层按计划加入。
 
 > PR #6本地修订：`mvs_nodes`兼容三类tick频率节点；读取异常保留计数和厂商码，
 > 配置映射与相机生命周期测试覆盖回退、非法范围及打开后诊断不丢失。
 
-> USB3 Vision 原生控制通道（Issue #22 / #19）：`src/hikvision/u3v/` 只被
-> `diesel_hikvision_backend_objects` 编译，`protocol` / `abrm` / `zip` / `xml` /
-> `features` / `nodes` / `manifest` 与 `usb3_permissions` 进 `diesel_hikvision_core_objects`
+> USB3 Vision 原生控制与取流（Issue #22 / #19 / S4）：`src/hikvision/u3v/` 的
+> `stream` 与 `protocol` / `abrm` / `zip` / `xml` / `features` / `nodes` / `manifest`
+> 以及 `usb3_permissions` 进 `diesel_hikvision_core_objects`
 > （**不依赖 libusb**，无相机也能构建与单测）。CMake 开关
 > `DIESEL_HIKVISION_NATIVE_USB3`（默认 `AUTO`）控制 `transport` / `control` /
 > `native_mvs_api` 是否编入；依赖新增 `ZLIB::ZLIB`（core 侧，manifest 解压）与
 > libusb-1.0（`pkg-config libusb-1.0`，backend 侧）。测试目标：
 > `diesel_platform_driver_hikvision_u3v_tests`（恒存在，8 个 `u3v_*`/`usb3_permissions` 源）
-> 与 `diesel_platform_driver_hikvision_native_tests`（仅 native ON，含 `u3v_transport_test.cpp`
-> 与 `native_backend_test.cpp`）。
+> 与 `diesel_platform_driver_hikvision_native_tests`（仅 native ON，含 `u3v_transport_test.cpp`、
+> `u3v_stream_test.cpp` 与 `native_backend_test.cpp`）。
 
 ## 目录职责
 

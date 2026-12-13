@@ -54,14 +54,19 @@ class U3vControl {
      *
      * 打开后读 ABRM；身份字段读取失败会关闭通道并返回可读错误。
      * 已打开时返回 `kAlreadyOpen`。
+     *
+     * @param mode 通道模式：`kControlOnly` 只 claim 控制接口；`kStreaming` 同时 claim
+     * 数据/事件接口，取流前必须用后者（数据端点未 claim 时无法读 GVSP）。
      */
-    Result<void> open(const U3vDeviceInfo& device);
+    Result<void> open(const U3vDeviceInfo& device, ChannelMode mode = ChannelMode::kControlOnly);
 
     /// @brief 按序列号打开：同时匹配 ABRM SerialNumber 与 USB iSerialNumber。
-    Result<void> open_by_serial(std::string_view serial_number);
+    Result<void> open_by_serial(std::string_view serial_number,
+                                ChannelMode mode = ChannelMode::kControlOnly);
 
     /// @brief 按 bus/address 打开；地址会随重新插拔变化，优先用序列号。
-    Result<void> open_by_address(std::uint8_t bus_number, std::uint8_t device_address);
+    Result<void> open_by_address(std::uint8_t bus_number, std::uint8_t device_address,
+                                 ChannelMode mode = ChannelMode::kControlOnly);
 
     /// @brief 关闭设备；未打开时无操作。
     void close();
@@ -99,11 +104,21 @@ class U3vControl {
     /// @brief 当前传输统计（命令数/重试/丢弃 ACK/PENDING/wedge 次数）。
     const TransportStats& stats() const noexcept;
 
+    /// @brief 打开时使用的通道模式。
+    ChannelMode channel_mode() const noexcept;
+
+    /// @brief 取流数据端点；只 claim 控制接口时返回 `nullptr`。
+    StreamEndpoint* stream_endpoint() noexcept;
+
+    /// @brief 通道是否具备取流能力（数据端点已 claim）。
+    bool stream_capable() noexcept;
+
   private:
-    Result<void> attach(std::unique_ptr<BulkChannel> channel, U3vDeviceInfo info);
+    Result<void> attach(std::unique_ptr<BulkChannel> channel, U3vDeviceInfo info, ChannelMode mode);
 
     std::unique_ptr<LibusbRegisterIo> transport_;
     U3vDeviceInfo device_;
+    ChannelMode mode_ = ChannelMode::kControlOnly;
 };
 
 } // namespace diesel::platform::driver::hikvision::u3v

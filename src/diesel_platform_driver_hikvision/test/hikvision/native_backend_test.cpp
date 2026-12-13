@@ -264,19 +264,22 @@ TEST_F(NativeMvsApiTest, ForwardsNodeReadsWritesAndWriteChecks) {
     api_->destroy_handle(handle.value());
 }
 
-TEST_F(NativeMvsApiTest, StreamingAndPacketSizeReturnNotSupported) {
+TEST_F(NativeMvsApiTest, StreamingWithoutDataEndpointIsReported) {
     auto handle = api_->create_handle(make_descriptor());
     ASSERT_TRUE(handle.ok()) << handle.error().message;
     ASSERT_TRUE(api_->open_device(handle.value()).ok());
 
+    // 注入模式没有数据端点：取流必须明确说明是「没有数据端点」，
+    // 而不是 S4 时代的那句「未实现」——协议层已经实现了，缺的是端点。
     auto started = api_->start_grabbing(handle.value());
     ASSERT_FALSE(started.ok());
     EXPECT_EQ(started.error().code, ErrorCode::kNotSupported);
-    EXPECT_NE(started.error().message.find("S4"), std::string::npos);
+    EXPECT_NE(started.error().message.find("数据端点"), std::string::npos);
 
+    // get_frame 的前置条件是「已开流」：未开流时报 kNotOpen，grab_loop 不会把它当超时。
     auto frame = api_->get_frame(handle.value(), 10);
     ASSERT_FALSE(frame.ok());
-    EXPECT_EQ(frame.error().code, ErrorCode::kNotSupported);
+    EXPECT_EQ(frame.error().code, ErrorCode::kNotOpen);
 
     auto packet = api_->optimal_packet_size(handle.value());
     ASSERT_FALSE(packet.ok());

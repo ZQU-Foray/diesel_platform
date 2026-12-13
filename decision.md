@@ -2134,3 +2134,189 @@ Consequence:
 
 Doc: `README.md`、`docs/driver_deployment.md`、`docs/usb3_vision_native_plan.md`、
 `docs/net_bootstrap.md`、`docs/driver_hikvision.md` 同批回写；`plan.md` / `tree.md` 同步。
+
+## 2026-12-13 USB3 Vision GVSP 取流（S4）：设备协商、起流顺序与端点 halt 红线
+
+Context: S3 交付后 USB3 控制通道（ABRM/manifest/GenICam 节点）已可用，但 `start_grabbing()` /
+`get_frame()` 恒返回 `kNotSupported`，`--probe` 只证明控制通道。S4 要在不装 MVS SDK 的前提下
+用 libusb 直接打通 GVSP：读 SBRM/SIRM、协商 SI、起流、收 UVSP leader/payload/trailer、组装
+`Frame` 并映射到 `MvsApi`。真机 MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，USB3 super
+speed）上先用独立 spike（`.dsh-tmp/s4/grab2.cpp` / `grab3.cpp` / `grab4.cpp`）试错，得到三条
+硬约束后才落进 `u3v/stream.{hpp,cpp}`。本节记录设备侧事实与踩坑，避免后来者按「直觉上更合理」
+的顺序改回去。
+
+Decision:
+
+### 1. SI 参数按设备载荷要求与主机 16 KiB 上限协商，主机不重排包长
+
+- 设备在 SIRM 中上报 `RequiredPayloadSize=1,555,200`、leader 52 B / trailer 32 B 与对齐
+  要求；主机按单次 bulk IN 上限 16 KiB 切分后，协商值落到 `payloadTransferSize=16384`、
+  `payloadCount=94`、末块 `Transfer1Size=15104`（`Transfer2Size=0`），整帧
+  `16384 × 94 + 15104 = 1,555,200 B`；SIRM 地址由 SBRM+`0x20` 给出（本机 `0x62000`，
+  SBRM 由 ABRM+`0x1d8` 读出为 `0x50000`）。
+- `compute_si_parameters()` 只做「设备要求 ∩ 主机单次传输上限 16 KiB」的裁剪与对齐，
+  然后把同一组值写回 SIRM 的 MaxLeader/PayloadSize/PayloadCount/Transfer1/Transfer2/
+  MaxTrailer；host 不把 94 个 16 KiB 包合并成 1 MiB 单包，也不自行改变包数。
+- 依据：U3V 1.1 的 SI 协商里，设备用 `RequiredPayloadSize` 给出整帧载荷，单块尺寸不得
+  超过主机单次 bulk IN 能力（本实现 16 KiB），所以 `payloadTransferSize` 是「设备要求 ∩
+  主机上限」的结果；host 自行合并包长或改包数属于协议违约。
+
+### 2. 起流顺序：Stop → Start → 写 SI → Control=1，缺一即超时
+
+- 实际顺序（`UvspSession::start()`）：
+  1. 读 SBRM（ABRM+`0x1d8`）→ 读 SIRM（SBRM+`0x20`）→ 读 Info/RequiredPayload/
+     RequiredLeader/RequiredTrailer；
+  2. 写 `AcquisitionStop=1`（`0x00030808`）；
+  3. 写 `AcquisitionStart=1`（`0x00030804`）；
+  4. 依次写 SIRM 六个 SI 字段（MaxLeader → PayloadSize → PayloadCount → Transfer1 →
+     Transfer2 → MaxTrailer）；
+  5. 写 SIRM `Control=1`（`0x62004`），此后才从数据端点 `0x83` 收流。
+- `AcquisitionStop=1` 必须最先做：清掉上一次会话遗留的流状态；跳过后直接 Start 或先写 SI，
+  设备会以 `LIBUSB_ERROR_TIMEOUT` 拒绝后续 bulk 读。
+- `Control=1` 必须是最后一步：它才是设备「开始往 iface2 发包」的开关；提前写会让 SI 写入
+  与已启动的流竞争。
+- 任一步失败都走 `rollback()`：`AcquisitionStop=1` + `Control=0` + 清数据端点 halt，
+  尽力把设备恢复到可再次 `start()` 的状态。
+
+### 3. 起流路径禁止二次 `clear_halt(0x83)`：这是 S4 最贵的坑
+
+- 失败现象：在 `AcquisitionStart=1` 之后、`Control=1` 之前调用
+  `libusb_clear_halt(handle, 0x83)`，该相机**彻底不出流**。真机 spike
+  `.dsh-tmp/s4/grab4.cpp` 记录：`frame 0 leader rc=-7`（`LIBUSB_ERROR_TIMEOUT`）、
+  `ok=0/20`（20 帧全失败）；对照未二次清 halt 的版本可正常出流。
+- 规则：数据端点 halt 只在 `open_libusb_channel(..., kStreaming)` claim 接口后清**一次**；
+  起流路径（Start 之后、Control=1 之前）绝不再清。`stop()` 与 `rollback()` 里清是安全的——
+  此时流已停，端点不再承载数据。
+- `UvspFrameReader` 在 leader/payload/trailer 的 magic 或长度不符时也会清一次 halt 试图
+  重建会话；只有「leader 首字节超时」是直接报 `kTimeout` 不清，leader/payload/trailer
+  已读到一部分后再超时会被转成 `kInternal` 并走同一清 halt 路径。这次 mid-stream 清
+  halt 的副作用**没有真机证据**，
+  若它导致设备停流，后续只会表现为 `kTimeout`，列为 S5 待验证/改进项。
+  另：payload/trailer 首块即 0 B 超时也会走清 halt 路径（返回 `kTimeout`），与上述未验证
+  副作用同源。
+- S5 遗留：错误码跨后端语义——原生运行期不支持 PFNC 返回 `kNotSupported`，MVS 配置期
+  返回 `kUnsupportedFormat`，S5 统一（清单见 `plan.md`）。
+- 推测原因是 clear_halt 复位了数据端点的 toggle/流状态，而设备在 Start 后已进入发送态，
+  主机侧复位会让设备侧状态机卡死。没有在固件层证实，但现象可稳定复现，按红线处理。
+
+### 4. 像素格式以 leader 的 PFNC 码为准：BayerRG8，只接 8 bit/pixel
+
+- 设备实际上报 `pixel_format = 0x01080009`，即 PFNC **BayerRG8**；交接文档写的
+  Mono8 `0x01080001` 是错的。若按 Mono8 解释，1440×1080 的字节数虽然对得上，但图像内容
+  会被当成灰度，颜色信息全丢。
+- S4 只接受 8 bit/pixel：Mono8 `0x01080001`、BayerGR8 `0x01080008`、BayerRG8
+  `0x01080009`、BayerGB8 `0x0108000A`、BayerBG8 `0x0108000B`；10/12 bit 打包格式
+  返回 `kNotSupported`，错误信息带像素格式原值、PFNC 名称与支持列表。
+- 驱动不做去马赛克/色彩转换，Bayer 数据原样交付，由上层决定如何解释；`Frame` 的
+  `pixel_format` 保留 PFNC 码，`stride` 按 `width`（8 bit）填。
+
+### 5. 数据通道抽象：`StreamEndpoint` 注入，不改既有 ABI
+
+- 新增 `u3v::StreamEndpoint` 接口（`data_endpoint()` / `receive_data()` /
+  `clear_data_halt()`）与 `BulkChannel::stream_endpoint()`；`LibusbBulkChannel` 实现它，
+  `LibusbRegisterIo::stream_endpoint()` 转发。
+- `open_libusb_channel(bus, address)` 原签名与行为保留（等价 `kControlOnly`），新增带
+  `ChannelMode` 的重载；`kStreaming` 才 claim iface2 并发现 `0x83`。打开失败/无数据接口
+  时 `kNotSupported`，不假装成功。
+- 协议层 `UvspFrameReader` / `UvspSession` 只依赖 `StreamEndpoint` + `RegisterIo`，
+  不 include libusb；离线单测用 `FakeStreamEndpoint` 注入脚本化 bulk IN，无需相机即可覆盖
+  起流顺序、超时、失步清 halt、trailer 校验等路径。
+- 构建归属：`DIESEL_HIKVISION_NATIVE_USB3=OFF` 时 `transport` / `control` /
+  `native_mvs_api` 由 CMake 从目标源列表裁掉（`stream.*` 仍编入
+  `diesel_hikvision_core_objects`），不是 `#if` 条件编译；帧缓冲由 `NativeMvsApi` 内部
+  spare 帧池组装，`camera.cpp` 再拷入 `FramePool` 槽位，不是 `FramePool` 直接出帧。
+
+### 6. CLI 只保留 `--frames` 与 `--probe`，probe 必须真取一帧
+
+- USB3 取流入口是 `camera_up --transport usb3 --frames N`；**没有** `--grab` 别名，
+  避免再造一套只对单传输有效的参数。
+- `--probe` 不再只打开控制通道：它 `start()` 后真的读一帧，成功打印
+  `控制通道 + GVSP 取流 OK（WxH seq=... dev_no=...）` 并 EXIT=0，失败按错误码退出。
+  这样 S3 的「控制通道 OK」不会掩盖取流路径的回归。
+- `--frames` 在 USB3 上不再静默忽略（M16 遗留的已知限制就此销账）；GigE 与 USB3 共用
+  `grab_frames()`、同一套统计与帧率输出。
+
+Reason:
+
+- 设备负责包尺寸是 U3V 的协议边界，不是性能选项。主机擅自合并成 1 MiB 时，设备不会返回
+  参数错误，而是直接不响应 bulk 读，现场只会看到「超时」，很难反推到 SI 协商。
+- 起流顺序错与 halt 清错的表现都是 `LIBUSB_ERROR_TIMEOUT`，但根因不同：前者是设备状态机
+  没准备好，后者是主机把设备发送态打停。两者混在一起会让后来者用「再清一次 halt」掩盖
+  顺序问题，越修越坏。
+- 像素格式必须信设备而不是交接文档：文档是人对设备的二手描述，leader 里的 PFNC 码是设备
+  自己报的。按错误格式解释不会报错，只会静默产出错误图像，比崩溃更难发现。
+- `StreamEndpoint` 把 libusb 挡在协议层外，S4 的核心逻辑（协商、组帧、顺序）才能进
+  `core_objects` 并在 CI 里无相机覆盖；否则每次回归都要占真机。
+- probe 的职责是「证明这条路径能出图」，不是「证明设备能打开」。S3 已经证明后者，S4 若仍
+  只验控制通道，等于没有验收。
+
+Alternatives:
+
+- 1 MiB 单包 / 减少包数：能少几次 bulk 传输，但设备拒收（bulk 读超时）；已实测否决。
+- 先写 SI 参数再 `AcquisitionStart`：看似「先配置后启动」更自然，设备同样超时；顺序必须
+  按设备要求。
+- 起流前「保险起见」再清一次 halt：在这台相机上直接导致 0 帧，是本里程碑最贵的错误。
+- 沿用交接文档的 Mono8：会让 BayerRG8 被当灰度交付；必须按实机 leader 修正。
+- 为取流另起一套 `NativeMvsApi` 接口：改动面大且会分叉 `MvsApi` 语义；`StreamEndpoint`
+  注入已够。
+- 增加 `--grab` 别名：多一套 CLI 表面，收益为零。
+
+Rejected:
+
+- 超时后自动 `clear_halt` 重试：会掩盖起流顺序/halt 时机的真因，且可能把设备打进必须拔插
+  的状态；只在失步（magic/长度不符）时清 halt，并由 `UvspFrameReader` 明确报错。
+- 在驱动里做 Bayer→RGB / 去马赛克：属于上层成像链路，S4 只负责把设备字节原样搬出来。
+- 按帧字节数猜像素格式：BayerRG8/GR8/GB8/BG8 长度完全相同，猜不出来；必须读 leader 的
+  PFNC 码。
+- 主机侧重新切包以追求更大 transfer：设备已固定 16 KiB 分片，host 重切只会制造短包/超时。
+
+Consequence:
+
+- 代码：新增 `u3v/stream.{hpp,cpp}`（SI 协商、UVSP 解析、帧组装、取流会话，进
+  `diesel_hikvision_core_objects`，不依赖 libusb）；`u3v/transport.*` 增加
+  `ChannelMode`/`StreamEndpoint`/`stream_endpoint()` 与三参 `open_libusb_channel`
+  重载；`u3v/control.*` 的 `open*()` 接受 mode 并暴露 `stream_endpoint()`；
+  `native_mvs_api.*` 实装 `start_grabbing()`/`stop_grabbing()`/`get_frame()` 与 PFNC
+  映射；`camera_up.cpp` 的 `--probe` 改为真取帧，USB3 复用 `--frames` 循环。
+- 测试：`test/hikvision/u3v_stream_test.cpp` 35 条离线用例（SI 协商、UVSP 解析、
+  帧组装/超时/失步、会话顺序、Native 适配），用 `FakeStreamEndpoint` 注入。
+- 单测矩阵（2026-12-13）：`build-s4`（`DIESEL_BUILD_DRIVER_HIKVISION=OFF`、
+  `DIESEL_HIKVISION_NATIVE_USB3=ON`）**274/274**；
+  `build-s4-native-off`（NATIVE_USB3=OFF）**198/198**；`build-s4-on`（真 MVS SDK）
+  **271/273**，仅 `PlatformDispatch.HandlesStayOnCreatingBackend` 与
+  `PlatformDispatch.RoutesUsb3AndGigEToDifferentBackends` 失败（`MV_CC_EnumDevicesEx2` 报
+  `0x8000000C = MV_E_LOAD_LIBRARY`，本机无 MVS 运行库）；基线 `73df980` 同样失败，
+  判为环境限制而非回归。dir-layout / layer-gate exit 0；格式门禁由 `484c95d` 对 S4 新增的
+  `u3v/stream.cpp` 与 `u3v_stream_test.cpp`（提交时未纳入整仓格式化，共 69 处违规）补跑
+  clang-format 23.1.5 后 exit 0，仅格式化、无逻辑改动；补跑后 `build-s4` 仍 274/274。
+- 真机：`--probe` EXIT=0；30 帧 `1440x1080 stride=1440` BayerRG8、`seq=1..30`、
+  `dev_no=0..29` 单调，平均 **约 49.5 Hz**（两轮 49.54 / 49.55 Hz，29 帧 / 0.585 s），
+  统计 `收 31 帧 / 交付 30 / 丢弃 0 / 超时 0 / SDK 错误 3 / 字节 48211200 / 重连 0`，
+  WALL 0.75 s（含 open+close）；连续 4 次会话（probe/grab30/probe/grab30）全部 EXIT=0
+  （团队复验另跑 8 次会话 `*_s4_run*.log` 同样全绿），
+  无需重插，证明 stop 后可再次 start。当次本地日志在 `.dsh-tmp/hil-streaming/`
+  （`probe_run*.log`、`grab30_run*.log`、`uvsp_session_30f.log`、`uvsp_frame0.pgm`），
+  按 R3 口径不入库、不作为长期验收证据；可复现命令与稳定数字以本节和 plan.md 为准。
+- 上述 `SDK 错误 3` 不来自取流路径：`camera.cpp` 的 `configure_locked()` 调
+  `query_tick_frequency()` 依次尝试 `GevTimestampTickFrequency` /
+  `TimestampTickFrequency` / `DeviceTicksFrequency`，本机设备 XML 无 tick 频率节点，
+  三次读取各记一条错误，故 probe 与 grab 都稳定为 3；`apply_config` 的 optional 节点实测
+  为 0 条错误，基线 `73df980` 同样稳定 3 条，属既有诊断口径而非 S4 引入
+  （`最后一次 SDK 错误码: 0x00000000`）。
+- 设备时间戳只取出未换算（已知缺口）：leader 的 `timestamp` 单调、相邻帧差
+  ≈2,018,880–2,018,922 tick（换算约 100 MHz，属推断——设备未上报频率），已映射到 `Frame::device_ticks`；但设备 XML
+  无 tick 频率节点，`device_tick_frequency_hz=0`、`device_time_ns=0`、帧 `sync` 恒为
+  `host_receive`。要真设备时间需补 tick 频率来源或从相邻帧差分估频，S5 处理。
+- 重启会话的已知行为：`stop()` 不排空帧池，紧接着 `start()` 可能先交付 1 帧上一会话的帧
+  （实测 `dev_no=10` 即此现象），随后设备帧号从 0 重新计数；影响低，是否在 `start()`
+  清池需权衡 S0–S3 语义，留 S5。
+- 已知限制销账：`--frames` 对 USB3 静默忽略（M16 遗留）已修；USB3 现在有真实取流。
+- 遗留 S5（本里程碑不做）：事件通道 iface1 IN `0x82`、拔插恢复/重枚举、心跳与会话保活、
+  多相机并发、长跑稳定性、GigE 真机回归、第二台主机权限路径、MVS 真链接机端到端；
+  设备时基换算（tick 频率来源或差分估频）、重启会话的残留帧清理、失步恢复 mid-stream
+  清 halt 的副作用验证。
+  设备 manifest 区被固件重写的观察项在 2026-12-13 断电重连后 `--probe` 复验 EXIT=0，
+  仍留作 S5 韧性观察。
+
+Doc: `plan.md`（M17 交付物、任务列表、Agent State）、`tree.md`（stream 新文件与职责）、
+`docs/usb3_vision_native_plan.md` §8 同批回写。

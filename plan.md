@@ -11,8 +11,12 @@
 - [x] 2026-12-12：USB3 Vision 控制通道脱离 MVS SDK（Issue #22 / #19）——S0 udev 规则与权限
       修复提示、S1 U3V 控制核心、S2 manifest/GenICam 节点、S3 `NativeMvsApi` + 按 transport
       分派 + `camera_up --transport usb3` 全部落地；真机 MV-CS016-10UC HIL 47/47 + 15/15，
-      `--probe` 退出 0；S4（GVSP 取流）/ S5（韧性运维）显式挂起
-- [ ] USB3 原生通道的 S4 GVSP 取流与 S5 韧性（拔插恢复/事件通道/多相机），单开 PR
+      `--probe` 退出 0；S4（GVSP 取流）/ S5（韧性运维）当时显式挂起
+- [x] 2026-12-13：USB3 原生通道 S4 GVSP 取流落地——SIRM 协商 + UVSP 帧组装 +
+      `NativeMvsApi` 实装 + `camera_up --transport usb3 --frames N`；真机 30 帧
+      1440x1080 BayerRG8、约 49.5 Hz、丢弃/超时均 0，`--probe` 真实取帧 EXIT=0；
+      `build-s4` 274/274、native OFF 198/198
+- [ ] USB3 原生通道的 S5 韧性（拔插恢复/事件通道/多相机/长跑），单开 PR
 - [ ] 换一台主机复跑 USB3 HIL（权限路径与 libusb/MVS 共存尚未在他机验证）
 - [ ] 将本地修订提交并更新PR #6，重新触发远端CI（由用户操作）
 - [ ] 现场补两驱动的真实 SDK 构建与 HIL 复跑（改名后必须重验，见 decision.md 欠账第 1 条）
@@ -397,11 +401,10 @@
   验收证据。
 - S0–S3 完成状态：S0 ✅ / S1 ✅ / S2 ✅ / S3 ✅（控制通道；取流未做）。
 
-**显式挂起**：
+**显式挂起**（S3 时点记录；S4 已于 2026-12-13 完成，见「M17 交付物」）：
 
 - S4 GVSP 取流（iface2/`0x83`、streaming 命令、leader/payload 帧组装、丢包与时间戳）
-  **未开始**，单开 PR；本轮 `start_grabbing()` / `get_frame()` 恒返回 `kNotSupported`，
-  错误文案直指 S4，绝不假装成功。
+  在 S3 时点**未开始**；**2026-12-13 已完成**，见「M17 交付物」。
 - S5 韧性运维（拔插恢复、事件通道 `0x82`、心跳/会话、多相机、长跑）**未开始**。
 
 **未验证项**（不得外推）：
@@ -410,6 +413,112 @@
 - 权限不足路径只在 root-only 节点与注入测试上验证，未在第二台主机复跑；
 - `mvs` 回退端到端只在「无 SDK」形态下验证（本机无 MVS 真链接机）；
 - 多相机、换主机、Windows 构建均未验证。
+
+### M17 交付物（USB3 Vision GVSP 取流：S4）
+
+> 分支 `feat/usb3-streaming`，记录时间 2026-12-13；HEAD 以
+> `git log -1 --format=%h` 为准，下表为本逻辑单元的提交链。
+> 设计/验收全文见
+> [docs/usb3_vision_native_plan.md](docs/usb3_vision_native_plan.md) §8。
+
+提交链（`git log --oneline`，7 个提交）：
+
+| 逻辑单元 | 提交 | 内容 |
+|---|---|---|
+| 传输层 | `ee010f7` | U3V 传输层与门面支持取流数据通道（`ChannelMode`、`StreamEndpoint`、iface2 claim） |
+| 协议层 | `70a922c` | SIRM 协商与 UVSP 帧组装（`compute_si_parameters` / `UvspFrameReader` / `UvspSession`） |
+| 适配层 | `1a3328a` | `NativeMvsApi` 实装 GVSP 取流（`start_grabbing` / `stop_grabbing` / `get_frame`） |
+| CLI | `46e5169` | `camera_up` 支持 USB3 按帧数取流（`--frames`、`--probe` 真实取帧） |
+| 测试 | `12225b0` | 覆盖 SI 协商、UVSP 解析与取流适配（35 用例） |
+| 文档 | `5abe366` | 回写 plan/decision/tree/docs §8 的 S4 落地状态与实测数据 |
+| 格式 | `484c95d` | 对 S4 新增两文件补跑 clang-format 23.1.5（仅格式，无逻辑改动） |
+
+- 新增源码：`src/hikvision/u3v/stream.{hpp,cpp}`（SI 协商、UVSP leader/trailer 解析、
+  帧组装、取流会话，**不依赖 libusb**，进 `diesel_hikvision_core_objects`）；
+  `test/hikvision/u3v_stream_test.cpp`（35 条离线用例，`FakeStreamEndpoint` 注入，无需相机）。
+- `u3v/transport.*`：新增 `ChannelMode{kControlOnly,kStreaming}`、`StreamEndpoint`
+  接口与 `BulkChannel::stream_endpoint()`；`open_libusb_channel(bus,address)` 原签名保留，
+  新增带 mode 的重载。`kStreaming` claim 控制 iface0 与数据 iface2（事件 iface1
+  尽力而为），打开时对全部 bulk 端点 `clear_halt` 一次；设备未声明数据接口返回 `kNotSupported`。
+- `u3v/control.*`：`open*()` 增加 `ChannelMode`（默认 `kControlOnly`），新增
+  `channel_mode()` / `stream_endpoint()` / `stream_capable()`，门面不再只是寄存器读写。
+- `native_mvs_api.*`：`open_real()` 先按 `kStreaming` 打开，设备无数据接口时回退
+  `kControlOnly`；`start_grabbing()` 建立 `UvspSession`，`stop_grabbing()` 幂等，
+  `get_frame()` 原样交付 8 bit/pixel 的 Mono8 与 Bayer 四变体，10/12 bit 打包格式返回
+  `kNotSupported` 并带像素格式原值。
+- CLI：`camera_up --transport usb3 --frames N`（没有 `--grab`），与 GigE 共用取帧循环与
+  统计输出；`--probe` 会真正 `start()` + 读一帧再判定，不再只验控制通道。
+- 起流顺序（设备侧硬约束）：读 SBRM（ABRM+`0x1d8`）→ SIRM（SBRM+`0x20`）→
+  `AcquisitionStop=1` → `AcquisitionStart=1` → 写 SIRM 六个 SI 字段
+  （MaxLeader/PayloadSize/PayloadCount/Transfer1/Transfer2/MaxTrailer）→ `Control=1`。
+  设备给出整帧载荷 `RequiredPayloadSize=1,555,200`、leader 52 B / trailer 32 B 与对齐
+  要求，主机按单次 bulk IN 上限 16 KiB 切分后协商为 `payloadTransferSize=16384`、
+  `payloadCount=94`、末块 `15104`（整帧 16,384 × 94 + 15,104 = 1,555,200 B），再把这组值
+  写回 SIRM 六个字段；双方按同一组值收发包，主机不擅自合并成大包。对齐位取自 SIRM Info
+  `0x00`（本机 1 B 对齐）。起流路径**禁止**再清数据端点 halt。
+- 构建归属：`NATIVE_USB3=OFF` 时 `transport` / `control` / `native_mvs_api` 由 CMake 从
+  目标源列表里裁掉（`stream.*` 仍编入 `diesel_hikvision_core_objects`），不是 `#if` 条件编译。
+- 帧缓冲：`NativeMvsApi` 用内部 spare 帧池组装整帧，`camera.cpp` 再把结果拷进 `FramePool`
+  槽位交付给上层；不是 `FramePool` 直接出帧。
+
+验收（2026-12-13，Ubuntu 22.04 / GCC 11.4 / libusb 1.0.25）：
+
+- 构建与单测：`build-s4`（`DIESEL_BUILD_DRIVER_HIKVISION=OFF`、
+  `DIESEL_HIKVISION_NATIVE_USB3=ON`）**274/274**；
+  `build-s4-native-off`（`NATIVE_USB3=OFF`）**198/198**；`build-s4-on`（真 MVS SDK）
+  **271/273**，仅 `PlatformDispatch.HandlesStayOnCreatingBackend` 与
+  `PlatformDispatch.RoutesUsb3AndGigEToDifferentBackends` 失败（`MV_CC_EnumDevicesEx2` 报
+  `0x8000000C = MV_E_LOAD_LIBRARY`，本机无 MVS 运行库）；同基线 `73df980` 同样失败，
+  判为环境限制非回归。dir-layout / layer-gate exit 0；格式门禁由 `484c95d` 补跑后 exit
+  0——S4 新增的 `u3v/stream.cpp` 与 `test/hikvision/u3v_stream_test.cpp` 提交时尚未纳入整仓
+  格式化，两个文件共 69 处违规由该提交纯格式化修复，补跑后 `build-s4` 仍 274/274。
+- 真机 MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，USB3 super speed，当次枚举
+  Bus 004 Device 008）：
+  - `--probe` **EXIT=0**，日志 `.dsh-tmp/hil-streaming/probe_run1.log`、
+    `probe_run2.log`；连续 4 次会话（probe / grab30 / probe / grab30）全部 EXIT=0，
+    无需重插，证明 `stop()` 后可再次 `start()`；团队复验另跑 8 次会话
+    （`--probe`×2、`--frames 30`×2、`--frames 5`、同会话 `stop→start` 等，
+    `.dsh-tmp/hil-streaming/*_s4_run*.log`）同样全部 EXIT=0。
+  - 30 帧：`1440x1080 stride=1440`、BayerRG8、`seq=1..30`、`dev_no=0..29` 单调；
+    平均帧率 **约 49.5 Hz**（两轮 49.54 / 49.55 Hz，29 帧 / 0.585 s）；
+    统计 `收 31 帧 / 交付 30 / 丢弃 0 / 超时 0 / SDK 错误 3 / 字节 48211200 / 重连 0`，
+    WALL 0.75 s（含 open+close）；日志
+    `.dsh-tmp/hil-streaming/grab30_run1.log|grab30_run2.log`。
+  - 上述 `SDK 错误 3` 不在取流路径：`camera.cpp` 的 `configure_locked()` 调
+    `query_tick_frequency()`，依次尝试 `GevTimestampTickFrequency` /
+    `TimestampTickFrequency` / `DeviceTicksFrequency` 三个节点；本机设备 XML 没有 tick
+    频率节点，三次读取各记一条错误，故稳定为 3。`apply_config` 的 optional 节点实测为 0
+    条错误；基线 `73df980` 同样稳定 3 条，属既有诊断口径，不是 S4 引入
+    （`最后一次 SDK 错误码: 0x00000000`）。
+  - 设备时间戳只取出未换算（已知缺口）：leader 的 `timestamp` 单调、相邻帧差
+    ≈2,018,880–2,018,922 tick（换算约 100 MHz，属推断——设备未上报频率），已映射到 `Frame::device_ticks`；但设备 XML
+    没有 tick 频率节点，`device_tick_frequency_hz=0`，`device_time_ns` 仍为 0、帧 `sync`
+    恒为 `host_receive`。要拿到真实设备时间需补 tick 频率来源或从相邻帧差分估频，留 S5
+    （`.dsh-tmp/hil-streaming/tscheck30_run1.log`）。
+  - 重启会话的已知行为：`stop()` 不排空帧池，紧接着 `start()` 可能先交付 1 帧上一会话的
+    帧（实测 `dev_no=10` 即此现象），随后设备帧号从 0 重新计数；影响低，是否在 `start()`
+    清池需权衡 S0–S3 语义，留 S5。
+  - 库层证据：`.dsh-tmp/hil-streaming/uvsp_session_30f.log`
+    （`ok_frames=30 monotonic_timestamp=yes`）+ `.dsh-tmp/hil-streaming/uvsp_frame0.pgm`。
+- 像素格式：设备实际上报 `0x01080009 = PFNC BayerRG8`（不是交接文档写的 Mono8
+  `0x01080001`）；S4 支持 8 bit/pixel 的 Mono8 `0x01080001` 与 BayerGR8/RG8/GB8/BG8
+  `0x01080008/09/0A/0B`，10/12 bit 打包格式返回 `kNotSupported` 并列出支持范围。
+
+**遗留 S5**（本里程碑不做）：
+
+- 事件通道 iface1 IN `0x82`（设备事件、流事件、时间戳同步）未接；
+- 设备时基换算：补 tick 频率来源（设备节点/Wireshark 解码）或从相邻帧差分估频；
+- 重启会话是否在 `start()` 清空上一会话残留帧（当前 `stop()` 不排空帧池）；
+- 失步恢复路径里 mid-stream `clear_data_halt()` 的副作用未验证（`open` 时清已证安全，
+  `AcquisitionStart` 后清已证会让相机停流）；若它停流，后续只会 `kTimeout`，S5 验证或
+  改为不清 halt 重建会话；
+- 拔插恢复与重枚举（当前重连计数恒 0，掉线只报错不自动恢复）；
+- 错误码跨后端语义：原生运行期遇到不支持的 PFNC 返回 `kNotSupported`，MVS 配置期
+  返回 `kUnsupportedFormat`，同一类失败在两后端错误码不同，S5 统一；
+- 心跳/会话保活、多相机并发、长跑稳定性（本轮只跑 30 帧 ×4 会话）；
+- GigE 真机回归、第二台主机权限路径、MVS 真链接机端到端；
+- 设备 manifest 区被固件重写的观察项（2026-12-13 断电重连后 `--probe` 已复验 EXIT=0，
+  仍留作 S5 韧性观察）。
 
 ## 构建选项速查
 
@@ -501,6 +610,24 @@ PR #33 正文已按修复后事实重写，CI（run 48990260630）9 项全绿，
   MVS 真链接机的 `mvs` 端到端；GigE 真机回归；多相机 HIL。
   （设备 manifest 区被固件重写一项目 2026-12-13 断电重连后 `--probe` 复验 EXIT=0，已销。）
 - 技术债：见「M16 交付物」末的未验证项与 decision.md 同日条的「已知限制」段。
+
+### USB3 S4 分支 Agent State（`feat/usb3-streaming`）
+
+2026-12-13 S4 收尾：GVSP 取流已实机打通并完成 30 帧复验，`--probe` 真实取帧
+EXIT=0；S4 提交链 7 个（`ee010f7` → `70a922c` → `1a3328a` → `46e5169` → `12225b0` →
+`5abe366` → `484c95d`）已在本地，PR 待开。
+
+- 分支定位：接在 `pref/usb3-vision-native` 分支头 `73df980`（PR #33）之上，PR 目标
+  `dev`；#33 未合入前本 PR 会带上它的提交，需以其为 base 或等待合入。改动面 =
+  `u3v/stream.{hpp,cpp}`（新增）+
+  `u3v/{transport,control}.*` + `native_mvs_api.*` + `camera_up.cpp` + CMake/测试。
+- 计数：`build-s4` 274/274、`build-s4-native-off` 198/198；`build-s4-on` 的 2 条
+  `PlatformDispatch` 失败为本机无 MVS 服务（基线 `73df980` 同样失败），非回归。
+- 证据：`.dsh-tmp/hil-streaming/`（probe/grab30 日志、`uvsp_session_30f.log`、
+  `uvsp_frame0.pgm`）；本地构建产物不入库。
+- 未销账：S5 韧性（事件通道/拔插恢复/心跳/多相机/长跑）、GigE 真机回归、
+  第二台主机权限路径、MVS 真链接机端到端。
+- 技术债：见「M17 交付物」末的遗留 S5 与 decision.md 同日条。
 
 ## Before Snapshot
 

@@ -68,6 +68,9 @@ set(DIESEL_HIKVISION_CORE_SOURCES
     src/hikvision/u3v/manifest.cpp
     src/hikvision/u3v/nodes.cpp
     src/hikvision/u3v/protocol.cpp
+    # 取流协议层（SIRM 协商 + UVSP 解析 + 帧组装）：只依赖 RegisterIo/StreamEndpoint
+    # 抽象，不碰 libusb，因此 OFF 构建与无相机单测都能编。
+    src/hikvision/u3v/stream.cpp
     src/hikvision/u3v/xml.cpp
     src/hikvision/u3v/zip.cpp
 )
@@ -299,6 +302,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         add_executable(diesel_platform_driver_hikvision_native_tests
             test/hikvision/u3v_transport_test.cpp
             test/hikvision/native_backend_test.cpp
+            test/hikvision/u3v_stream_test.cpp
         )
         target_include_directories(diesel_platform_driver_hikvision_native_tests
             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
