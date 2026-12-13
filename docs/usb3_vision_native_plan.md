@@ -1,27 +1,29 @@
-# USB3 Vision 控制通道脱离 MVS SDK：优化与落地计划
+# USB3 Vision 控制与 GVSP 取流脱离 MVS SDK：优化与落地计划
 
 > 承接 [issue #22](https://github.com/ZQU-Foray/diesel_platform/issues/22) 与
 > [issue #19](https://github.com/ZQU-Foray/diesel_platform/issues/19)。
-> 分支：`pref/usb3-vision-native`，已 rebase 到 `dev`（基线 `f09c0ff`）；PR #33
-> 的目标分支为 `dev`。
+> 分支：S0–S3 为 `pref/usb3-vision-native`（PR #33，基线 `f09c0ff`）；S4 为
+> `feat/usb3-streaming`（续在 PR #33 头 `73df980` 之上，#33 合入前以其为 base）。
+> PR 目标分支均为 `dev`。
 >
-> **状态（2026-12-12）**：S0–S3 已完成；S4/S5 显式挂起。逐条验收记录见 §8。
+> **状态（2026-12-13）**：S0–S4 已完成；S5 显式挂起。逐条验收记录见 §8。
 
 ## 1. 目标
 
 在**不安装、不链接 Hikvision MVS SDK** 的前提下，用 libusb 打通 MV-CS016-10UC 的
-USB3 Vision 控制通道，并把它接入现有 `detail::MvsApi` 抽象；取流（GVSP）本轮不做，
-`start()` 返回可读错误，绝不伪装成功。
+USB3 Vision 控制通道与 GVSP 取流，并接入现有 `detail::MvsApi` 抽象。S0–S3 负责
+控制通道（枚举、manifest/GenICam、节点读写），S4 负责取流（SIRM 协商、UVSP 帧组装、
+`start_grabbing()` / `get_frame()`），2026-12-13 已实机落地。
 
 ## 2. 范围
 
-| 阶段 | 内容 | 状态（2026-12-12） |
+| 阶段 | 内容 | 状态（2026-12-13） |
 |---|---|---|
 | S0 | udev 规则、安装路径、权限不足的可执行提示（#19） | 完成 |
 | S1 | U3V 控制核心：枚举/open/claim/release、U3VCP 组帧、READ/WRITE、ACK 校验、重试、ABRM | 完成 |
 | S2 | manifest ZIP + GenICam XML + 节点树 + 类型感知读写 + Gain/Exposure/FrameRate 语义 | 完成 |
 | S3 | 驱动集成：`NativeMvsApi` + 后端选择 + `camera_up --transport usb3` 打通控制通道 | 完成 |
-| S4 | GVSP 取流（含帧率、时间戳、丢包统计） | 未做，挂起待单开 PR |
+| S4 | GVSP 取流：SIRM 协商、UVSP 帧组装、8 bit 像素格式、帧率/时间戳/丢包统计 | 完成（2026-12-13，见 §8） |
 | S5 | 拔插恢复、事件通道、心跳、多相机、DMA 大缓冲 | 未做，仅记录欠账（§7） |
 
 ## 3. 复核方式（可复现）
@@ -47,19 +49,20 @@ USB3 Vision 控制通道，并把它接入现有 `detail::MvsApi` 抽象；取�
 | `register_io.hpp` | `RegisterIo` 抽象：64 位地址读/写，控制通道唯一接缝 | 无 | 已冻结（本计划） |
 | `protocol.{hpp,cpp}` | 12 B U3VCP 组帧/解帧、命令/状态码、ACK id 校验、分块、请求 id | 无 | S1 |
 | `abrm.{hpp,cpp}` | ABRM 字段表（ModelName/Serial/manifest 地址/SBRM/HeartbeatTimeout…） | `register_io` | S1 |
-| `transport.{hpp,cpp}` | libusb 枚举/claim/release、bulk 事务、重试与超时、wedge 防护、`LibusbRegisterIo` | libusb | S1 |
-| `control.{hpp,cpp}` | `U3vControl` 门面：枚举 → open → ABRM；`register_io()` 交出寄存器接缝供 S2/S3 | 上三者 | S1 |
+| `transport.{hpp,cpp}` | libusb 枚举/claim/release（控制/数据/事件接口）、bulk 事务、取流通道 `StreamEndpoint`、重试与超时、`LibusbRegisterIo` | libusb | S1 / S4 |
+| `control.{hpp,cpp}` | `U3vControl` 门面：枚举 → open（控制/取流模式）→ ABRM；交出寄存器与取流端点接缝 | 上三者 | S1 / S4 |
+| `stream.{hpp,cpp}` | SIRM 协商、UVSP leader/trailer 解析、帧组装、`UvspSession` 起停流（**不依赖 libusb**） | `register_io` + `StreamEndpoint` | S4 |
 | `zip.{hpp,cpp}` | ZIP 目录解析 + raw deflate（zlib inflate，`windowBits=-15`） | zlib | S2 |
 | `xml.{hpp,cpp}` | 够用级 XML 解析（跳过注释/PI、实体、属性），不引第三方 | 无 | S2 |
 | `features.{hpp,cpp}` | 由 XML 构节点树：类型、地址链（指针→struct 偏移）、枚举、量程、Converter | `xml` | S2 |
 | `nodes.{hpp,cpp}` | `NodeAccess`：按名字类型感知读写 + 写后读回重试 | `features`+`register_io` | S2 |
 | `manifest.{hpp,cpp}` | 0x60000 表（count/entry@+8/address@+0x10/size@+0x18/hash@+0x20）→ 取 ZIP → 校验 | `zip` | S2 |
-| `native_mvs_api.{hpp,cpp}` | `NativeMvsApi`：把 U3V 能力适配成 `MvsApi`；控制类操作实现，取流恒 `kNotSupported` | 上各层 | S3 |
+| `native_mvs_api.{hpp,cpp}` | `NativeMvsApi`：把 U3V 控制与取流能力适配成 `MvsApi`；`start_grabbing()` / `get_frame()` 实装，10/12 bit 打包格式明确拒绝 | 上各层 | S3 / S4 |
 | `usb3_permissions.{hpp,cpp}` | 纯函数：设备节点权限判定 + 修复提示文案（udev 规则路径/命令） | 无 | S0 |
 
 构建归属（`CMakeLists.txt`，由 lead 统一维护）：
 
-- `diesel_hikvision_core_objects`：protocol/abrm/manifest/zip/xml/features/nodes +
+- `diesel_hikvision_core_objects`：protocol/abrm/stream/manifest/zip/xml/features/nodes +
   `usb3_permissions`（**不含 libusb**，可离线单测、可在 CI 无 libusb 时编译）。
 - `diesel_hikvision_backend_objects`：transport/control/native_mvs_api（**仅当
   `DIESEL_HIKVISION_NATIVE_USB3=ON`**）。
@@ -68,7 +71,7 @@ USB3 Vision 控制通道，并把它接入现有 `detail::MvsApi` 抽象；取�
   理由记入 `decision.md`：USB3 Vision 必须直接访问 U3V 协议，无 libusb 无法实现，
   且它比 MVS SDK 小两个量级、可静态/动态链接、无需 root 安装。
 
-## 5. 阶段验收（对应 issue 验收项，2026-12-12 全部通过）
+## 5. 阶段验收（S0–S3，对应 issue 验收项，2026-12-12 全部通过；S4 见 §8）
 
 S0：
 
@@ -124,7 +127,7 @@ S3：
 2. `apply_config()` 通过（Gain/Exposure/FrameRate/宽高/像素格式/触发模式），
    失败时错误含节点名与期望值。
 3. `start()` 返回 `kNotSupported`，文案含「GVSP 取流未实现（S4）」；状态机不进入
-   streaming、不崩溃、不假装成功。
+   streaming、不崩溃、不假装成功（S3 时点的约定；S4 已改为实装，见 §8）。
 4. 现有 mock 单测全绿（core 测试不链 SDK、不 include MVS 头）。
 5. 离线：用伪 `RegisterIo` + 仓库内小 XML fixture 驱动 `NativeMvsApi`，
    覆盖 open/apply_config/start 三条路径（无硬件可回归）。
@@ -149,7 +152,9 @@ S2 manifest/GenICam ──────┤→ S3 集成（依赖 S1+S2）→ 独�
 
 写作用域互斥：S0 写 `data/udev`、`usb3_permissions`、`camera_up.cpp`、文档；
 S1 写 `u3v/{protocol,abrm,transport,control}`；S2 写 `u3v/{zip,xml,features,nodes,manifest}`；
-S3 写 `native_mvs_api` 与 `camera_public_factory.cpp`；`CMakeLists.txt` 只由 lead 改。
+S3 写 `native_mvs_api` 与 `camera_public_factory.cpp`；S4 单开分支 `feat/usb3-streaming`，
+写 `u3v/stream.*`、`u3v/{transport,control}`、`native_mvs_api.*`、`camera_up.cpp` 与测试；
+`CMakeLists.txt` 只由 lead 改。
 
 ## 7. 风险与欠账
 
@@ -158,9 +163,12 @@ S3 写 `native_mvs_api` 与 `camera_public_factory.cpp`；`CMakeLists.txt` 只�
   滞留端点失步，不是设备硬限制；现收帧改为「先收 12 B 头、再按头里声明的长度收满」，
   2048/2060 B 单次读通过，≥4096 B 设备不回应但链路自行恢复。生产路径仍按 1500 B
   分片（`kSingleReadLimit`）是**时延策略**（单事务更可控），不是设备上限。
-- 真机 HIL 结论依赖当下插着的相机（MV-CS016-10UC `DB2967158`，Bus 004 Dev 007）；
-  **CI 永远没有相机**，所以协议/语义层由离线单测覆盖，HIL 结论单独记账（§8）。
-  换一台主机或另一台相机的复跑未做。
+- 真机 HIL 结论依赖当下插着的相机（MV-CS016-10UC `DB2967158`；S0–S3 为 Bus 004 Dev 007，
+  S4 复验为 Bus 004 Dev 008）；**CI 永远没有相机**，所以协议/语义层由离线单测覆盖，
+  HIL 结论单独记账（§8）。换一台主机或另一台相机的复跑未做。
+- S4 取流有三条设备侧硬约束：SI 参数必须写回设备上报值（16 KiB × 94 + 15104）、
+  起流顺序必须是 Stop→Start→写 SI→`Control=1`、起流路径不得再清数据端点 `0x83` 的 halt。
+  踩中任一条都表现为 bulk 超时，细节与真机证据见 §8。
 - SBRM 布局与 U3V 1.0 不符（以实测为准）；事件通道 `0x82`、心跳/会话、拔插恢复、
   多相机、DMA 大缓冲均未实现或未验证（S5）。
 - 时间戳语义、GigE 路径回归、Windows 构建未覆盖。
@@ -171,15 +179,26 @@ S3 写 `native_mvs_api` 与 `camera_public_factory.cpp`；`CMakeLists.txt` 只�
   超时（写失败/设备错误不计入）；ZIP data descriptor / EOCD 无 fixture；
   `apply_config` 无回滚。
 
-## 8. 验收记录（2026-12-12）
+## 8. 验收记录（2026-12-13）
 
 环境：Ubuntu 22.04（内核 6.8.0）、GCC 11.4、CMake 3.22.1、libusb 1.0.25、zlib 1.2.11；相机
-MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，Bus 004 Dev 007，固件
-`V4.5.3 251219 1723896`）。
+MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，固件 `V4.5.3 251219 1723896`）。S0–S3 记录时
+枚举为 Bus 004 Dev 007；2026-12-13 S4 复验为 Bus 004 Dev 008（USB3 super speed）。
 
-构建与单测（默认 `DIESEL_HIKVISION_NATIVE_USB3=AUTO→ON`）：`ctest` 全绿（`AUTO→ON`
-与显式 `=OFF` 两种构建；分组计数见 PR #33 正文）；clang-format `--dry-run --Werror`
-全绿；colcon 4 包构建 rc=0；`ldd` 无 MVS 库，core 测试源码无 MVS 头。复跑命令：
+构建与单测：
+
+- S0–S3（2026-12-12，默认 `DIESEL_HIKVISION_NATIVE_USB3=AUTO→ON`）：`ctest` 全绿（`AUTO→ON`
+  与显式 `=OFF` 两种构建；分组计数见 PR #33 正文）；clang-format `--dry-run --Werror`
+  全绿；colcon 4 包构建 rc=0；`ldd` 无 MVS 库，core 测试源码无 MVS 头。
+- S4（2026-12-13）：`build-s4`（`DIESEL_BUILD_DRIVER_HIKVISION=OFF`、
+  `DIESEL_HIKVISION_NATIVE_USB3=ON`）**274/274**；
+  `build-s4-native-off`（`NATIVE_USB3=OFF`）**198/198**；`build-s4-on`（真 MVS SDK）
+  273 用例中仅 `PlatformDispatch.HandlesStayOnCreatingBackend` 与
+  `PlatformDispatch.RoutesUsb3AndGigEToDifferentBackends` 失败
+  （`MV_CC_EnumDevicesEx2 0x8000000C`，本机无 MVS 服务），基线 `73df980` 同样失败，
+  判为环境限制非回归。dir-layout / layer-gate / clang-format 门禁全绿。
+
+复跑命令：
 `cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure`
 （native OFF 追加 `-DDIESEL_HIKVISION_NATIVE_USB3=OFF`）。
 
@@ -191,11 +210,90 @@ MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，Bus 004 Dev 007，固件
 | S1 | 枚举 / 组帧 / ACK / ABRM / 分片 / 大读恢复 | PASS | HIL 检查点全过；1000 READ 0 失败；2048/2060 B 单次读通过 |
 | S2 | manifest / ZIP / XML / 节点语义与换算 | PASS | 哈希与基线一致；1685 节点；七节点 20 轮 ≤7 ms |
 | S3 | `NativeMvsApi` + 后端分派 + `camera_up --transport usb3` | PASS | `--probe` EXIT=0；`start()` kNotSupported 且状态不变 |
-| S4 | GVSP 取流 | 未做（挂起） | `start_grabbing()` / `get_frame()` 恒 `kNotSupported` |
+| S4 | GVSP 取流：SIRM 协商、UVSP 帧组装、像素格式、帧率/时间戳 | PASS（2026-12-13） | `--probe` EXIT=0；30 帧 1440x1080 BayerRG8 / 49.55 Hz / 0 丢帧；274、198 单测全绿 |
 | S5 | 拔插恢复 / 事件 / 心跳 / 多相机 / DMA | 未做（挂起） | 只记欠账，见 §7 |
 
-取流未实现属 S4/S5：所有取流路径明确报错，不进入 streaming、不伪造数据；依赖 MVS 的
-真机项（枚举 / open / 节点读写 / 权限诊断）已由原生控制通道 HIL 覆盖。
+S4 已于 2026-12-13 落地：`start_grabbing()` 建立 `UvspSession` 并按设备给定的 SI 约束起流，
+`get_frame()` 交付 8 bit/pixel 的 Mono8/Bayer 帧；10/12 bit 打包格式明确返回
+`kNotSupported`。实现结构、关键顺序、实测数据与踩坑见下节。
+
+### S4（GVSP 取流，2026-12-13 已落地）
+
+#### 实现结构
+
+- 协议层 `u3v/stream.{hpp,cpp}`（进 `core_objects`，不依赖 libusb）：
+  - `compute_si_parameters()`：把设备 RequiredPayload/Leader/Trailer 与主机单次上限
+    （16 KiB）按 alignment 裁剪对齐，产出 PayloadSize/PayloadCount/Transfer1/Transfer2/
+    MaxLeader/MaxTrailer；
+  - `parse_uvsp_leader/trailer()`：16 B UVSP 包头 + leader 52 B + trailer 32 B；
+  - `UvspFrameReader`：leader → N 个 payload 块 + 末块 → trailer，按协商长度收满，
+    magic/长度不符视为失步；
+  - `UvspSession`：读 SBRM/SIRM、起流/停流、回滚，只依赖 `RegisterIo` + `StreamEndpoint`。
+- 传输层 `u3v/transport.*`：`ChannelMode{kControlOnly,kStreaming}`、
+  `StreamEndpoint`（data_endpoint/receive_data/clear_data_halt）、
+  `BulkChannel::stream_endpoint()`；`open_libusb_channel(bus,address)` 原签名保留，
+  新增带 mode 重载。`kStreaming` claim 控制 iface0 与数据 iface2（事件 iface1 尽力而为，
+  失败不阻塞取流），并在**打开时**清一次全部 bulk 端点 halt。`u3v/control.*` 的 `open*()`
+  接受 mode。
+- 适配层 `native_mvs_api.*`：`open_real()` 先按 `kStreaming` 打开，无数据接口回退
+  control-only；`start_grabbing()`/`stop_grabbing()`/`get_frame()` 实装，leader 的
+  `frame_id`/`timestamp`/宽高映射到 `Frame`；`camera_up --transport usb3 --frames N`
+  共用 GigE 取帧循环，`--probe` 真取一帧。
+- 测试 `test/hikvision/u3v_stream_test.cpp`：35 条离线用例，`FakeStreamEndpoint` 注入，
+  覆盖 SI 协商、UVSP 解析、帧组装/超时/失步、会话顺序、Native 适配。
+
+#### 关键顺序与设备协商
+
+1. 读 SBRM（ABRM+`0x1d8`，本机 `0x50000`）→ 读 SIRM（SBRM+`0x20`，本机 `0x62000`）。
+2. 读 SIRM Info `0x00`、RequiredPayload `0x08`、RequiredLeader `0x10`、
+   RequiredTrailer `0x14`；本机 RequiredPayload=1,555,200、leader=52、trailer=32。
+3. 写 `AcquisitionStop=1`（`0x00030808`）清上一次会话残留；再写
+   `AcquisitionStart=1`（`0x00030804`）。
+4. 依次写 SI：MaxLeader `0x18`=52、PayloadSize `0x1C`=16384、
+   PayloadCount `0x20`=94、Transfer1 `0x24`=15104、Transfer2 `0x28`=0、
+   MaxTrailer `0x2C`=32（整帧 `16384×94+15104=1,555,200 B`）。
+5. 写 SIRM `Control=1`（`0x04`）→ 从 `0x83` 收 UVSP 流；停止时 `AcquisitionStop=1`
+   + `Control=0` + 清数据端点 halt。
+
+顺序不能换：先写 SI 或先 `Control=1` 都会 `LIBUSB_ERROR_TIMEOUT`；`Stop` 必须最先，
+用来清掉上一次会话遗留的流。
+
+#### 实测数据
+
+- `--probe` EXIT=0（日志 `.dsh-tmp/hil-streaming/probe_run1.log`、`probe_run2.log`）。
+- 30 帧：`1440x1080 stride=1440`、BayerRG8、`seq=1..30`、`dev_no=0..29` 单调；
+  平均 **49.55 Hz**（29 帧 / 0.585 s；两轮 49.54 / 49.55 Hz）；统计
+  `收 31 帧 / 交付 30 / 丢弃 0 / 超时 0 / SDK 错误 3 / 字节 48211200 / 重连 0`；
+  WALL 0.75 s（含 open+close）。日志
+  `.dsh-tmp/hil-streaming/grab30_run1.log|grab30_run2.log`。
+- 连续 4 次会话（probe / grab30 / probe / grab30）全部 EXIT=0，无需重插，证明
+  `stop()` 后可再次 `start()`。
+- 库层证据 `.dsh-tmp/hil-streaming/uvsp_session_30f.log`
+  （`ok_frames=30 monotonic_timestamp=yes`）+ `uvsp_frame0.pgm`。
+- `SDK 错误 3` 不在取流路径：来自 `camera.cpp` 的 `configure_locked()`（`apply_config`
+  的 optional 节点与 tick frequency 诊断计数），probe 与 grab 都稳定为 3，
+  `最后一次 SDK 错误码: 0x00000000`，不是回归。
+- 像素格式：设备实际上报 `0x01080009 = PFNC BayerRG8`（不是交接文档的 Mono8
+  `0x01080001`）。支持 8 bit/pixel 的 Mono8 `0x01080001` 与 BayerGR8/RG8/GB8/BG8
+  `0x01080008/09/0A/0B`；10/12 bit 打包格式返回 `kNotSupported`。
+
+#### 失败现象与规避
+
+| 触发 | 现象 | 规避 |
+|---|---|---|
+| 把 SI 改成 1 MiB 单包 | bulk 读超时，设备不收 | 只写回设备上报的 16 KiB × 94 + 15104 |
+| 先写 SI / 先 `Control=1`，或漏 `AcquisitionStop` | `LIBUSB_ERROR_TIMEOUT` | Stop → Start → SI → `Control=1` |
+| `AcquisitionStart` 后、`Control=1` 前再 `clear_halt(0x83)` | 相机彻底不出流：`frame 0 leader rc=-7`、`ok=0/20`（`.dsh-tmp/s4/grab4.cpp`） | halt 只在打开通道时清一次；`stop()`/`rollback()` 里清安全 |
+| 按 Mono8 解释 BayerRG8 | 不报错，颜色信息丢失 | 以 leader 的 PFNC 码为准，保留 `pixel_format` |
+
+#### 遗留到 S5
+
+- 事件通道 iface1 IN `0x82`（设备/流事件、时间戳同步）未接；
+- 拔插恢复与重枚举（当前重连计数恒 0，掉线只报错）；
+- 心跳/会话保活、多相机并发、长跑稳定性（本轮 30 帧 ×4 会话）；
+- GigE 真机回归、第二台主机权限路径、MVS 真链接机端到端；
+- 设备 manifest 区被固件重写的观察项（2026-12-13 断电重连后 `--probe` 已复验
+  EXIT=0，仍留作 S5 韧性观察）。
 
 ### Issue #19（USB3 相机普通用户可访问）
 
