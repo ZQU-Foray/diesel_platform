@@ -2188,7 +2188,9 @@ Decision:
   起流路径（Start 之后、Control=1 之前）绝不再清。`stop()` 与 `rollback()` 里清是安全的——
   此时流已停，端点不再承载数据。
 - `UvspFrameReader` 在 leader/payload/trailer 的 magic 或长度不符时也会清一次 halt 试图
-  重建会话（超时路径不清、直接报错）；这次 mid-stream 清 halt 的副作用**没有真机证据**，
+  重建会话；只有「leader 首字节超时」是直接报 `kTimeout` 不清，leader/payload/trailer
+  已读到一部分后再超时会被转成 `kInternal` 并走同一清 halt 路径。这次 mid-stream 清
+  halt 的副作用**没有真机证据**，
   若它导致设备停流，后续只会表现为 `kTimeout`，列为 S5 待验证/改进项。
 - 推测原因是 clear_halt 复位了数据端点的 toggle/流状态，而设备在 Start 后已进入发送态，
   主机侧复位会让设备侧状态机卡死。没有在固件层证实，但现象可稳定复现，按红线处理。
@@ -2286,7 +2288,8 @@ Consequence:
 - 真机：`--probe` EXIT=0；30 帧 `1440x1080 stride=1440` BayerRG8、`seq=1..30`、
   `dev_no=0..29` 单调，平均 **约 49.5 Hz**（两轮 49.54 / 49.55 Hz，29 帧 / 0.585 s），
   统计 `收 31 帧 / 交付 30 / 丢弃 0 / 超时 0 / SDK 错误 3 / 字节 48211200 / 重连 0`，
-  WALL 0.75 s（含 open+close）；连续 4 次会话（probe/grab30/probe/grab30）全部 EXIT=0，
+  WALL 0.75 s（含 open+close）；连续 4 次会话（probe/grab30/probe/grab30）全部 EXIT=0
+  （团队复验另跑 8 次会话 `*_s4_run*.log` 同样全绿），
   无需重插，证明 stop 后可再次 start。当次本地日志在 `.dsh-tmp/hil-streaming/`
   （`probe_run*.log`、`grab30_run*.log`、`uvsp_session_30f.log`、`uvsp_frame0.pgm`），
   按 R3 口径不入库、不作为长期验收证据；可复现命令与稳定数字以本节和 plan.md 为准。
@@ -2297,7 +2300,7 @@ Consequence:
   为 0 条错误，基线 `73df980` 同样稳定 3 条，属既有诊断口径而非 S4 引入
   （`最后一次 SDK 错误码: 0x00000000`）。
 - 设备时间戳只取出未换算（已知缺口）：leader 的 `timestamp` 单调、相邻帧差
-  ≈2,018,880–2,018,922 tick（≈100 MHz），已映射到 `Frame::device_ticks`；但设备 XML
+  ≈2,018,880–2,018,922 tick（换算约 100 MHz，属推断——设备未上报频率），已映射到 `Frame::device_ticks`；但设备 XML
   无 tick 频率节点，`device_tick_frequency_hz=0`、`device_time_ns=0`、帧 `sync` 恒为
   `host_receive`。要真设备时间需补 tick 频率来源或从相邻帧差分估频，S5 处理。
 - 重启会话的已知行为：`stop()` 不排空帧池，紧接着 `start()` 可能先交付 1 帧上一会话的帧

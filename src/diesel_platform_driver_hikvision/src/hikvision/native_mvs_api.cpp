@@ -742,8 +742,10 @@ Result<void> NativeMvsApi::start_grabbing(void* raw) {
             "请确认相机是 USB3 设备、未被其它进程占用，或先用 --probe 查看打开方式"));
     }
     auto session = std::make_unique<u3v::UvspSession>(*io, *endpoint);
-    // 单块上限用设备实测上报的 payloadTransferSize（16384 B）。写更大的块（如 1 MiB）
-    // 会被设备拒收并表现为 bulk IN 超时，见 decision.md 的 SI 协商记录。
+    // 单块上限取主机 16 KiB（`u3v::kDefaultMaximumTransferSize`）与设备能力中的较小者，
+    // 再按 SIRM Info 的对齐位向上对齐；本机设备整帧载荷 1,555,200 B，故协商为
+    // 16384 B × 94 + 15104 B。不要把 16384 当设备上报值：写 1 MiB 单包会被设备拒收
+    // 并表现为 bulk IN 超时，见 decision.md 的 SI 协商记录。
     const auto started = session->start(state.sbrm_address, u3v::kDefaultMaximumTransferSize);
     if (!started.ok()) {
         return Result<void>::failure(started.error());

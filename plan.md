@@ -416,7 +416,8 @@
 
 ### M17 交付物（USB3 Vision GVSP 取流：S4）
 
-> 分支 `feat/usb3-streaming`，记录时间 2026-12-13；提交链见下表（HEAD `484c95d`）。
+> 分支 `feat/usb3-streaming`，记录时间 2026-12-13；HEAD 以
+> `git log -1 --format=%h` 为准，下表为本逻辑单元的提交链。
 > 设计/验收全文见
 > [docs/usb3_vision_native_plan.md](docs/usb3_vision_native_plan.md) §8。
 
@@ -475,7 +476,9 @@
   Bus 004 Device 008）：
   - `--probe` **EXIT=0**，日志 `.dsh-tmp/hil-streaming/probe_run1.log`、
     `probe_run2.log`；连续 4 次会话（probe / grab30 / probe / grab30）全部 EXIT=0，
-    无需重插，证明 `stop()` 后可再次 `start()`。
+    无需重插，证明 `stop()` 后可再次 `start()`；团队复验另跑 8 次会话
+    （`--probe`×2、`--frames 30`×2、`--frames 5`、同会话 `stop→start` 等，
+    `.dsh-tmp/hil-streaming/*_s4_run*.log`）同样全部 EXIT=0。
   - 30 帧：`1440x1080 stride=1440`、BayerRG8、`seq=1..30`、`dev_no=0..29` 单调；
     平均帧率 **约 49.5 Hz**（两轮 49.54 / 49.55 Hz，29 帧 / 0.585 s）；
     统计 `收 31 帧 / 交付 30 / 丢弃 0 / 超时 0 / SDK 错误 3 / 字节 48211200 / 重连 0`，
@@ -488,7 +491,7 @@
     条错误；基线 `73df980` 同样稳定 3 条，属既有诊断口径，不是 S4 引入
     （`最后一次 SDK 错误码: 0x00000000`）。
   - 设备时间戳只取出未换算（已知缺口）：leader 的 `timestamp` 单调、相邻帧差
-    ≈2,018,880–2,018,922 tick（≈100 MHz），已映射到 `Frame::device_ticks`；但设备 XML
+    ≈2,018,880–2,018,922 tick（换算约 100 MHz，属推断——设备未上报频率），已映射到 `Frame::device_ticks`；但设备 XML
     没有 tick 频率节点，`device_tick_frequency_hz=0`，`device_time_ns` 仍为 0、帧 `sync`
     恒为 `host_receive`。要拿到真实设备时间需补 tick 频率来源或从相邻帧差分估频，留 S5
     （`.dsh-tmp/hil-streaming/tscheck30_run1.log`）。
@@ -510,6 +513,8 @@
   `AcquisitionStart` 后清已证会让相机停流）；若它停流，后续只会 `kTimeout`，S5 验证或
   改为不清 halt 重建会话；
 - 拔插恢复与重枚举（当前重连计数恒 0，掉线只报错不自动恢复）；
+- 错误码跨后端语义：原生运行期遇到不支持的 PFNC 返回 `kNotSupported`，MVS 配置期
+  返回 `kUnsupportedFormat`，同一类失败在两后端错误码不同，S5 统一；
 - 心跳/会话保活、多相机并发、长跑稳定性（本轮只跑 30 帧 ×4 会话）；
 - GigE 真机回归、第二台主机权限路径、MVS 真链接机端到端；
 - 设备 manifest 区被固件重写的观察项（2026-12-13 断电重连后 `--probe` 已复验 EXIT=0，

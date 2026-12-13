@@ -278,7 +278,7 @@ S4 已于 2026-12-13 落地：`start_grabbing()` 建立 `UvspSession`，按设�
   WALL 0.75 s（含 open+close）。日志
   `.dsh-tmp/hil-streaming/grab30_run1.log|grab30_run2.log`。
 - 连续 4 次会话（probe / grab30 / probe / grab30）全部 EXIT=0，无需重插，证明
-  `stop()` 后可再次 `start()`。
+  `stop()` 后可再次 `start()`；团队复验另跑 8 次会话（`*_s4_run*.log`）同样全 EXIT=0。
 - 库层证据 `.dsh-tmp/hil-streaming/uvsp_session_30f.log`
   （`ok_frames=30 monotonic_timestamp=yes`）+ `uvsp_frame0.pgm`。
 - `SDK 错误 3` 不在取流路径：`camera.cpp` 的 `configure_locked()` 调
@@ -288,7 +288,7 @@ S4 已于 2026-12-13 落地：`start_grabbing()` 建立 `UvspSession`，按设�
   optional 节点实测 0 条错误；基线 `73df980` 同样稳定 3 条，属既有诊断口径，不是 S4
   引入（`最后一次 SDK 错误码: 0x00000000`）。
 - 设备时间戳只取出未换算（已知缺口）：leader 的 `timestamp` 单调、相邻帧差
-  ≈2,018,880–2,018,922 tick（≈100 MHz），已映射到 `Frame::device_ticks`；但设备 XML
+  ≈2,018,880–2,018,922 tick（换算约 100 MHz，属推断——设备未上报频率），已映射到 `Frame::device_ticks`；但设备 XML
   无 tick 频率节点，`device_tick_frequency_hz=0`、`device_time_ns=0`、帧 `sync` 恒为
   `host_receive`。要真设备时间需补 tick 频率来源或从相邻帧差分估频，留 S5
   （`.dsh-tmp/hil-streaming/tscheck30_run1.log`）。

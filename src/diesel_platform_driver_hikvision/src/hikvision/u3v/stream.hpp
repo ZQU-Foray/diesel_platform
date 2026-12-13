@@ -259,8 +259,9 @@ class UvspFrameReader {
      * @param buffer 目标缓冲；容量必须 ≥ `parameters.payload_size` 对应的整帧字节数。
      * @param capacity 缓冲容量。
      * @param timeout_ms 整帧预算。
-     * @return 收到的帧；`capacity` 不足返回 `kFrameTooLarge`，格式不支持返回
-     * `kUnsupportedFormat`，magic/长度不符返回 `kInternal`。
+     * @return 收到的帧；`capacity` 不足返回 `kFrameTooLarge`，leader 首字节超时返回
+     * `kTimeout`，magic/长度不符或收帧中途超时返回 `kInternal`（并清一次数据端点
+     * halt 以重建会话）。像素格式不在支持范围由适配层映射为 `kNotSupported`。
      */
     Result<UvspFrame> read(std::uint8_t* buffer, std::size_t capacity, std::uint32_t timeout_ms);
 
