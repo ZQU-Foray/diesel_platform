@@ -48,9 +48,12 @@ class NativeMvsApi final : public MvsApi {
      * @param io 伪寄存器接缝，必须比 `NativeMvsApi` 活得久（测试持有）。
      * @param device 枚举时应返回的设备描述。
      * @param nodes 已由同一模型建立的节点访问器；为空时 `open_device()` 失败。
+     * @param stream 伪数据端点（S4 取流测试用）；为空时 `start_grabbing()` 按
+     *        「没有数据端点」失败。只在第一个 `create_handle()` 上生效。
      */
     NativeMvsApi(std::shared_ptr<u3v::RegisterIo> io, DeviceDescriptor device,
-                 std::unique_ptr<u3v::NodeAccess> nodes);
+                 std::unique_ptr<u3v::NodeAccess> nodes,
+                 std::unique_ptr<u3v::StreamEndpoint> stream = nullptr);
 
     /// @brief 是否处于注入模式（测试用）。
     bool injected() const noexcept;
@@ -121,6 +124,7 @@ class NativeMvsApi final : public MvsApi {
     std::shared_ptr<u3v::RegisterIo> injected_io_;
     DeviceDescriptor injected_device_;
     std::unique_ptr<u3v::NodeAccess> injected_nodes_;
+    std::unique_ptr<u3v::StreamEndpoint> injected_stream_;
 
     /// 最近一次枚举结果，用于 DeviceDescriptor → bus/address 映射。
     mutable std::mutex cache_mutex_;

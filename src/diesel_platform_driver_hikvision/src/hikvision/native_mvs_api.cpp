@@ -31,14 +31,6 @@ namespace {
 /// @brief 句柄魔数（"UNV3"），用于拒绝把别的后端句柄传进来。
 constexpr std::uint32_t kNativeHandleMagic = 0x554E5633U;
 
-constexpr const char* kGvspUnsupported =
-    "USB3 Vision GVSP 取流未实现（S4）：原生后端当前只打通控制通道，"
-    "不支持取流；请使用 GigE 相机或等待 S4。";
-
-Error unsupported(const char* detail) {
-    return make_error(ErrorCode::kNotSupported, std::string(kGvspUnsupported) + detail);
-}
-
 std::string trim_fixed_string(const std::vector<std::uint8_t>& bytes) {
     std::size_t size = 0;
     while (size < bytes.size() && bytes[size] != 0) {
@@ -101,6 +93,61 @@ std::string group_name_of(gid_t gid) {
     return group == nullptr ? std::string() : std::string(group->gr_name);
 }
 
+/// @brief PFNC 像素格式码 → 驱动的 `adapted::PixelFormat`。
+///
+/// 只映射 8 bit/pixel、单 plane 的格式：UVSP payload 是裸像素，驱动不做像素格式转换，
+/// `CameraImpl::publish_frame()` 也按 `stride = width` 交付，10/12 bit 打包格式的解包
+/// 与 stride 规则都不同，因此归为不支持（如实报错，不冒充 8 bit 交付）。
+///
+/// 码值来源：GenICam PFNC 1.1 的 `PixelFormat` 表；本机 MV-CS016-10UC 在 UVSP leader
+/// 里上报 `BayerRG8`（0x01080009），见 decision.md 的 S4 真机记录。
+bool map_pfnc_pixel_format(std::uint32_t pfnc, adapted::PixelFormat& out) noexcept {
+    switch (pfnc) {
+    case u3v::kUvspPixelFormatMono8:
+        out = adapted::PixelFormat::kMono8;
+        return true;
+    case u3v::kUvspPixelFormatBayerGr8:
+        out = adapted::PixelFormat::kBayerGR8;
+        return true;
+    case u3v::kUvspPixelFormatBayerRg8:
+        out = adapted::PixelFormat::kBayerRG8;
+        return true;
+    case u3v::kUvspPixelFormatBayerGb8:
+        out = adapted::PixelFormat::kBayerGB8;
+        return true;
+    case u3v::kUvspPixelFormatBayerBg8:
+        out = adapted::PixelFormat::kBayerBG8;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// @brief PFNC 码的可读名称，只用于错误文案。
+const char* pfnc_name(std::uint32_t pfnc) noexcept {
+    switch (pfnc) {
+    case u3v::kUvspPixelFormatMono8:
+        return "Mono8";
+    case u3v::kUvspPixelFormatBayerGr8:
+        return "BayerGR8";
+    case u3v::kUvspPixelFormatBayerRg8:
+        return "BayerRG8";
+    case u3v::kUvspPixelFormatBayerGb8:
+        return "BayerGB8";
+    case u3v::kUvspPixelFormatBayerBg8:
+        return "BayerBG8";
+    default:
+        return "未知格式";
+    }
+}
+
+/// @brief 8 位十六进制文本；PFNC 码值（如 0x01080009）用十进制不可读。
+std::string hex_u32(std::uint32_t value) {
+    char buffer[11] = {};
+    std::snprintf(buffer, sizeof(buffer), "%08X", value);
+    return std::string(buffer);
+}
+
 // 排完序后把 index 重编成最终下标；DeviceDescriptor::index 只用于诊断。
 void renumber(std::vector<DeviceDescriptor>& devices) {
     for (std::size_t i = 0; i < devices.size(); ++i) {
@@ -109,6 +156,27 @@ void renumber(std::vector<DeviceDescriptor>& devices) {
 }
 
 } // namespace
+
+/**
+ * @brief 原生后端的帧视图：自持一块载荷缓冲，归还时回到句柄的空闲列表复用。
+ *
+ * 与 MVS 的 `RealFrameView` 不同，这里没有「SDK 缓冲」要归还——数据是我们自己
+ * 从 bulk 端点读进 `bytes` 的，`free_frame()` 只负责把视图放回池子，避免每帧
+ * 重新分配 1.5 MB。
+ */
+class NativeFrame final : public FrameView {
+  public:
+    const std::uint8_t* data() const noexcept override {
+        return bytes.data();
+    }
+
+    const FrameInfoView& info() const noexcept override {
+        return info_;
+    }
+
+    std::vector<std::uint8_t> bytes;
+    FrameInfoView info_;
+};
 
 struct NativeMvsApi::Handle {
     std::uint32_t magic = kNativeHandleMagic;
@@ -120,6 +188,18 @@ struct NativeMvsApi::Handle {
     u3v::FeatureModel model;
     std::unique_ptr<u3v::NodeAccess> nodes;
 
+    /// @brief ABRM 声明的 SBRM 地址；0 表示未知，取流时回落到读 ABRM 0x1D8。
+    std::uint64_t sbrm_address = 0;
+    /// @brief `set_image_node_count` 记录的缓冲数下限（默认 2，见 `kMinimumPoolSlots`）。
+    std::uint32_t image_node_count = 2;
+    bool grabbing = false;
+    /// @brief 注入模式下的伪数据端点（真机模式由 `control->stream_endpoint()` 提供）。
+    std::unique_ptr<u3v::StreamEndpoint> injected_stream;
+    /// @brief 本轮取流的 SI 会话；`start_grabbing()` 建立，`stop_grabbing()` 拆除。
+    std::unique_ptr<u3v::UvspSession> session;
+    /// @brief `free_frame()` 归还的帧，`get_frame()` 优先复用。
+    std::vector<std::unique_ptr<NativeFrame>> spare_frames;
+
     ExceptionCallback exception_callback = nullptr;
     void* exception_user = nullptr;
 };
@@ -127,9 +207,10 @@ struct NativeMvsApi::Handle {
 NativeMvsApi::NativeMvsApi() = default;
 
 NativeMvsApi::NativeMvsApi(std::shared_ptr<u3v::RegisterIo> io, DeviceDescriptor device,
-                           std::unique_ptr<u3v::NodeAccess> nodes)
+                           std::unique_ptr<u3v::NodeAccess> nodes,
+                           std::unique_ptr<u3v::StreamEndpoint> stream)
     : injected_io_(std::move(io)), injected_device_(std::move(device)),
-      injected_nodes_(std::move(nodes)) {
+      injected_nodes_(std::move(nodes)), injected_stream_(std::move(stream)) {
 }
 
 NativeMvsApi::~NativeMvsApi() = default;
@@ -217,6 +298,10 @@ Result<void*> NativeMvsApi::create_handle(const DeviceDescriptor& device) {
     }
     handle->device = device;
     handle->injected = injected_io_ != nullptr;
+    if (handle->injected && injected_stream_ != nullptr) {
+        // 伪端点有状态（记录读了多少字节），只给第一个句柄；测试里每个用例新建 api。
+        handle->injected_stream = std::move(injected_stream_);
+    }
     return static_cast<void*>(handle.release());
 }
 
@@ -379,13 +464,24 @@ Result<void> NativeMvsApi::open_real(Handle& handle) {
 
     // serial 优先；serial 为空或按 serial 打不开时，落到 bus/address 直开（非 root
     // 场景枚举读不到序列号时，这是唯一能拿到真实 libusb 错误码的路径）。
-    Result<void> opened =
-        Result<void>::failure(make_error(ErrorCode::kInvalidArgument, "未尝试打开"));
-    if (plan.value().has_serial()) {
-        opened = control->open_by_serial(plan.value().serial);
-    }
-    if (!opened.ok() && plan.value().has_address()) {
-        opened = control->open_by_address(plan.value().bus_number, plan.value().device_address);
+    // 直接以取流模式打开：claim 数据/事件接口并对全部 bulk 端点 clear_halt。
+    // 设备没有声明数据接口时退回只控制模式——控制通道（--probe / 节点读写）仍然可用，
+    // 但 start_grabbing() 会明确报「没有数据端点」，不会假装能取流。
+    auto open_channel = [&control, &plan](u3v::ChannelMode mode) {
+        Result<void> opened =
+            Result<void>::failure(make_error(ErrorCode::kInvalidArgument, "未尝试打开"));
+        if (plan.value().has_serial()) {
+            opened = control->open_by_serial(plan.value().serial, mode);
+        }
+        if (!opened.ok() && plan.value().has_address()) {
+            opened = control->open_by_address(plan.value().bus_number, plan.value().device_address,
+                                              mode);
+        }
+        return opened;
+    };
+    Result<void> opened = open_channel(u3v::ChannelMode::kStreaming);
+    if (!opened.ok() && opened.error().code == ErrorCode::kNotSupported) {
+        opened = open_channel(u3v::ChannelMode::kControlOnly);
     }
     if (!opened.ok()) {
         return Result<void>::failure(annotate_open_error(opened.error(), descriptor));
@@ -436,6 +532,8 @@ Result<void> NativeMvsApi::open_real(Handle& handle) {
 
     handle.model = std::move(model.value());
     handle.nodes = std::make_unique<u3v::NodeAccess>(control->register_io(), handle.model);
+    // SBRM 地址来自 ABRM 0x1D8；0 表示设备没有声明，取流时 UvspSession 会自己再读一次。
+    handle.sbrm_address = control->sbrm_address();
     handle.control = std::move(control);
     handle.opened = true;
     return Result<void>::success();
@@ -467,6 +565,11 @@ Result<void> NativeMvsApi::close_device(void* raw) {
     if (!state.opened) {
         return Result<void>::success();
     }
+    if (state.grabbing) {
+        static_cast<void>(stop_grabbing(raw));
+    }
+    state.session.reset();
+    state.spare_frames.clear();
     state.opened = false;
     state.nodes.reset();
     state.model = u3v::FeatureModel();
@@ -594,8 +697,13 @@ Result<void> NativeMvsApi::set_image_node_count(void* raw, std::uint32_t count) 
         return Result<void>::failure(
             make_error(ErrorCode::kNotOpen, "USB3 相机尚未打开，不能设置缓冲数"));
     }
-    static_cast<void>(count);
-    // 缓冲数是 GVSP 取流参数；控制通道阶段没有缓冲可设，保持空操作而不是报错。
+    if (count == 0) {
+        return Result<void>::failure(
+            make_error(ErrorCode::kInvalidArgument, "缓冲数不能为 0：最少需要 1 块收帧缓冲"));
+    }
+    // 缓冲数是 GVSP 取流的帧槽数：`get_frame()` 复用 `free_frame()` 归还的缓冲。
+    // 下限 2 与相机侧 `kMinimumPoolSlots` 对齐——只有 1 块时采集与消费无法重叠。
+    handle.value()->image_node_count = std::max<std::uint32_t>(2, count);
     return Result<void>::success();
 }
 
@@ -604,11 +712,45 @@ Result<void> NativeMvsApi::start_grabbing(void* raw) {
     if (!handle.ok()) {
         return Result<void>::failure(handle.error());
     }
-    if (!handle.value()->opened) {
+    Handle& state = *handle.value();
+    if (!state.opened) {
         return Result<void>::failure(
             make_error(ErrorCode::kNotOpen, "USB3 相机尚未打开，不能启动取流"));
     }
-    return Result<void>::failure(unsupported("；相机状态保持不变。"));
+    if (state.grabbing) {
+        return Result<void>::failure(
+            make_error(ErrorCode::kAlreadyOpen, "USB3 取流已经在进行中（重复 start_grabbing）"));
+    }
+    u3v::StreamEndpoint* endpoint = nullptr;
+    u3v::RegisterIo* io = nullptr;
+    if (state.injected) {
+        endpoint = state.injected_stream.get();
+        io = injected_io_.get();
+    } else if (state.control != nullptr) {
+        endpoint = state.control->stream_endpoint();
+        io = &state.control->register_io();
+    }
+    if (io == nullptr) {
+        return Result<void>::failure(
+            make_error(ErrorCode::kNotOpen, "USB3 相机控制通道尚未建立，不能启动取流"));
+    }
+    if (endpoint == nullptr) {
+        // 只控制模式（设备没有声明数据接口时回落）或注入模式没给伪端点：如实报告。
+        return Result<void>::failure(make_error(
+            ErrorCode::kNotSupported,
+            "USB3 相机没有可用的数据端点（bInterfaceProtocol=0x02 + bulk IN），无法取流；"
+            "请确认相机是 USB3 设备、未被其它进程占用，或先用 --probe 查看打开方式"));
+    }
+    auto session = std::make_unique<u3v::UvspSession>(*io, *endpoint);
+    // 单块上限用设备实测上报的 payloadTransferSize（16384 B）。写更大的块（如 1 MiB）
+    // 会被设备拒收并表现为 bulk IN 超时，见 decision.md 的 SI 协商记录。
+    const auto started = session->start(state.sbrm_address, u3v::kDefaultMaximumTransferSize);
+    if (!started.ok()) {
+        return Result<void>::failure(started.error());
+    }
+    state.session = std::move(session);
+    state.grabbing = true;
+    return Result<void>::success();
 }
 
 Result<void> NativeMvsApi::stop_grabbing(void* raw) {
@@ -616,11 +758,22 @@ Result<void> NativeMvsApi::stop_grabbing(void* raw) {
     if (!handle.ok()) {
         return Result<void>::failure(handle.error());
     }
-    if (!handle.value()->opened) {
+    Handle& state = *handle.value();
+    if (!state.opened) {
         return Result<void>::failure(
             make_error(ErrorCode::kNotOpen, "USB3 相机尚未打开，没有可停止的取流"));
     }
-    // 从未进入取流状态，stop 是幂等的无害操作。
+    if (!state.grabbing || state.session == nullptr) {
+        // 从未进入取流状态：stop 是幂等的无害操作。
+        state.session.reset();
+        return Result<void>::success();
+    }
+    const auto stopped = state.session->stop();
+    state.session.reset();
+    state.grabbing = false;
+    if (!stopped.ok()) {
+        return Result<void>::failure(stopped.error());
+    }
     return Result<void>::success();
 }
 
@@ -629,13 +782,72 @@ Result<std::unique_ptr<FrameView>> NativeMvsApi::get_frame(void* raw, std::uint3
     if (!handle.ok()) {
         return Result<std::unique_ptr<FrameView>>::failure(handle.error());
     }
-    static_cast<void>(timeout_ms);
-    return Result<std::unique_ptr<FrameView>>::failure(unsupported("，没有帧可取。"));
+    Handle& state = *handle.value();
+    if (!state.grabbing || state.session == nullptr) {
+        return Result<std::unique_ptr<FrameView>>::failure(
+            make_error(ErrorCode::kNotOpen, "USB3 相机尚未 start_grabbing，没有帧可取"));
+    }
+    const u3v::SiParameters parameters = state.session->parameters();
+    std::unique_ptr<NativeFrame> frame;
+    if (!state.spare_frames.empty()) {
+        frame = std::move(state.spare_frames.back());
+        state.spare_frames.pop_back();
+    } else {
+        frame = std::make_unique<NativeFrame>();
+    }
+    if (frame->bytes.size() != parameters.payload_bytes()) {
+        frame->bytes.resize(parameters.payload_bytes());
+    }
+    const auto read =
+        state.session->read_frame(frame->bytes.data(), frame->bytes.size(), timeout_ms);
+    if (!read.ok()) {
+        // 超时/中断都要把缓冲放回去：下一帧仍然复用它。
+        state.spare_frames.push_back(std::move(frame));
+        return Result<std::unique_ptr<FrameView>>::failure(read.error());
+    }
+    const u3v::UvspLeader& leader = read.value().leader;
+    adapted::PixelFormat pixel_format = adapted::PixelFormat::kMono8;
+    if (!map_pfnc_pixel_format(leader.pixel_format, pixel_format)) {
+        state.spare_frames.push_back(std::move(frame));
+        return Result<std::unique_ptr<FrameView>>::failure(
+            make_error(ErrorCode::kNotSupported,
+                       "UVSP 帧的 pixel_format=0x" + hex_u32(leader.pixel_format) + "（" +
+                           pfnc_name(leader.pixel_format) +
+                           "）尚未支持；原生后端只处理 8 bit/pixel 的 Mono8 与 Bayer*8"
+                           "（0x01080001/0x01080008/0x01080009/0x0108000A/0x0108000B）"));
+    }
+    frame->info_ = FrameInfoView{};
+    frame->info_.width = leader.width;
+    frame->info_.height = leader.height;
+    frame->info_.frame_length = static_cast<std::uint32_t>(read.value().payload_size);
+    frame->info_.pixel_format = pixel_format;
+    // UVSP frame_id 是设备侧帧号（每帧 +1），映射到 `ImageFrame::device_frame_number`。
+    frame->info_.frame_number = static_cast<std::uint32_t>(leader.frame_id);
+    // 设备时间戳是 GVSP/SI 里的 u64 tick，`timestamp.cpp` 按 `DeviceTickFrequency` 换算。
+    frame->info_.device_ticks = leader.timestamp;
+    return Result<std::unique_ptr<FrameView>>(std::unique_ptr<FrameView>(frame.release()));
 }
 
 void NativeMvsApi::free_frame(void* raw, std::unique_ptr<FrameView> frame) noexcept {
-    static_cast<void>(raw);
-    static_cast<void>(frame);
+    if (frame == nullptr) {
+        return;
+    }
+    auto handle = handle_of(raw);
+    if (!handle.ok()) {
+        return;
+    }
+    Handle& state = *handle.value();
+    auto* native = dynamic_cast<NativeFrame*>(frame.get());
+    if (native == nullptr) {
+        // 不是本后端产出的视图（例如测试夹具），交给 unique_ptr 正常析构。
+        return;
+    }
+    frame.release();
+    if (state.spare_frames.size() >= state.image_node_count) {
+        delete native;
+        return;
+    }
+    state.spare_frames.emplace_back(native);
 }
 
 Result<std::uint32_t> NativeMvsApi::optimal_packet_size(void* raw) {
