@@ -743,7 +743,7 @@ Result<void> NativeMvsApi::start_grabbing(void* raw) {
     }
     auto session = std::make_unique<u3v::UvspSession>(*io, *endpoint);
     // 单块上限取主机 16 KiB（`u3v::kDefaultMaximumTransferSize`）与设备能力中的较小者，
-    // 再按 SIRM Info 的对齐位向上对齐；本机设备整帧载荷 1,555,200 B，故协商为
+    // 再按 SIRM Info 的对齐位向下取整；本机设备整帧载荷 1,555,200 B，故协商为
     // 16384 B × 94 + 15104 B。不要把 16384 当设备上报值：写 1 MiB 单包会被设备拒收
     // 并表现为 bulk IN 超时，见 decision.md 的 SI 协商记录。
     const auto started = session->start(state.sbrm_address, u3v::kDefaultMaximumTransferSize);

@@ -316,6 +316,8 @@ S4 已于 2026-12-13 落地：`start_grabbing()` 建立 `UvspSession`，按设�
 - 失步恢复路径里 mid-stream `clear_data_halt()` 的副作用未验证（`open` 时清已证安全，
   `AcquisitionStart` 后清已证会让相机停流）；若它停流，后续只会 `kTimeout`，S5 验证或
   改为不清 halt 重建会话；
+- 错误码跨后端语义：原生运行期遇到不支持的 PFNC 返回 `kNotSupported`，MVS 配置期
+  返回 `kUnsupportedFormat`，同一类失败在两后端错误码不同，S5 统一；
 - 拔插恢复与重枚举（当前重连计数恒 0，掉线只报错）；
 - 心跳/会话保活、多相机并发、长跑稳定性（本轮 30 帧 ×4 会话）；
 - GigE 真机回归、第二台主机权限路径、MVS 真链接机端到端；

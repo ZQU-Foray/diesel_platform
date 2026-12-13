@@ -2192,6 +2192,10 @@ Decision:
   已读到一部分后再超时会被转成 `kInternal` 并走同一清 halt 路径。这次 mid-stream 清
   halt 的副作用**没有真机证据**，
   若它导致设备停流，后续只会表现为 `kTimeout`，列为 S5 待验证/改进项。
+  另：payload/trailer 首块即 0 B 超时也会走清 halt 路径（返回 `kTimeout`），与上述未验证
+  副作用同源。
+- S5 遗留：错误码跨后端语义——原生运行期不支持 PFNC 返回 `kNotSupported`，MVS 配置期
+  返回 `kUnsupportedFormat`，S5 统一（清单见 `plan.md`）。
 - 推测原因是 clear_halt 复位了数据端点的 toggle/流状态，而设备在 Start 后已进入发送态，
   主机侧复位会让设备侧状态机卡死。没有在固件层证实，但现象可稳定复现，按红线处理。
 
