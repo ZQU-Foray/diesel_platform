@@ -68,6 +68,9 @@ set(DIESEL_HIKVISION_CORE_SOURCES
     src/hikvision/u3v/manifest.cpp
     src/hikvision/u3v/nodes.cpp
     src/hikvision/u3v/protocol.cpp
+    # 取流协议层（SIRM 协商 + UVSP 解析 + 帧组装）：只依赖 RegisterIo/StreamEndpoint
+    # 抽象，不碰 libusb，因此 OFF 构建与无相机单测都能编。
+    src/hikvision/u3v/stream.cpp
     src/hikvision/u3v/xml.cpp
     src/hikvision/u3v/zip.cpp
 )
