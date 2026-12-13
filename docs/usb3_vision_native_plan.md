@@ -207,3 +207,9 @@ MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`，Bus 004 Dev 007，固件
 | 与 MVS 规则共存且不夺权 | PASS | 本仓规则只设 `MODE` / `GROUP`，不写 `OWNER` / `SYMLINK` / `ENV` |
 
 未验证项：另一台主机 / 另一台相机复跑 HIL、Windows 构建、GigE 与原生通道同机长时并存。
+
+**复验记录（2026-12-13 10:09）**：审计会话后段设备 manifest 区被固件改写导致
+`--probe` 曾报 EXIT=5（代码无写该区域路径，旧版二进制同样失败）。物理断电重连后
+相机重新枚举为 `Bus 004 Device 008`，`diesel_hikvision_up --transport usb3
+--serial DB2967158 --probe` 再次 **EXIT=0**（manifest→ZIP→XML→节点链路完整）。该
+现象判为设备侧固件行为，记为 S5 韧性观察项：现场遇到 EXIT=5 先断电重连，再排查。
