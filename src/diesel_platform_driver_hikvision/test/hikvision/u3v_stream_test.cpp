@@ -36,8 +36,7 @@ class RegisterBank final : public RegisterIo {
                                          it->second.begin() + static_cast<std::ptrdiff_t>(size));
     }
 
-    Result<void> write(std::uint64_t address, const std::uint8_t* data,
-                       std::size_t size) override {
+    Result<void> write(std::uint64_t address, const std::uint8_t* data, std::size_t size) override {
         if (size == 4) {
             write_log_.emplace_back(address, load_u32_le(data));
         }
@@ -169,13 +168,13 @@ std::vector<std::uint8_t> make_trailer(std::uint64_t payload_size,
 }
 
 /// @brief 按 UVSP 线上格式拼一帧：leader + payload + trailer。
-std::vector<std::uint8_t> make_wire_frame(std::uint64_t frame_id, const std::vector<std::uint8_t>& payload,
+std::vector<std::uint8_t> make_wire_frame(std::uint64_t frame_id,
+                                          const std::vector<std::uint8_t>& payload,
                                           std::uint32_t width, std::uint32_t height,
                                           std::uint32_t pixel_format = kUvspPixelFormatMono8,
                                           std::uint64_t timestamp = 123456) {
-    std::vector<std::uint8_t> frame = make_leader(frame_id, width, height, pixel_format,
-                                                  kUvspPayloadTypeImage, kUvspLeaderMagic,
-                                                  timestamp);
+    std::vector<std::uint8_t> frame = make_leader(
+        frame_id, width, height, pixel_format, kUvspPayloadTypeImage, kUvspLeaderMagic, timestamp);
     frame.insert(frame.end(), payload.begin(), payload.end());
     const std::vector<std::uint8_t> trailer = make_trailer(payload.size());
     frame.insert(frame.end(), trailer.begin(), trailer.end());
@@ -208,8 +207,8 @@ TEST(SiParametersTest, MatchesDeviceReport) {
 
 TEST(SiParametersTest, AlignsPayloadSizeAndEndsExactly) {
     // 对齐 4 B（对齐位为 2）、主机上限 1000 B：块大小向下对齐到 1000 B，末块补齐到 4 B 边界。
-    auto parameters = compute_si_parameters(2U << 24, 2502U, kUvspLeaderSize, kUvspTrailerSize,
-                                            1000U);
+    auto parameters =
+        compute_si_parameters(2U << 24, 2502U, kUvspLeaderSize, kUvspTrailerSize, 1000U);
     ASSERT_TRUE(parameters.ok()) << parameters.error().message;
     const SiParameters& si = parameters.value();
     EXPECT_EQ(si.alignment, 4U);
@@ -225,16 +224,15 @@ TEST(SiParametersTest, AlignsPayloadSizeAndEndsExactly) {
 TEST(SiParametersTest, RejectsIncompatibleAlignmentForUvspLeader) {
     // 对齐 16 B 会把 52 B 的 UVSP leader 顶到 64 B：本实现不解码那种布局，
     // 必须显式报 kNotSupported，而不是按 52 B 解析一帧错位的包。
-    auto parameters = compute_si_parameters(4U << 24, 3000U, kUvspLeaderSize, kUvspTrailerSize,
-                                            1000U);
+    auto parameters =
+        compute_si_parameters(4U << 24, 3000U, kUvspLeaderSize, kUvspTrailerSize, 1000U);
     ASSERT_FALSE(parameters.ok());
     EXPECT_EQ(parameters.error().code, ErrorCode::kNotSupported);
     EXPECT_NE(parameters.error().message.find("leader"), std::string::npos);
 }
 
 TEST(SiParametersTest, LeaderAndTrailerFallBackToUvspLayout) {
-    auto parameters =
-        compute_si_parameters(0, 100, 0, 0, kDefaultMaximumTransferSize);
+    auto parameters = compute_si_parameters(0, 100, 0, 0, kDefaultMaximumTransferSize);
     ASSERT_TRUE(parameters.ok()) << parameters.error().message;
     EXPECT_EQ(parameters.value().max_leader_size, kUvspLeaderSize);
     EXPECT_EQ(parameters.value().max_trailer_size, kUvspTrailerSize);
@@ -260,8 +258,8 @@ TEST(SiParametersTest, RejectsIncompatibleLeaderSize) {
 }
 
 TEST(SiParametersTest, RejectsAbsurdAlignmentShift) {
-    auto parameters = compute_si_parameters(0xff000000U, 100, kUvspLeaderSize, kUvspTrailerSize,
-                                            16384);
+    auto parameters =
+        compute_si_parameters(0xff000000U, 100, kUvspLeaderSize, kUvspTrailerSize, 16384);
     ASSERT_FALSE(parameters.ok());
     EXPECT_EQ(parameters.error().code, ErrorCode::kInvalidArgument);
 }
@@ -293,8 +291,8 @@ TEST(UvspParseTest, LeaderRejectsTruncatedBuffer) {
 }
 
 TEST(UvspParseTest, LeaderRejectsBadMagic) {
-    const std::vector<std::uint8_t> wire = make_leader(1, 4, 4, kUvspPixelFormatMono8,
-                                                       kUvspPayloadTypeImage, 0xdeadbeefU);
+    const std::vector<std::uint8_t> wire =
+        make_leader(1, 4, 4, kUvspPixelFormatMono8, kUvspPayloadTypeImage, 0xdeadbeefU);
     auto leader = parse_uvsp_leader(wire.data(), wire.size());
     ASSERT_FALSE(leader.ok());
     EXPECT_EQ(leader.error().code, ErrorCode::kInternal);

@@ -13,8 +13,7 @@ namespace {
 
 std::string hex(std::uint64_t value) {
     std::array<char, 32> buffer{};
-    std::snprintf(buffer.data(), buffer.size(), "0x%llx",
-                  static_cast<unsigned long long>(value));
+    std::snprintf(buffer.data(), buffer.size(), "0x%llx", static_cast<unsigned long long>(value));
     return std::string(buffer.data());
 }
 
@@ -24,8 +23,7 @@ std::uint16_t read_le_u16(const std::uint8_t* data) noexcept {
 }
 
 std::uint32_t read_le_u32(const std::uint8_t* data) noexcept {
-    return static_cast<std::uint32_t>(data[0]) |
-           (static_cast<std::uint32_t>(data[1]) << 8) |
+    return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
            (static_cast<std::uint32_t>(data[2]) << 16) |
            (static_cast<std::uint32_t>(data[3]) << 24);
 }
@@ -62,9 +60,8 @@ Result<SiParameters> compute_si_parameters(std::uint32_t info, std::uint64_t req
         static_cast<std::uint64_t>(maximum_transfer_size) / alignment * alignment;
     if (aligned_transfer == 0) {
         return make_error(ErrorCode::kInvalidArgument,
-                          "SI 参数计算失败：主机单次上限 " +
-                              std::to_string(maximum_transfer_size) + " B 小于 SI 对齐 " +
-                              std::to_string(alignment) + " B");
+                          "SI 参数计算失败：主机单次上限 " + std::to_string(maximum_transfer_size) +
+                              " B 小于 SI 对齐 " + std::to_string(alignment) + " B");
     }
     if (required_payload_size == 0) {
         return make_error(ErrorCode::kInvalidArgument,
@@ -75,9 +72,10 @@ Result<SiParameters> compute_si_parameters(std::uint32_t info, std::uint64_t req
     parameters.alignment = static_cast<std::uint32_t>(alignment);
     // 单块大小取「设备要求」与「主机上限」的较小值：设备按它切块，主机按它读块，
     // 任一方取大都会让另一方的单次传输被拆开或超时（真机实测设备只发 16 KiB）。
-    parameters.payload_size =
-        static_cast<std::uint32_t>(std::min<std::uint64_t>(required_payload_size, aligned_transfer));
-    parameters.payload_count = static_cast<std::uint32_t>(required_payload_size / parameters.payload_size);
+    parameters.payload_size = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(required_payload_size, aligned_transfer));
+    parameters.payload_count =
+        static_cast<std::uint32_t>(required_payload_size / parameters.payload_size);
     if (parameters.payload_count == 0) {
         return make_error(ErrorCode::kInvalidArgument,
                           "SI 参数计算失败：载荷 " + std::to_string(required_payload_size) +
@@ -85,8 +83,7 @@ Result<SiParameters> compute_si_parameters(std::uint32_t info, std::uint64_t req
                               " B）");
     }
     const std::uint64_t remainder = required_payload_size % parameters.payload_size;
-    parameters.transfer1_size =
-        static_cast<std::uint32_t>(align_up(remainder, alignment));
+    parameters.transfer1_size = static_cast<std::uint32_t>(align_up(remainder, alignment));
     parameters.transfer2_size = 0;
 
     // UVSP 的 leader/trailer 是同版本固件固定的结构（52 B / 32 B）。设备把 0 当作
@@ -112,13 +109,12 @@ Result<SiParameters> compute_si_parameters(std::uint32_t info, std::uint64_t req
     // 协商结果必须覆盖整帧载荷：块数、末块与对齐补齐任何一项算错都会让读侧少读/多读，
     // 表现为 trailer 长度不符而不是「看起来能跑」。
     const std::uint64_t covered = parameters.payload_bytes();
-    if (covered < required_payload_size ||
-        covered - required_payload_size >= alignment) {
+    if (covered < required_payload_size || covered - required_payload_size >= alignment) {
         return make_error(ErrorCode::kInternal,
                           "SI 参数计算失败：协商块 " + std::to_string(parameters.payload_size) +
                               " B × " + std::to_string(parameters.payload_count) + " + 末块 " +
-                              std::to_string(parameters.transfer1_size) + " B = " +
-                              std::to_string(covered) + " B，无法覆盖设备要求的 " +
+                              std::to_string(parameters.transfer1_size) +
+                              " B = " + std::to_string(covered) + " B，无法覆盖设备要求的 " +
                               std::to_string(required_payload_size) + " B");
     }
     return parameters;
@@ -129,16 +125,15 @@ Result<UvspLeader> parse_uvsp_leader(const std::uint8_t* data, std::size_t size)
         return make_error(ErrorCode::kInvalidArgument, "解析 UVSP leader 失败：数据为空");
     }
     if (size != kUvspLeaderSize) {
-        return make_error(ErrorCode::kInvalidArgument,
-                          "解析 UVSP leader 失败：长度 " + std::to_string(size) + " B，期望 " +
-                              std::to_string(kUvspLeaderSize) + " B");
+        return make_error(ErrorCode::kInvalidArgument, "解析 UVSP leader 失败：长度 " +
+                                                           std::to_string(size) + " B，期望 " +
+                                                           std::to_string(kUvspLeaderSize) + " B");
     }
     const std::uint32_t magic = read_le_u32(data);
     if (magic != kUvspLeaderMagic) {
-        return make_error(ErrorCode::kInternal,
-                          "解析 UVSP leader 失败：magic " + hex(magic) + "，期望 " +
-                              hex(kUvspLeaderMagic) +
-                              "（数据流失步：上一帧没有读干净或端点被复位）");
+        return make_error(ErrorCode::kInternal, "解析 UVSP leader 失败：magic " + hex(magic) +
+                                                    "，期望 " + hex(kUvspLeaderMagic) +
+                                                    "（数据流失步：上一帧没有读干净或端点被复位）");
     }
     UvspLeader leader;
     leader.header_size = read_le_u16(data + 6);
@@ -151,9 +146,9 @@ Result<UvspLeader> parse_uvsp_leader(const std::uint8_t* data, std::size_t size)
     leader.offset_x = read_le_u32(data + 40);
     leader.offset_y = read_le_u32(data + 44);
     if (leader.width == 0 || leader.height == 0) {
-        return make_error(ErrorCode::kInternal,
-                          "解析 UVSP leader 失败：图像尺寸为 0（" + std::to_string(leader.width) +
-                              "×" + std::to_string(leader.height) + "）");
+        return make_error(ErrorCode::kInternal, "解析 UVSP leader 失败：图像尺寸为 0（" +
+                                                    std::to_string(leader.width) + "×" +
+                                                    std::to_string(leader.height) + "）");
     }
     return leader;
 }
@@ -163,16 +158,15 @@ Result<UvspTrailer> parse_uvsp_trailer(const std::uint8_t* data, std::size_t siz
         return make_error(ErrorCode::kInvalidArgument, "解析 UVSP trailer 失败：数据为空");
     }
     if (size != kUvspTrailerSize) {
-        return make_error(ErrorCode::kInvalidArgument,
-                          "解析 UVSP trailer 失败：长度 " + std::to_string(size) + " B，期望 " +
-                              std::to_string(kUvspTrailerSize) + " B");
+        return make_error(ErrorCode::kInvalidArgument, "解析 UVSP trailer 失败：长度 " +
+                                                           std::to_string(size) + " B，期望 " +
+                                                           std::to_string(kUvspTrailerSize) + " B");
     }
     const std::uint32_t magic = read_le_u32(data);
     if (magic != kUvspTrailerMagic) {
-        return make_error(ErrorCode::kInternal,
-                          "解析 UVSP trailer 失败：magic " + hex(magic) + "，期望 " +
-                              hex(kUvspTrailerMagic) +
-                              "（数据流失步：载荷块数与协商值不符）");
+        return make_error(ErrorCode::kInternal, "解析 UVSP trailer 失败：magic " + hex(magic) +
+                                                    "，期望 " + hex(kUvspTrailerMagic) +
+                                                    "（数据流失步：载荷块数与协商值不符）");
     }
     UvspTrailer trailer;
     trailer.payload_size = read_le_u64(data + 20);
@@ -189,15 +183,14 @@ Result<void> UvspFrameReader::receive_exact(std::uint8_t* buffer, std::size_t si
     while (received < size) {
         const std::uint32_t budget = remaining_ms();
         if (budget == 0) {
-            const std::string detail = "已收 " + std::to_string(received) + "/" +
-                                       std::to_string(size) + " B";
+            const std::string detail =
+                "已收 " + std::to_string(received) + "/" + std::to_string(size) + " B";
             if (received == 0) {
                 return make_error(ErrorCode::kTimeout,
                                   "等待 " + std::string(what) + " 超时（" + detail + "）");
             }
-            return make_error(ErrorCode::kInternal,
-                              "收 " + std::string(what) + " 中途超时（" + detail +
-                                  "）：帧已被打断，端点需要清 halt");
+            return make_error(ErrorCode::kInternal, "收 " + std::string(what) + " 中途超时（" +
+                                                        detail + "）：帧已被打断，端点需要清 halt");
         }
         auto chunk = endpoint_.receive_data(buffer + received, size - received, budget);
         if (!chunk.ok()) {
@@ -275,22 +268,24 @@ Result<UvspFrame> UvspFrameReader::read(std::uint8_t* buffer, std::size_t capaci
             return trailer.error();
         }
         if (!image) {
-            return make_error(ErrorCode::kInternal,
-                              "UVSP leader 的 payload type=" +
-                                  std::to_string(leader.value().payload_type) +
-                                  "，本实现只支持图像帧（type=1）");
+            return make_error(
+                ErrorCode::kInternal,
+                "UVSP leader 的 payload type=" + std::to_string(leader.value().payload_type) +
+                    "，本实现只支持图像帧（type=1）");
         }
         return make_error(ErrorCode::kFrameTooLarge,
                           "目标缓冲 " + std::to_string(capacity) + " B 装不下 " +
                               std::to_string(payload_bytes) + " B 的帧（已在设备侧丢弃本帧）");
     }
 
-    auto payload_status = receive_exact(buffer, static_cast<std::size_t>(payload_bytes), "图像载荷");
+    auto payload_status =
+        receive_exact(buffer, static_cast<std::size_t>(payload_bytes), "图像载荷");
     if (!payload_status.ok()) {
         (void)endpoint_.clear_data_halt();
         return payload_status.error();
     }
-    auto trailer_status = receive_exact(trailer_bytes_.data(), trailer_bytes_.size(), "UVSP trailer");
+    auto trailer_status =
+        receive_exact(trailer_bytes_.data(), trailer_bytes_.size(), "UVSP trailer");
     if (!trailer_status.ok()) {
         (void)endpoint_.clear_data_halt();
         return trailer_status.error();
@@ -393,8 +388,7 @@ void UvspSession::rollback() noexcept {
     (void)endpoint_.clear_data_halt();
 }
 
-Result<void> UvspSession::start(std::uint64_t sbrm_address,
-                                std::uint32_t maximum_transfer_size) {
+Result<void> UvspSession::start(std::uint64_t sbrm_address, std::uint32_t maximum_transfer_size) {
     if (streaming_) {
         return make_error(ErrorCode::kAlreadyOpen,
                           "USB3 Vision 取流已经在进行中，重复 start_grabbing 被拒绝");
@@ -416,9 +410,8 @@ Result<void> UvspSession::start(std::uint64_t sbrm_address,
         return sirm.error();
     }
     if (sirm.value() == 0) {
-        return make_error(ErrorCode::kNotSupported,
-                          "设备 SBRM（" + hex(sbrm_address_) +
-                              "）没有声明 SIRM 地址，无法协商 SI 参数");
+        return make_error(ErrorCode::kNotSupported, "设备 SBRM（" + hex(sbrm_address_) +
+                                                        "）没有声明 SIRM 地址，无法协商 SI 参数");
     }
     sirm_address_ = sirm.value();
 
@@ -426,18 +419,18 @@ Result<void> UvspSession::start(std::uint64_t sbrm_address,
     if (!info.ok()) {
         return info.error();
     }
-    auto payload = read_u64(sirm_address_ + kSirmRequiredPayloadSizeOffset,
-                            "SIRM RequiredPayloadSize");
+    auto payload =
+        read_u64(sirm_address_ + kSirmRequiredPayloadSizeOffset, "SIRM RequiredPayloadSize");
     if (!payload.ok()) {
         return payload.error();
     }
-    auto leader = read_u32(sirm_address_ + kSirmRequiredLeaderSizeOffset,
-                           "SIRM RequiredLeaderSize");
+    auto leader =
+        read_u32(sirm_address_ + kSirmRequiredLeaderSizeOffset, "SIRM RequiredLeaderSize");
     if (!leader.ok()) {
         return leader.error();
     }
-    auto trailer = read_u32(sirm_address_ + kSirmRequiredTrailerSizeOffset,
-                            "SIRM RequiredTrailerSize");
+    auto trailer =
+        read_u32(sirm_address_ + kSirmRequiredTrailerSizeOffset, "SIRM RequiredTrailerSize");
     if (!trailer.ok()) {
         return trailer.error();
     }
@@ -465,11 +458,14 @@ Result<void> UvspSession::start(std::uint64_t sbrm_address,
         std::uint32_t value;
         const char* name;
     } fields[6] = {
-        {sirm_address_ + kSirmMaxLeaderSizeOffset, parameters_.max_leader_size, "SIRM MaxLeaderSize"},
+        {sirm_address_ + kSirmMaxLeaderSizeOffset, parameters_.max_leader_size,
+         "SIRM MaxLeaderSize"},
         {sirm_address_ + kSirmPayloadSizeOffset, parameters_.payload_size, "SIRM PayloadSize"},
         {sirm_address_ + kSirmPayloadCountOffset, parameters_.payload_count, "SIRM PayloadCount"},
-        {sirm_address_ + kSirmTransfer1SizeOffset, parameters_.transfer1_size, "SIRM Transfer1Size"},
-        {sirm_address_ + kSirmTransfer2SizeOffset, parameters_.transfer2_size, "SIRM Transfer2Size"},
+        {sirm_address_ + kSirmTransfer1SizeOffset, parameters_.transfer1_size,
+         "SIRM Transfer1Size"},
+        {sirm_address_ + kSirmTransfer2SizeOffset, parameters_.transfer2_size,
+         "SIRM Transfer2Size"},
         {sirm_address_ + kSirmMaxTrailerSizeOffset, parameters_.max_trailer_size,
          "SIRM MaxTrailerSize"},
     };
@@ -484,9 +480,8 @@ Result<void> UvspSession::start(std::uint64_t sbrm_address,
     // AcquisitionStart 之后调用 libusb_clear_halt(0x83)，相机会停止出流，第一次
     // bulk IN 直接 LIBUSB_ERROR_TIMEOUT（spike 在 open 时清 halt 则 20/20 出帧）。
     // 端点 halt 由通道打开时统一清理（open_libusb_channel），起流路径不再碰它。
-    auto control_status =
-        write_u32(sirm_address_ + kSirmControlOffset, kSirmControlStreamEnable,
-                  "SIRM Control（打开数据流）");
+    auto control_status = write_u32(sirm_address_ + kSirmControlOffset, kSirmControlStreamEnable,
+                                    "SIRM Control（打开数据流）");
     if (!control_status.ok()) {
         rollback();
         return control_status.error();
