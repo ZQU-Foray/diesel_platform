@@ -10,6 +10,7 @@
 #include "hikvision/u3v/abrm.hpp"
 #include "hikvision/u3v/protocol.hpp"
 #include "hikvision/u3v/register_io.hpp"
+#include "hikvision/u3v/stream.hpp"
 
 namespace diesel::platform::driver::hikvision::u3v {
 
@@ -56,6 +57,12 @@ inline constexpr std::uint8_t kControlInterfaceNumber = 0;
 inline constexpr std::uint8_t kDefaultBulkOutEndpoint = 0x01;
 /// @brief 控制接口 bulk IN 端点（实测）。
 inline constexpr std::uint8_t kDefaultBulkInEndpoint = 0x81;
+/// @brief 数据接口的 bInterfaceProtocol（USB3 Vision：0=控制、1=事件、2=数据）。
+inline constexpr std::uint8_t kStreamingInterfaceProtocol = 0x02;
+/// @brief 事件接口的 bInterfaceProtocol（本里程碑只 claim，不读取）。
+inline constexpr std::uint8_t kEventInterfaceProtocol = 0x01;
+/// @brief 数据接口 bulk IN 端点（实测 0x83）。
+inline constexpr std::uint8_t kDefaultDataEndpoint = 0x83;
 
 /**
  * @brief 是否需要发 SET_INTERFACE：只有目标 alt 与当前 alt 不同才需要。
@@ -130,6 +137,29 @@ class BulkChannel {
      */
     virtual Result<std::size_t> receive(std::uint8_t* buffer, std::size_t capacity,
                                         std::uint32_t timeout_ms) = 0;
+
+    /**
+     * @brief 取流用的数据端点；只在以 `ChannelMode::kStreaming` 打开时非空。
+     *
+     * 默认返回 `nullptr`：只 claim 控制接口的通道不支持取流，`start_grabbing()`
+     * 据此给出明确错误，而不是在数据端点未 claim 的情况下盲读。
+     */
+    virtual StreamEndpoint* stream_endpoint() noexcept {
+        return nullptr;
+    }
+};
+
+/**
+ * @brief 打开通道时 claim 哪些 U3V 接口。
+ *
+ * - `kControlOnly`：只 claim 控制接口（枚举 / GenICam 节点读写）；
+ * - `kStreaming`：额外 claim 数据接口（bInterfaceProtocol=0x02，bulk IN 0x83）与
+ *   事件接口（bInterfaceProtocol=0x01，bulk IN 0x82）。取流必须 claim 数据接口并
+ *   对全部 bulk 端点 `clear_halt`，否则第一次 bulk IN 就停摆（真机 spike 结论）。
+ */
+enum class ChannelMode {
+    kControlOnly,
+    kStreaming,
 };
 
 /// @brief 传输层可调参数；默认值即实测标定值。
@@ -205,6 +235,14 @@ class LibusbRegisterIo final : public RegisterIo {
 
     /// @brief 传输统计快照。
     const TransportStats& stats() const noexcept;
+
+    /**
+     * @brief 底层批量通道上的取流数据端点。
+     *
+     * 返回 `nullptr` 表示这条通道只 claim 了控制接口（`ChannelMode::kControlOnly`），
+     * 取流前必须用 `ChannelMode::kStreaming` 重新打开设备。
+     */
+    StreamEndpoint* stream_endpoint() noexcept;
 
     /// @brief 当前配置。
     const TransportOptions& options() const noexcept;
@@ -296,12 +334,22 @@ struct U3vDeviceInfo {
 Result<std::vector<U3vDeviceInfo>> enumerate_libusb_devices();
 
 /**
- * @brief 按 bus/address 打开设备并返回可收发 U3VCP 帧的批量通道。
+ * @brief 按 bus/address 打开设备并返回可收发 U3VCP 帧的批量通道（只 claim 控制接口）。
  *
- * 内部完成 libusb_open、claim 接口 0、alt 0 与端点发现；失败时把 libusb 错误
- * 映射为平台错误码（权限、忙、未找到、断开等），并附 `libusb_error_name` 原文。
+ * 等价于 `open_libusb_channel(bus, address, ChannelMode::kControlOnly)`。
  */
 Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number,
                                                          std::uint8_t device_address);
+
+/**
+ * @brief 按 bus/address 打开设备并返回批量通道，可同时 claim 取流接口。
+ *
+ * 内部完成 libusb_open、claim 控制/数据/事件接口、端点发现与全部 bulk 端点
+ * `clear_halt`；失败时把 libusb 错误映射为平台错误码（权限、忙、未找到、断开等），
+ * 并附 `libusb_error_name` 原文。`kStreaming` 模式下若设备没有声明数据接口，返回
+ * `kNotSupported`：没有数据端点就不可能取流，不能假装成功。
+ */
+Result<std::unique_ptr<BulkChannel>>
+open_libusb_channel(std::uint8_t bus_number, std::uint8_t device_address, ChannelMode mode);
 
 } // namespace diesel::platform::driver::hikvision::u3v

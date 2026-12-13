@@ -154,6 +154,41 @@ U3vInterface find_u3v_control_interface(const libusb_config_descriptor& config) 
     return fallback;
 }
 
+/// @brief 按 bInterfaceProtocol 找 U3V 数据/事件接口（各自只有一条 bulk IN 端点）。
+struct StreamingInterface {
+    std::uint8_t number = 0;
+    std::uint8_t endpoint = 0;
+    bool found = false;
+};
+
+StreamingInterface find_u3v_protocol_interface(const libusb_config_descriptor& config,
+                                               std::uint8_t protocol) {
+    for (int i = 0; i < config.bNumInterfaces; ++i) {
+        const libusb_interface& interface = config.interface[i];
+        for (int j = 0; j < interface.num_altsetting; ++j) {
+            const libusb_interface_descriptor& descriptor = interface.altsetting[j];
+            if (!is_u3v_interface(descriptor) || descriptor.bInterfaceProtocol != protocol) {
+                continue;
+            }
+            for (int k = 0; k < descriptor.bNumEndpoints; ++k) {
+                const libusb_endpoint_descriptor& endpoint = descriptor.endpoint[k];
+                if ((endpoint.bmAttributes & LIBUSB_TRANSFER_TYPE_MASK) !=
+                    LIBUSB_TRANSFER_TYPE_BULK) {
+                    continue;
+                }
+                if ((endpoint.bEndpointAddress & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_IN) {
+                    StreamingInterface found;
+                    found.number = descriptor.bInterfaceNumber;
+                    found.endpoint = endpoint.bEndpointAddress;
+                    found.found = true;
+                    return found;
+                }
+            }
+        }
+    }
+    return StreamingInterface{};
+}
+
 std::string read_string_descriptor(libusb_device_handle* handle, std::uint8_t index) {
     if (handle == nullptr || index == 0) {
         return {};
@@ -168,19 +203,67 @@ std::string read_string_descriptor(libusb_device_handle* handle, std::uint8_t in
     return std::string(buffer.data(), static_cast<std::size_t>(length));
 }
 
-/// libusb 通道：拥有 context、设备句柄与已 claim 的控制接口。
+/// @brief 数据端点的 libusb 实现：GVSP/SI 的 bulk IN 读取与 halt 清理。
+///
+/// 只持设备句柄的裸指针：句柄由 `LibusbBulkChannel` 关闭，本对象不拥有任何资源。
+class LibusbStreamEndpoint final : public StreamEndpoint {
+  public:
+    LibusbStreamEndpoint(libusb_device_handle* handle, std::uint8_t endpoint) noexcept
+        : handle_(handle), endpoint_(endpoint) {
+    }
+
+    std::uint8_t data_endpoint() const noexcept override {
+        return endpoint_;
+    }
+
+    Result<std::size_t> receive_data(std::uint8_t* buffer, std::size_t capacity,
+                                     std::uint32_t timeout_ms) override {
+        if (handle_ == nullptr || buffer == nullptr || capacity == 0) {
+            return make_error(ErrorCode::kInvalidArgument, "libusb 读数据端点失败：缓冲区为空");
+        }
+        int transferred = 0;
+        const int rc = libusb_bulk_transfer(handle_, endpoint_, buffer, static_cast<int>(capacity),
+                                            &transferred, static_cast<unsigned int>(timeout_ms));
+        if (rc != 0) {
+            return libusb_failure(rc, "bulk IN 读取 GVSP 数据");
+        }
+        return static_cast<std::size_t>(transferred);
+    }
+
+    Result<void> clear_data_halt() override {
+        if (handle_ == nullptr) {
+            return make_error(ErrorCode::kInvalidArgument, "清理数据端点 halt 失败：句柄已关闭");
+        }
+        const int rc = libusb_clear_halt(handle_, endpoint_);
+        if (rc != 0) {
+            return libusb_failure(rc, "清理数据端点 " + format_hex(endpoint_, 2) + " 的 halt");
+        }
+        return Result<void>::success();
+    }
+
+  private:
+    libusb_device_handle* handle_ = nullptr;
+    std::uint8_t endpoint_ = 0;
+};
+
+/// libusb 通道：拥有 context、设备句柄与已 claim 的接口（控制接口必有，取流时另有数据/事件接口）。
 class LibusbBulkChannel final : public BulkChannel {
   public:
-    LibusbBulkChannel(libusb_context* context, libusb_device_handle* handle, int interface_number,
-                      std::uint8_t out_endpoint, std::uint8_t in_endpoint)
-        : context_(context), handle_(handle), interface_(interface_number),
+    LibusbBulkChannel(libusb_context* context, libusb_device_handle* handle,
+                      std::vector<int> claimed_interfaces, std::uint8_t out_endpoint,
+                      std::uint8_t in_endpoint, std::uint8_t data_endpoint)
+        : context_(context), handle_(handle), interfaces_(std::move(claimed_interfaces)),
           out_endpoint_(out_endpoint), in_endpoint_(in_endpoint) {
+        if (handle_ != nullptr && data_endpoint != 0) {
+            stream_.reset(new LibusbStreamEndpoint(handle_, data_endpoint));
+        }
     }
 
     ~LibusbBulkChannel() override {
+        stream_.reset();
         if (handle_ != nullptr) {
-            if (interface_ >= 0) {
-                libusb_release_interface(handle_, interface_);
+            for (const int interface_number : interfaces_) {
+                libusb_release_interface(handle_, interface_number);
             }
             libusb_close(handle_);
         }
@@ -195,6 +278,10 @@ class LibusbBulkChannel final : public BulkChannel {
 
     std::uint8_t in_endpoint() const noexcept override {
         return in_endpoint_;
+    }
+
+    StreamEndpoint* stream_endpoint() noexcept override {
+        return stream_.get();
     }
 
     Result<void> send(const std::uint8_t* data, std::size_t size,
@@ -236,9 +323,10 @@ class LibusbBulkChannel final : public BulkChannel {
   private:
     libusb_context* context_ = nullptr;
     libusb_device_handle* handle_ = nullptr;
-    int interface_ = -1;
+    std::vector<int> interfaces_;
     std::uint8_t out_endpoint_ = 0;
     std::uint8_t in_endpoint_ = 0;
+    std::unique_ptr<LibusbStreamEndpoint> stream_;
 };
 
 } // namespace
@@ -266,6 +354,10 @@ LibusbRegisterIo::LibusbRegisterIo(std::unique_ptr<BulkChannel> channel, Transpo
 }
 
 LibusbRegisterIo::~LibusbRegisterIo() = default;
+
+StreamEndpoint* LibusbRegisterIo::stream_endpoint() noexcept {
+    return channel_ ? channel_->stream_endpoint() : nullptr;
+}
 
 Result<std::unique_ptr<LibusbRegisterIo>>
 LibusbRegisterIo::create(std::unique_ptr<BulkChannel> channel, TransportOptions options) {
@@ -739,6 +831,11 @@ Result<std::vector<U3vDeviceInfo>> enumerate_libusb_devices() {
 
 Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number,
                                                          std::uint8_t device_address) {
+    return open_libusb_channel(bus_number, device_address, ChannelMode::kControlOnly);
+}
+
+Result<std::unique_ptr<BulkChannel>>
+open_libusb_channel(std::uint8_t bus_number, std::uint8_t device_address, ChannelMode mode) {
     libusb_context* context = nullptr;
     int rc = libusb_init(&context);
     if (rc < 0) {
@@ -794,6 +891,12 @@ Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number
                               true);
     }
 
+    // 配置描述符里一次找齐三类 U3V 接口：控制（protocol=0，bulk 对）、数据
+    // （protocol=2，bulk IN）、事件（protocol=1，bulk IN）。取流模式必须拿到数据接口，
+    // 事件接口只 claim 不读（S5 才接事件队列）。
+    U3vInterface control;
+    StreamingInterface data;
+    StreamingInterface event;
     libusb_config_descriptor* config = nullptr;
     rc = libusb_get_active_config_descriptor(target, &config);
     if (rc != 0 || config == nullptr) {
@@ -802,9 +905,14 @@ Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number
         libusb_exit(context);
         return libusb_failure(rc, "读取 USB 活动配置", true);
     }
-    const U3vInterface control = find_u3v_control_interface(*config);
+    control = find_u3v_control_interface(*config);
+    if (mode == ChannelMode::kStreaming) {
+        data = find_u3v_protocol_interface(*config, kStreamingInterfaceProtocol);
+        event = find_u3v_protocol_interface(*config, kEventInterfaceProtocol);
+    }
     libusb_free_config_descriptor(config);
     libusb_free_device_list(devices, 1);
+
     if (!control.found) {
         libusb_close(handle);
         libusb_exit(context);
@@ -814,32 +922,79 @@ Result<std::unique_ptr<BulkChannel>> open_libusb_channel(std::uint8_t bus_number
                               " 没有 U3V 控制接口（bInterfaceClass=0xEF、"
                               "bInterfaceSubClass=0x05，含 bulk IN/OUT）");
     }
+    if (mode == ChannelMode::kStreaming && !data.found) {
+        libusb_close(handle);
+        libusb_exit(context);
+        return make_error(ErrorCode::kNotSupported,
+                          "设备 bus " + std::to_string(bus_number) + " dev " +
+                              std::to_string(device_address) +
+                              " 没有声明 U3V 数据接口（bInterfaceProtocol=0x02 + bulk IN），"
+                              "无法取流");
+    }
 
     // 有内核驱动占用时尽量 detach；旧版 libusb 不实现该函数时忽略返回值。
     libusb_set_auto_detach_kernel_driver(handle, 1);
-    rc = libusb_claim_interface(handle, static_cast<int>(control.number));
-    if (rc != 0) {
+    std::vector<int> claimed;
+    auto claim = [&](std::uint8_t interface_number) -> int {
+        const int claim_rc = libusb_claim_interface(handle, static_cast<int>(interface_number));
+        if (claim_rc == 0) {
+            claimed.push_back(static_cast<int>(interface_number));
+        }
+        return claim_rc;
+    };
+    auto abandon = [&](const Error& error) -> Result<std::unique_ptr<BulkChannel>> {
+        for (const int interface_number : claimed) {
+            libusb_release_interface(handle, interface_number);
+        }
         libusb_close(handle);
         libusb_exit(context);
-        return libusb_failure(rc, "claim 控制接口 " + std::to_string(control.number));
+        return Result<std::unique_ptr<BulkChannel>>::failure(error);
+    };
+
+    rc = claim(control.number);
+    if (rc != 0) {
+        return abandon(libusb_failure(rc, "claim 控制接口 " + std::to_string(control.number)));
     }
+    if (mode == ChannelMode::kStreaming) {
+        rc = claim(data.number);
+        if (rc != 0) {
+            return abandon(libusb_failure(rc, "claim 数据接口 " + std::to_string(data.number)));
+        }
+        // 事件接口是尽力而为：S4 不读事件队列，claim 失败不该拖垮取流。
+        if (event.found) {
+            (void)claim(event.number);
+        }
+    }
+
     // 真机证据（.dsh-tmp/hil-20261212/probe4.log、probe5.log）：claim 之后无条件
     // 调 libusb_set_interface_alt_setting(iface, 0) 虽然 rc=0，却会让该接口的两条
     // bulk 端点进入 halt，下一次 bulk OUT 必报 LIBUSB_ERROR_IO；clear_halt 立即恢复，
-    // 再发 SET_INTERFACE 又失败。U3V 控制接口本来就工作在 alt 0，claim 不会改 alt
+    // 再发 SET_INTERFACE 又失败。U3V 接口本来就工作在 alt 0，claim 不会改 alt
     // setting，因此这里不发 SET_INTERFACE（alt_setting_change_required() 只在目标
     // alt 与当前不同时才为真；本机 libusb 1.0.x 没有 get_interface_alt_setting，
     // 无法查询当前 alt，也说明我们没有任何需要切 alt 的路径）。
-    const int halt_error = clear_endpoint_halt(handle, control);
+    //
+    // 取流模式下 0x01/0x81/0x82/0x83 必须全部清 halt：真机 spike 显示只要漏掉数据
+    // 端点，第一次 bulk IN 就停摆（LIBUSB_ERROR_PIPE / 超时）。
+    int halt_error = clear_endpoint_halt(handle, control);
+    if (halt_error == 0 && mode == ChannelMode::kStreaming) {
+        for (const std::uint8_t endpoint : {data.endpoint, event.endpoint}) {
+            if (endpoint == 0) {
+                continue;
+            }
+            const int clear_rc = libusb_clear_halt(handle, endpoint);
+            if (clear_rc != 0 && halt_error == 0) {
+                halt_error = clear_rc;
+            }
+        }
+    }
     if (halt_error != 0) {
-        libusb_close(handle);
-        libusb_exit(context);
-        return libusb_failure(halt_error, "清理控制接口 bulk 端点的 halt 状态");
+        return abandon(libusb_failure(halt_error, "清理 bulk 端点的 halt 状态"));
     }
 
-    std::unique_ptr<BulkChannel> channel(
-        new LibusbBulkChannel(context, handle, static_cast<int>(control.number),
-                              control.endpoints.out, control.endpoints.in));
+    std::unique_ptr<BulkChannel> channel(new LibusbBulkChannel(
+        context, handle, std::move(claimed), control.endpoints.out, control.endpoints.in,
+        mode == ChannelMode::kStreaming ? data.endpoint : std::uint8_t{0}));
     return channel;
 }
 

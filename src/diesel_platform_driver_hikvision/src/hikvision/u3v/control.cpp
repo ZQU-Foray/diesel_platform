@@ -61,7 +61,8 @@ Result<std::vector<U3vDeviceInfo>> U3vControl::enumerate() {
     return devices;
 }
 
-Result<void> U3vControl::attach(std::unique_ptr<BulkChannel> channel, U3vDeviceInfo info) {
+Result<void> U3vControl::attach(std::unique_ptr<BulkChannel> channel, U3vDeviceInfo info,
+                                ChannelMode mode) {
     TransportOptions options;
     options.response_time_ms =
         info.response_time_ms == 0 ? kDefaultResponseTimeMs : info.response_time_ms;
@@ -80,25 +81,26 @@ Result<void> U3vControl::attach(std::unique_ptr<BulkChannel> channel, U3vDeviceI
     apply_abrm(info, abrm.value());
     transport_ = std::move(transport.value());
     device_ = std::move(info);
+    mode_ = mode;
     return Result<void>::success();
 }
 
-Result<void> U3vControl::open(const U3vDeviceInfo& device) {
+Result<void> U3vControl::open(const U3vDeviceInfo& device, ChannelMode mode) {
     if (transport_) {
         return make_error(ErrorCode::kAlreadyOpen,
                           "相机已打开（" + device_.describe() + "），先 close() 再打开新设备");
     }
-    auto channel = open_libusb_channel(device.bus_number, device.device_address);
+    auto channel = open_libusb_channel(device.bus_number, device.device_address, mode);
     if (!channel.ok()) {
         Error error = channel.error();
         error.message = "打开相机 bus " + std::to_string(device.bus_number) + " dev " +
                         std::to_string(device.device_address) + " 失败：" + error.message;
         return error;
     }
-    return attach(std::move(channel.value()), device);
+    return attach(std::move(channel.value()), device, mode);
 }
 
-Result<void> U3vControl::open_by_serial(std::string_view serial_number) {
+Result<void> U3vControl::open_by_serial(std::string_view serial_number, ChannelMode mode) {
     if (serial_number.empty()) {
         return make_error(ErrorCode::kInvalidArgument, "按序列号打开失败：序列号为空");
     }
@@ -132,16 +134,17 @@ Result<void> U3vControl::open_by_serial(std::string_view serial_number) {
                                                                         : match->open_error_code;
         return make_error(code, "相机 " + match->describe() + " 无法打开：" + match->open_error);
     }
-    return open(*match);
+    return open(*match, mode);
 }
 
-Result<void> U3vControl::open_by_address(std::uint8_t bus_number, std::uint8_t device_address) {
+Result<void> U3vControl::open_by_address(std::uint8_t bus_number, std::uint8_t device_address,
+                                         ChannelMode mode) {
     U3vDeviceInfo info;
     info.bus_number = bus_number;
     info.device_address = device_address;
     info.vendor_id = kVendorHikvision;
     info.product_id = kProductU3vCamera;
-    return open(info);
+    return open(info, mode);
 }
 
 void U3vControl::close() {
@@ -207,6 +210,18 @@ std::uint64_t U3vControl::sbrm_address() const noexcept {
 const TransportStats& U3vControl::stats() const noexcept {
     static const TransportStats kEmpty;
     return transport_ ? transport_->stats() : kEmpty;
+}
+
+ChannelMode U3vControl::channel_mode() const noexcept {
+    return mode_;
+}
+
+StreamEndpoint* U3vControl::stream_endpoint() noexcept {
+    return transport_ ? transport_->stream_endpoint() : nullptr;
+}
+
+bool U3vControl::stream_capable() noexcept {
+    return stream_endpoint() != nullptr;
 }
 
 } // namespace diesel::platform::driver::hikvision::u3v
