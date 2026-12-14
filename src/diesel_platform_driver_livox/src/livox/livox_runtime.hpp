@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "diesel/platform/adapted/config.hpp"
 #include "diesel/platform/container/spsc_queue.hpp"
-#include "diesel/platform/hal/config.hpp"
 #include "diesel/platform/result/result.hpp"
 #include "livox/livox_api.hpp"
 
@@ -63,7 +63,7 @@ class LivoxRuntime {
     LivoxRuntime& operator=(const LivoxRuntime&) = delete;
 
     /// @brief 获取一个 SDK 引用；首个引用负责初始化并启动扫描。
-    Result<void> acquire(const hal::LidarConfig& config, const std::shared_ptr<LivoxApi>& api);
+    Result<void> acquire(const adapted::LidarConfig& config, const std::shared_ptr<LivoxApi>& api);
 
     /// @brief 释放一个 SDK 引用；最后一个引用反初始化 SDK。
     void release();

@@ -2,7 +2,7 @@
 
 > **L1** · owner 角色：平台
 
-L1 平台基础 + L2 下行 HAL
+L1 平台基础 + L2 下行 Hardware Adapted + Exchange 层
 
 零业务语义，被所有层依赖，**最稳定**。
 
@@ -10,8 +10,9 @@ L1 平台基础 + L2 下行 HAL
 
 ## 快速开始
 
-> 当前已落地 L1 的时间/时钟、参数系统与通用错误码（`diesel_platform_core` 包，**不依赖 ROS**）。
-> L2 HAL 与 ROS 适配层正在按计划落地。
+> 当前已落地 L1 的时间/时钟、参数系统与通用错误码，以及 L2 **Hardware Adapted**（`diesel_platform_core` 包，**不依赖 ROS**），
+> 以及 **Exchange 层**包 `diesel_platform_exchange`（`exchange_ipc` 恒存在，`exchange_ros` 需 `-DDIESEL_PLATFORM_WITH_ROS=ON`）。
+> ROS 适配层正在按计划落地。
 > `link` target 的 USB CDC 原始字节通道、候选 RoboLink 编解码与主机链路已离线全绿，
 > 但**未与 MCU 固件联调**，见下文 [link（候选协议）](#已实现但未经实机验收linkusb-cdc--候选-robolink)。
 
@@ -88,7 +89,12 @@ colcon test --event-handlers console_direct+
 | 类型 | 依赖 |
 |---|---|
 | **自研仓** | `diesel_interfaces`（X2 接口契约层） |
-| **第三方** | yaml-cpp（参数热加载）· GTest（仅测试）· Eigen3 · ROS 2 Humble · Livox SDK2（可选，驱动编译开关）· Hikvision MVS（可选，驱动编译开关） |
+| **第三方** | yaml-cpp（参数热加载）· GTest（仅测试）· Eigen3 · ROS 2 Humble · zlib（manifest ZIP 解压，hikvision 驱动必需）· libusb-1.0（USB3 原生控制通道，可选）· Livox SDK2（可选，驱动编译开关）· Hikvision MVS（可选，驱动编译开关） |
+
+> USB3 原生控制通道的两项系统依赖：`zlib1g-dev`（rosdep key `zlib`；`find_package(ZLIB)`
+> 在 hikvision 驱动里是无条件依赖，缺失时 configure 直接失败）与 `libusb-1.0-0-dev`
+> （rosdep key `libusb-1.0-dev`；pkg-config 可见时 `DIESEL_HIKVISION_NATIVE_USB3=AUTO`
+> 自动开启，原生通道不需要 MVS SDK）。
 
 ## 接口
 
@@ -107,8 +113,8 @@ colcon test --event-handlers console_direct+
 | `diesel/platform/result/result.hpp` | `diesel::platform` | `ErrorCode` · `Error` · `Result<T>` · `Result<void>` | 公共 API 不抛异常；驱动原始错误码保存在 `Error::vendor_code` |
 | `diesel/platform/container/spsc_queue.hpp` | `diesel::platform::container` | `SpscQueue<T>` | 有界、无锁、单生产者/单消费者；满时 `try_push` 返回 false 并累计 `dropped()` |
 | `diesel/platform/config/config.hpp` | `diesel::platform::config` | `ConfigDocument` · `ConfigResolver` · `ConfigSnapshot` · `ConfigExporter` · `ConfigTool` · `MapEnvProvider` | 分层 YAML、include、`${ENV}`、`DIESEL_<PARAM>` 覆盖、provenance；复用 `param` 做校验 |
-| `diesel/platform/hal/hal.hpp` | `diesel::platform::hal` | `Device` · `Camera` · `Lidar` · `ImageFrame` · `PointCloudFrame` · `ImuSample` · `FrameLease` · `FramePool` · `CameraConfig` / `LidarConfig` | 单写单读、最新帧邮箱；SDK 边界一次拷贝，租约之后零拷贝；时间戳带 `TimestampSync` |
-| `diesel/platform/hal/config_binder.hpp` | `diesel::platform::hal` | `make_camera_param_schema` · `make_lidar_param_schema` · `bind_camera_config` · `bind_lidar_config` | 复用 `param` schema；跨字段校验（transport/serial/trigger）；不探测设备能力 |
+| `diesel/platform/adapted/adapted.hpp` | `diesel::platform::adapted` | `Device` · `Camera` · `Lidar` · `ImageFrame` · `PointCloudFrame` · `ImuSample` · `FrameLease` · `FramePool` · `CameraConfig` / `LidarConfig` | 单写单读、最新帧邮箱；SDK 边界一次拷贝，租约之后零拷贝；时间戳带 `TimestampSync` |
+| `diesel/platform/adapted/config_binder.hpp` | `diesel::platform::adapted` | `make_camera_param_schema` · `make_lidar_param_schema` · `bind_camera_config` · `bind_lidar_config` | 复用 `param` schema；跨字段校验（transport/serial/trigger）；不探测设备能力 |
 
 **时钟域与时间源**（详见 [设计](docs/time_and_clock.md)）：
 
@@ -125,7 +131,7 @@ colcon test --event-handlers console_direct+
 | 模块 | 预期接口形态 | 状态 |
 |---|---|---|
 | 数学/几何/滤波 | 无 ROS 的纯函数与类：EKF、PID、坐标变换 | 未开始 |
-| 数据结构 | `SpscQueue<T>`（HAL 前置）、`LockFreeQueue<T>`、`ThreadPool` | 进行中 |
+| 数据结构 | `SpscQueue<T>`（Adapted 前置）、`LockFreeQueue<T>`、`ThreadPool` | 进行中 |
 | 日志/录制/回放 | X4 底座：日志、录制、回放接口 | 未开始 |
 | 状态编码器 | 纯函数，训练与部署共用 | 未开始 |
 
@@ -154,24 +160,26 @@ colcon test --event-handlers console_direct+
 
 论证与对账记录：[docs/robolink_protocol_review.md](docs/robolink_protocol_review.md)。
 
-### L2 下行 HAL
+### L2 下行：Hardware Adapted / Lower Driver / Exchange
 
-> 依赖倒置：抽象在本仓，具体驱动放本仓之下的插件目录；抽象层不得出现 ROS 类型。
-> 设计说明：[docs/hal_architecture.md](docs/hal_architecture.md)。
+> 三层划分与依赖方向见 [docs/architecture_layers.md](docs/architecture_layers.md)；
+> Adapted 的生命周期、帧池与零拷贝见 [docs/hal_architecture.md](docs/hal_architecture.md)。
+> 依赖倒置：抽象在本仓，具体驱动放本仓之下的插件目录；Adapted 层不得出现 ROS 类型。
 
-| 抽象接口 | 职责 | 契约要点 | 状态 |
-|---|---|---|---|
-| 设备生命周期 | `open` / `close` / `recover` | `ERROR` 态尽量自修复；状态可查询 | **接口已实现** |
-| 传感器 | 激光 · IMU · 相机 | 只暴露类型化数据读取接口，不暴露厂商 SDK 类型 | **接口与帧池已实现**；驱动进行中 |
-| 执行器 | 底盘 · 云台 · 发射机构 | 指令 + 安全状态；内置超时归零 | 未开始 |
-| 总线 | 串口 · CAN · USB | 字节流/帧读写，设备无关 | **USB CDC 字节通道已实现**（`link/usb_cdc_port.hpp`，无硬件测试）；串口/CAN 未开始 |
+| 层 | 抽象接口 | 职责 | 契约要点 | 状态 |
+|---|---|---|---|---|
+| Hardware Adapted | 设备生命周期 | `open` / `close` / `recover` | `ERROR` 态尽量自修复；状态可查询 | **接口已实现** |
+| Hardware Adapted | 传感器 | 激光 · IMU · 相机 | 只暴露类型化数据读取接口，不暴露厂商 SDK 类型；厂商码 → `ErrorCode` 翻译在本层 | **接口与帧池已实现**；驱动进行中 |
+| Hardware Adapted | 执行器 | 底盘 · 云台 · 发射机构 | 指令 + 安全状态；内置超时归零 | 未开始 |
+| Lower Driver | 物理链路（`link`） | 串口 · CAN · USB | 字节流/帧读写，设备无关；`link` 与两个厂商驱动同层，**不属于 Adapted** | **USB CDC 字节通道已实现**（`link/usb_cdc_port.hpp`，无硬件测试）；串口/CAN 未开始 |
+| Exchange | 交付端口 | `exchange_ipc`（零拷贝直通）/ `exchange_ros`（发布） | 通道可插拔、时间字段原样透传；**ros 通道必有一次深拷贝** | **通道现状**：`exchange_ipc` 已提供 `Image` 与 `PointCloudFrame` 两种通道；`exchange_ros` **仅实现 `sensor_msgs/Image`，`PointCloud2` 尚未实现**（`point_lio` / `diesel_localization` 依赖它）；`exchange_ros` 需 `-DDIESEL_PLATFORM_WITH_ROS=ON` |
 
 ### 驱动包
 
 | 包 | 接口 | 状态 |
 |---|---|---|
-| `diesel_platform_driver_livox` | `diesel::platform::driver::livox::make_lidar(const hal::LidarConfig&)` | **代码、mock 测试与实机 HIL 已完成**（Mid-360s） |
-| `diesel_platform_driver_hikvision` | `diesel::platform::driver::hikvision::make_camera(const hal::CameraConfig&)` | **代码、mock 测试与实机 HIL 已完成**（MV-CS004-10GC），见 [接入与封装方案](docs/driver_hikvision.md) |
+| `diesel_platform_driver_livox` | `diesel::platform::driver::livox::make_lidar(const adapted::LidarConfig&)` | **代码、mock 测试与实机 HIL 已完成**（Mid-360s） |
+| `diesel_platform_driver_hikvision` | `diesel::platform::driver::hikvision::make_camera(const adapted::CameraConfig&)` | **代码、mock 测试与实机 HIL 已完成**（MV-CS004-10GC；USB3 控制通道另在 MV-CS016-10UC 上以原生后端验证），见 [接入与封装方案](docs/driver_hikvision.md) |
 
 Livox 驱动特性：
 
@@ -200,11 +208,20 @@ Hikvision 驱动特性：
 - `DIESEL_HIKVISION_BUILD_TOOLS=ON` 提供 `diesel_hikvision_dump`
   （配置 + 取 N 帧 + 帧率/丢帧统计，`--trigger-software` 走软触发）；
   构建期找到 SDL2 时还支持 `--view` 开窗口实时预览画面（可选依赖，
-  找不到也不影响工具其余功能）。
+  找不到也不影响工具其余功能）；
+- USB3 不再依赖 MVS：`DIESEL_HIKVISION_NATIVE_USB3` 默认 `AUTO`（找到 libusb-1.0
+  即开），原生后端覆盖枚举/open/ABRM/GenCP 1.1/manifest/GenICam 节点读写；
+  `diesel_hikvision_up --transport usb3 --probe` 打印 model/serial/transport 并验证
+  `start()` 的 S4 边界（返回 `kNotSupported`，不进入取流）；
+  `DIESEL_HIKVISION_USB3_BACKEND=mvs` 可把 USB3 临时切回 MVS 后端（默认不设置
+  = 原生接管，值大小写不敏感）；
+- 单次读按 12 B 帧头声明的 payload 长度收满：2048/2060 B 真机通过，≥4096 B 设备
+  不回应但链路自行恢复；1500 B 分片是时延策略，不是设备硬上限。
 
-**设备网络自举**：作为硬件抽象层的一部分，本仓必须能一键把雷达 / GigE 相机
-所在的物理网口挂进对应网桥、配置主机地址与巨帧 MTU，而不要求操作手现场
-`sudo ip link`：
+**设备自举**：作为硬件抽象层的一部分，本仓必须能一键把雷达 / GigE 相机
+所在的物理网口挂进对应网桥、配置主机地址与巨帧 MTU，也要让 USB3 相机在
+没有 MVS 安装包的机器上以普通用户身份直接可用，而不要求操作手现场
+`sudo ip link` 或手工排查 udev：
 
 - 只读探测拓扑（`diesel/platform/net/net_types.hpp`，含 sysfs MTU）→ 幂等规划
   （`plan_link`）→ 授权执行（`ensure_link`，失败自动回滚）；
@@ -220,8 +237,15 @@ Hikvision 驱动特性：
   `org.diesel.netconfig.bootstrap` 只放行该程序；
 - 雷达参数下发走 `diesel_livox_config`，默认只读回校验，`--set-lidar-ip`
   等显式开关才改写，写后必读回；
-- USB3 相机的协议级自举（USB3 Vision 控制通道）尚未实现，
-  `diesel_hikvision_up --transport usb3` 目前只做可见性检测并打印 TODO。
+- USB3 权限自举：本仓带 `99-diesel-usb3vision.rules`（`idVendor=2bdf`、
+  `0660`/`plugdev`，只放宽权限、不夺走 MVS 规则已匹配设备的归属），
+  `cmake --install` 后位于 `share/diesel/udev/`，离线两步装进
+  `/etc/udev/rules.d/` 再 `udevadm control --reload-rules && udevadm trigger`；
+  权限不足时 `usb3_permissions` 给出含规则名与两条命令的修复提示；
+- USB3 协议级自举（USB3 Vision 控制通道）由 PR #33 实现并合入 `dev`，覆盖
+  枚举、GenCP 1.1、manifest/GenICam 节点读写与权限诊断；GVSP 取流不在本轮范围
+  （S4 单开 PR）；运行时可用 `DIESEL_HIKVISION_USB3_BACKEND=mvs` 把 USB3 交回
+  MVS 后端。
 
 **急停硬路径**：最终安全降级（`cmd_vel` 超时归零、发射机构断电）**不依赖中间件**，
 位于最靠近执行器的执行器抽象内部，使用独立实时线程 + 超时定时器，
@@ -251,8 +275,9 @@ Hikvision 驱动特性：
 - [时间与时钟](docs/time_and_clock.md)——时钟域、`use_sim_time` 语义、急停时间源
 - [参数系统](docs/parameter_system.md)——schema、校验、YAML、热加载与线程模型
 - [统一配置解析栈](docs/config_stack.md)——分层、include、环境变量、来源追踪与导出
-- [L2 HAL 架构](docs/hal_architecture.md)——生命周期、线程模型、帧池与零拷贝边界
-- [传感器驱动封装调研](docs/hal_sensor_driver_research.md)——海康 MVS 与 Livox SDK2 的 HAL 封装方案
+- [三层架构契约](docs/architecture_layers.md)——Exchange / Hardware Adapted / Lower Driver 的分层、命名冻结与验收
+- [Hardware Adapted 架构](docs/hal_architecture.md)——生命周期、线程模型、帧池与零拷贝边界、厂商码归属
+- [传感器驱动封装调研](docs/hal_sensor_driver_research.md)——海康 MVS 与 Livox SDK2 的 Adapted 封装方案
 - [Livox 驱动](docs/driver_livox.md)——运行时、包解析、组帧、时间同步与多雷达
 - [Hikvision 驱动方案](docs/driver_hikvision.md)——MVS 接入序列、`MvsApi` 隔离、取流线程、配置映射与时间戳
 - [相机配置](docs/camera_config.md)——`camera.*` 键空间、静态/动态分级与运行时调参契约

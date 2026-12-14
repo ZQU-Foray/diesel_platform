@@ -1,6 +1,6 @@
 #include <array>
-#include <cstring>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -33,8 +33,7 @@ constexpr std::size_t kStatusFull = 52;
 constexpr std::size_t kControlMin = 48;
 constexpr std::size_t kGimbalMin = 36;
 
-void write_f32_le(std::vector<std::uint8_t>& bytes, std::size_t offset, float value)
-{
+void write_f32_le(std::vector<std::uint8_t>& bytes, std::size_t offset, float value) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     for (unsigned index = 0; index < 4; ++index) {
@@ -42,19 +41,16 @@ void write_f32_le(std::vector<std::uint8_t>& bytes, std::size_t offset, float va
     }
 }
 
-void write_u16_le(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint16_t value)
-{
+void write_u16_le(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint16_t value) {
     bytes[offset] = static_cast<std::uint8_t>(value & 0xFFu);
     bytes[offset + 1] = static_cast<std::uint8_t>(value >> 8);
 }
 
-std::vector<std::uint8_t> zeroed(std::size_t size)
-{
+std::vector<std::uint8_t> zeroed(std::size_t size) {
     return std::vector<std::uint8_t>(size, 0);
 }
 
-std::vector<std::uint8_t> hello_payload()
-{
+std::vector<std::uint8_t> hello_payload() {
     link::Hello hello;
     hello.proto_ver_major = 2;
     hello.proto_ver_minor = 0;
@@ -67,8 +63,7 @@ std::vector<std::uint8_t> hello_payload()
     return link::encode_hello_payload(hello);
 }
 
-std::vector<std::uint8_t> hello_ack_payload()
-{
+std::vector<std::uint8_t> hello_ack_payload() {
     link::HelloAck ack;
     ack.acked_msg_seq = 7;
     ack.negotiated_major = 2;
@@ -77,8 +72,7 @@ std::vector<std::uint8_t> hello_ack_payload()
     return link::encode_hello_ack_payload(ack);
 }
 
-std::vector<std::uint8_t> ack_payload()
-{
+std::vector<std::uint8_t> ack_payload() {
     link::Ack ack;
     ack.acked_msg_type = 0x20;
     ack.acked_msg_seq = 515;
@@ -87,44 +81,40 @@ std::vector<std::uint8_t> ack_payload()
     return link::encode_ack_payload(ack);
 }
 
-std::vector<std::uint8_t> error_payload(const std::string& detail)
-{
+std::vector<std::uint8_t> error_payload(const std::string& detail) {
     link::ErrorMessage error;
-    error.error_code = 2;  // LENGTH_MISMATCH
+    error.error_code = 2; // LENGTH_MISMATCH
     error.detail.assign(detail.begin(), detail.end());
     return link::encode_error_payload(error);
 }
 
-std::vector<std::uint8_t> status_payload(std::size_t size)
-{
+std::vector<std::uint8_t> status_payload(std::size_t size) {
     std::vector<std::uint8_t> payload = zeroed(size);
     // 核心 28 B：uptime_ms(0..3)、control_mode(4)、control_source(5)、safety_state(6)、
     // reserved(7)、link_state(8)……诊断尾部 24 B 从 offset 28 起。
-    payload[4] = 7;  // REMOTE / CONTROL_MODE 上限
+    payload[4] = 7; // REMOTE / CONTROL_MODE 上限
     payload[5] = 2;
     payload[6] = 1;
     if (size >= kStatusFull) {
-        write_u16_le(payload, 28 + 0, 1000);   // rx_ok
-        write_u16_le(payload, 28 + 2, 2000);   // tx_ok
-        payload[28 + 12] = 7;                 // queue_depth 上限
+        write_u16_le(payload, 28 + 0, 1000); // rx_ok
+        write_u16_le(payload, 28 + 2, 2000); // tx_ok
+        payload[28 + 12] = 7;                // queue_depth 上限
     }
     return payload;
 }
 
-std::vector<std::uint8_t> control_payload(std::size_t size)
-{
+std::vector<std::uint8_t> control_payload(std::size_t size) {
     std::vector<std::uint8_t> payload = zeroed(size);
-    write_u16_le(payload, 2, 2);  // control_source
-    payload[4] = 2;               // control_mode
+    write_u16_le(payload, 2, 2);       // control_source
+    payload[4] = 2;                    // control_mode
     write_u16_le(payload, 6, 0x0002);  // flags：云台
     write_f32_le(payload, 20, -3.0f);  // gimbal_yaw
     write_f32_le(payload, 24, 0.125f); // gimbal_pitch
-    payload[45] = 30;             // validity_hint_ms
+    payload[45] = 30;                  // validity_hint_ms
     return payload;
 }
 
-std::vector<std::uint8_t> attitude_payload()
-{
+std::vector<std::uint8_t> attitude_payload() {
     std::vector<std::uint8_t> payload = zeroed(kGimbalMin);
     write_f32_le(payload, 4, 0.5f);
     write_f32_le(payload, 8, -0.5f);
@@ -133,8 +123,8 @@ std::vector<std::uint8_t> attitude_payload()
     write_f32_le(payload, 20, 0.125f);
     write_f32_le(payload, 24, -2.5f);
     write_f32_le(payload, 28, 3.0f);
-    payload[32] = 1;  // imu_state = READY
-    payload[33] = 1;  // ATTITUDE_VALID
+    payload[32] = 1; // imu_state = READY
+    payload[33] = 1; // ATTITUDE_VALID
     return payload;
 }
 
@@ -150,8 +140,7 @@ struct MessageCase {
 };
 
 // 重新计算尾 4 字节 CRC：表里所有变体都以「把整帧交给 decode_frame」的方式验证。
-std::vector<std::uint8_t> finalize(std::vector<std::uint8_t> frame)
-{
+std::vector<std::uint8_t> finalize(std::vector<std::uint8_t> frame) {
     const std::uint32_t crc = link::crc32_iso_hdlc(frame.data(), frame.size() - 4);
     for (unsigned index = 0; index < 4; ++index) {
         frame[frame.size() - 4 + index] = static_cast<std::uint8_t>(crc >> (8 * index));
@@ -159,8 +148,7 @@ std::vector<std::uint8_t> finalize(std::vector<std::uint8_t> frame)
     return frame;
 }
 
-std::vector<std::uint8_t> frame_of(const MessageCase& item)
-{
+std::vector<std::uint8_t> frame_of(const MessageCase& item) {
     link::RoboLinkSlot slot;
     slot.type = item.type;
     slot.flags = item.flags;
@@ -170,20 +158,19 @@ std::vector<std::uint8_t> frame_of(const MessageCase& item)
 }
 
 // 期望被拒的样本用「帧头 + 槽位 + 原始载荷」手工组帧（编码器本身就会拒绝它们）。
-std::vector<std::uint8_t> raw_frame_of(const MessageCase& item)
-{
+std::vector<std::uint8_t> raw_frame_of(const MessageCase& item) {
     const std::size_t frame_size = 14 + 6 + item.payload.size() + 4;
     std::vector<std::uint8_t> frame(frame_size, 0);
     frame[0] = 0xD3;
     frame[1] = 0x91;
-    frame[2] = 0x02;  // VERSION
-    frame[6] = 7;     // FRAME_SEQ
-    frame[8] = 0xE8;  // TIMESTAMP_US = 1000
+    frame[2] = 0x02; // VERSION
+    frame[6] = 7;    // FRAME_SEQ
+    frame[8] = 0xE8; // TIMESTAMP_US = 1000
     frame[9] = 0x03;
-    frame[12] = 1;    // SLOT_COUNT
+    frame[12] = 1; // SLOT_COUNT
     frame[14] = item.type;
     frame[15] = item.flags;
-    frame[16] = 1;    // SLOT_SEQ
+    frame[16] = 1; // SLOT_SEQ
     frame[18] = static_cast<std::uint8_t>(item.payload.size() & 0xFFu);
     frame[19] = static_cast<std::uint8_t>(item.payload.size() >> 8);
     std::copy(item.payload.begin(), item.payload.end(), frame.begin() + 20);
@@ -192,8 +179,7 @@ std::vector<std::uint8_t> raw_frame_of(const MessageCase& item)
     return finalize(frame);
 }
 
-std::vector<MessageCase> message_matrix()
-{
+std::vector<MessageCase> message_matrix() {
     std::vector<MessageCase> cases;
     const auto add = [&cases](const char* name, std::uint8_t type, std::uint8_t flags,
                               std::vector<std::uint8_t> payload, bool valid) {
@@ -209,7 +195,7 @@ std::vector<MessageCase> message_matrix()
     add("hello_exact_26", 0x01, kFlagsEvent, hello_payload(), true);
     {
         auto payload = hello_payload();
-        payload.resize(40, 0xAA);  // §7.1：超长尾部忽略
+        payload.resize(40, 0xAA); // §7.1：超长尾部忽略
         add("hello_extended_40_ignored", 0x01, kFlagsEvent, payload, true);
     }
     {
@@ -219,27 +205,27 @@ std::vector<MessageCase> message_matrix()
     }
     {
         auto payload = hello_payload();
-        payload[2] = 2;  // device_type ∈ {0,1}
+        payload[2] = 2; // device_type ∈ {0,1}
         add_raw("hello_device_type_2", 0x01, kFlagsEvent, payload);
     }
     {
         auto payload = hello_payload();
-        write_u16_le(payload, 20, 95);  // max_frame_bytes ≥ 96
+        write_u16_le(payload, 20, 95); // max_frame_bytes ≥ 96
         add_raw("hello_max_frame_95", 0x01, kFlagsEvent, payload);
     }
     {
         auto payload = hello_payload();
-        write_u16_le(payload, 20, 2049);  // max_frame_bytes ≤ 512
+        write_u16_le(payload, 20, 2049); // max_frame_bytes ≤ 512
         add_raw("hello_max_frame_2049", 0x01, kFlagsEvent, payload);
     }
     {
         auto payload = hello_payload();
-        write_u16_le(payload, 18, 0);  // period 0 按 50，合法
+        write_u16_le(payload, 18, 0); // period 0 按 50，合法
         add("hello_period_0_defaults_50", 0x01, kFlagsEvent, payload, true);
     }
     {
         auto payload = hello_payload();
-        payload[0] = 1;  // 大版本不一致是协商内容，不是载荷错误
+        payload[0] = 1; // 大版本不一致是协商内容，不是载荷错误
         add("hello_major_1_negotiable", 0x01, kFlagsEvent, payload, true);
     }
     add_raw("hello_wrong_class_flags", 0x01, kFlagsState, hello_payload());
@@ -253,12 +239,12 @@ std::vector<MessageCase> message_matrix()
     }
     {
         auto payload = hello_ack_payload();
-        payload[3] = 3;  // status ∈ {0,1,2}
+        payload[3] = 3; // status ∈ {0,1,2}
         add_raw("hello_ack_status_3", 0x02, kFlagsEventResponse, payload);
     }
     {
         auto payload = hello_ack_payload();
-        write_u16_le(payload, 6, 1);  // reserved ∈ 0
+        write_u16_le(payload, 6, 1); // reserved ∈ 0
         add_raw("hello_ack_reserved_nonzero", 0x02, kFlagsEventResponse, payload);
     }
 
@@ -276,17 +262,17 @@ std::vector<MessageCase> message_matrix()
     }
     {
         auto payload = ack_payload();
-        payload[3] = 4;  // ack_state ∈ {0..3}
+        payload[3] = 4; // ack_state ∈ {0..3}
         add_raw("ack_state_4", 0x04, kFlagsStateResponse, payload);
     }
     {
         auto payload = ack_payload();
-        write_u16_le(payload, 4, 6);  // §4.5 错误码白名单 {0..5}
+        write_u16_le(payload, 4, 6); // §4.5 错误码白名单 {0..5}
         add_raw("ack_error_code_6", 0x04, kFlagsStateResponse, payload);
     }
     {
         auto payload = ack_payload();
-        payload[6] = 1;  // reserved ∈ 0
+        payload[6] = 1; // reserved ∈ 0
         add_raw("ack_reserved_nonzero", 0x04, kFlagsStateResponse, payload);
     }
     add_raw("ack_with_event_flags", 0x04, kFlagsEvent, ack_payload());
@@ -295,7 +281,7 @@ std::vector<MessageCase> message_matrix()
     add("error_no_detail_2", 0x05, kFlagsEvent, error_payload(""), true);
     {
         auto payload = error_payload("len");
-        payload.resize(66, 'x');  // 2 + 64，detail 上限
+        payload.resize(66, 'x'); // 2 + 64，detail 上限
         write_u16_le(payload, 0, 2);
         add("error_max_66", 0x05, kFlagsEvent, payload, true);
     }
@@ -308,7 +294,7 @@ std::vector<MessageCase> message_matrix()
     add_raw("error_short_1", 0x05, kFlagsEvent, zeroed(1));
     {
         auto payload = error_payload("len");
-        write_u16_le(payload, 0, 6);  // §4.5 错误码白名单 {0..5}
+        write_u16_le(payload, 0, 6); // §4.5 错误码白名单 {0..5}
         add_raw("error_code_6", 0x05, kFlagsEvent, payload);
     }
     add_raw("error_with_state_flags", 0x05, kFlagsState, error_payload("len"));
@@ -324,22 +310,22 @@ std::vector<MessageCase> message_matrix()
     }
     {
         auto payload = status_payload(kStatusMin);
-        payload[7] = 1;  // §4.6 offset 7 reserved 非 0 拒收（m00094 Q4=B）
+        payload[7] = 1; // §4.6 offset 7 reserved 非 0 拒收（m00094 Q4=B）
         add_raw("status_reserved_byte7", 0x10, kFlagsState, payload);
     }
     {
         auto payload = status_payload(kStatusFull);
-        payload[28 + 1] = 0x80;  // 诊断尾部不做字节级约束
+        payload[28 + 1] = 0x80; // 诊断尾部不做字节级约束
         add("status_diagnostic_tail_any_bytes", 0x10, kFlagsState, payload, true);
     }
     {
         auto payload = status_payload(kStatusFull);
-        payload[23] = 0x55;  // 旧实现的额外保留位拒收已按协议放宽（B5-6）
+        payload[23] = 0x55; // 旧实现的额外保留位拒收已按协议放宽（B5-6）
         add("status_tail_reserved_relaxed", 0x10, kFlagsState, payload, true);
     }
     {
         auto payload = status_payload(kStatusFull);
-        payload[22] = 9;  // 未知枚举映射而不是拒收（B5-6）
+        payload[22] = 9; // 未知枚举映射而不是拒收（B5-6）
         add("status_unknown_enum_mapped", 0x10, kFlagsState, payload, true);
     }
     add_raw("status_with_latest_flags", 0x10, kFlagsLatest, status_payload(kStatusMin));
@@ -348,7 +334,7 @@ std::vector<MessageCase> message_matrix()
     add("control_exact_48", 0x20, kFlagsLatest, control_payload(kControlMin), true);
     {
         auto payload = control_payload(56);
-        write_f32_le(payload, 48, 1.0f);  // 固件 pc_control_extended 的扩展字节
+        write_f32_le(payload, 48, 1.0f); // 固件 pc_control_extended 的扩展字节
         add("control_extended_56", 0x20, kFlagsLatest, payload, true);
     }
     {
@@ -358,12 +344,12 @@ std::vector<MessageCase> message_matrix()
     }
     {
         auto payload = control_payload(kControlMin);
-        write_u16_le(payload, 6, 0x0010);  // flags 已知位掩码 0x000F
+        write_u16_le(payload, 6, 0x0010); // flags 已知位掩码 0x000F
         add_raw("control_reserved_flag_bit", 0x20, kFlagsLatest, payload);
     }
     {
         auto payload = control_payload(kControlMin);
-        write_u16_le(payload, 46, 1);  // §4.7 offset 46 保留位
+        write_u16_le(payload, 46, 1); // §4.7 offset 46 保留位
         add_raw("control_reserved_tail", 0x20, kFlagsLatest, payload);
     }
     {
@@ -383,7 +369,7 @@ std::vector<MessageCase> message_matrix()
     add("attitude_exact_36", 0x30, kFlagsState, attitude_payload(), true);
     {
         auto payload = attitude_payload();
-        payload[33] = 0;  // ATTITUDE_VALID=0：四元数内容无约束
+        payload[33] = 0; // ATTITUDE_VALID=0：四元数内容无约束
         write_f32_le(payload, 4, std::numeric_limits<float>::quiet_NaN());
         add("attitude_invalid_quaternion_ignored", 0x30, kFlagsState, payload, true);
     }
@@ -412,11 +398,10 @@ std::vector<MessageCase> message_matrix()
     return cases;
 }
 
-}  // 匿名命名空间
+} // namespace
 
 // B5-1 + B5-2：载荷长度、保留位、枚举白名单、非有限浮点。两侧都必须覆盖。
-TEST(RoboLinkValidationMatrix, MessageLayerAcceptAndReject)
-{
+TEST(RoboLinkValidationMatrix, MessageLayerAcceptAndReject) {
     const auto cases = message_matrix();
     ASSERT_GE(cases.size(), 50u);
     unsigned accepted = 0;
@@ -468,12 +453,13 @@ TEST(RoboLinkValidationMatrix, MessageLayerAcceptAndReject)
 }
 
 // B5-1：§7.1 超长字段必须按「截断读取」而不是拒收；对 0x10 带诊断尾部同样成立。
-TEST(RoboLinkValidationMatrix, LongestAcceptablePayloadPerTypeIsEnough)
-{
+TEST(RoboLinkValidationMatrix, LongestAcceptablePayloadPerTypeIsEnough) {
     for (const auto& item : message_matrix()) {
-        if (!item.expected_valid) continue;
+        if (!item.expected_valid)
+            continue;
         // HEARTBEAT 结构上为 0 B，ERROR 有 66 B 上限：追加尾部会变成非法长度，单列在矩阵里。
-        if (item.type == 0x03 || item.type == 0x05) continue;
+        if (item.type == 0x03 || item.type == 0x05)
+            continue;
         // 在合法样本上追加 100 B 尾随数据，仍是合法帧（§7.1 超长字段忽略）。
         auto payload = item.payload;
         payload.resize(payload.size() + 100, 0x5A);
@@ -489,14 +475,12 @@ TEST(RoboLinkValidationMatrix, LongestAcceptablePayloadPerTypeIsEnough)
             ADD_FAILURE() << item.name << " 追加尾部后编码器拒绝: " << error.what();
             continue;
         }
-        EXPECT_TRUE(link::decode_frame(frame).has_value())
-            << "追加尾部后被拒: " << item.name;
+        EXPECT_TRUE(link::decode_frame(frame).has_value()) << "追加尾部后被拒: " << item.name;
     }
 }
 
 // B5-2：帧层与槽位层拒收（与 B5-1/B5-2 的消息体层分开留痕）。
-TEST(RoboLinkValidationMatrix, FrameAndSlotLayerAcceptAndReject)
-{
+TEST(RoboLinkValidationMatrix, FrameAndSlotLayerAcceptAndReject) {
     link::RoboLinkSlot slot;
     slot.type = 0x30;
     slot.flags = kFlagsState;
@@ -507,51 +491,50 @@ TEST(RoboLinkValidationMatrix, FrameAndSlotLayerAcceptAndReject)
 
     {
         auto frame = good;
-        frame[0] = 0xD2;  // §2 MAGIC 0xD391
+        frame[0] = 0xD2; // §2 MAGIC 0xD391
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "magic 错";
     }
     {
         auto frame = good;
-        frame[2] = 1;  // §2 VERSION=2
+        frame[2] = 1; // §2 VERSION=2
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "版本错";
     }
     {
         auto frame = good;
-        frame[3] = 0x04;  // FRAME_FLAGS 只有 bit0/bit1
+        frame[3] = 0x04; // FRAME_FLAGS 只有 bit0/bit1
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "帧标志保留位";
     }
     {
         auto frame = good;
-        frame[frame.size() - 1] ^= 0xFF;  // CRC
+        frame[frame.size() - 1] ^= 0xFF; // CRC
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "CRC 错";
     }
     {
         auto frame = good;
-        frame[13] = 1;  // §2 reserved
+        frame[13] = 1; // §2 reserved
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "帧头保留字节";
     }
     {
         auto frame = good;
-        frame[12] = 2;  // SLOT_COUNT 与实有槽位数不符（无 CRC 重算，帧长度对不上）
+        frame[12] = 2; // SLOT_COUNT 与实有槽位数不符（无 CRC 重算，帧长度对不上）
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "槽位数错";
     }
     {
         auto frame = good;
-        frame[14] = 0x40;  // 未注册槽位类型
+        frame[14] = 0x40; // 未注册槽位类型
         frame = finalize(frame);
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "未知槽位类型";
     }
     {
         auto frame = good;
-        frame[15] = 0x01;  // 0x30 只允许状态标志 0x00
+        frame[15] = 0x01; // 0x30 只允许状态标志 0x00
         frame = finalize(frame);
         EXPECT_FALSE(link::decode_frame(frame).has_value()) << "槽位标志与消息类不符";
     }
 }
 
 // B5-2：NaN/Inf 只对「启用」的子系统生效（Q1=A），不被误推广到所有浮点。
-TEST(RoboLinkValidationMatrix, NonFiniteOnlyRejectedForEnabledSubsystems)
-{
+TEST(RoboLinkValidationMatrix, NonFiniteOnlyRejectedForEnabledSubsystems) {
     for (std::uint16_t flags = 0; flags < 4; ++flags) {
         link::ControlSnapshot control;
         control.flags = flags;
@@ -559,21 +542,19 @@ TEST(RoboLinkValidationMatrix, NonFiniteOnlyRejectedForEnabledSubsystems)
         control.gimbal_yaw_rate = std::numeric_limits<float>::infinity();
         control.gimbal_yaw_rad = std::numeric_limits<float>::quiet_NaN();
         control.gimbal_pitch_rad = std::numeric_limits<float>::infinity();
-        const bool enabled_and_nonfinite =
-            ((flags & 0x0001u) != 0) || ((flags & 0x0002u) != 0);
+        const bool enabled_and_nonfinite = ((flags & 0x0001u) != 0) || ((flags & 0x0002u) != 0);
         if (enabled_and_nonfinite) {
-            EXPECT_THROW(link::encode_control_snapshot_payload(control),
-                         std::invalid_argument)
+            EXPECT_THROW(link::encode_control_snapshot_payload(control), std::invalid_argument)
                 << "flags=" << flags;
         } else {
             // 预期：位为 0 的子系统字段即使是非有限值也不参与校验（m00094 Q1=A）。
-        link::ControlSnapshot expected_rejected_only_when_enabled;
-        (void)expected_rejected_only_when_enabled;
-        try {
-            link::encode_control_snapshot_payload(control);
-        } catch (const std::exception& error) {
-            ADD_FAILURE() << "flags=" << flags << " 不应抛异常: " << error.what();
-        }
+            link::ControlSnapshot expected_rejected_only_when_enabled;
+            (void)expected_rejected_only_when_enabled;
+            try {
+                link::encode_control_snapshot_payload(control);
+            } catch (const std::exception& error) {
+                ADD_FAILURE() << "flags=" << flags << " 不应抛异常: " << error.what();
+            }
         }
     }
 }

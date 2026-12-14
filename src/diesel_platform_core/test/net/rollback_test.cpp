@@ -43,7 +43,8 @@ class ScriptedBackend final : public NetBackend {
         return record("add_ipv4 " + name + " " + ip.to_string() + "/" +
                       std::to_string(static_cast<int>(prefix)));
     }
-    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip, std::uint8_t prefix) override {
+    Result<void> remove_ipv4(const std::string& name, const Ipv4& ip,
+                             std::uint8_t prefix) override {
         return record("remove_ipv4 " + name + " " + ip.to_string() + "/" +
                       std::to_string(static_cast<int>(prefix)));
     }
@@ -114,8 +115,8 @@ TEST(RollbackStackTest, AppliesInFixedOrder) {
         ops.push_back(action.operation + " " + action.target);
     }
     const std::vector<std::string> expected{
-        "ensure_bridge br-camera", "set_up br-camera", "set_mtu br-camera",
-        "set_mtu eth0",            "set_slave eth0",   "add_ipv4 br-camera",
+        "ensure_bridge br-camera", "set_up br-camera",   "set_mtu br-camera", "set_mtu eth0",
+        "set_slave eth0",          "add_ipv4 br-camera",
     };
     EXPECT_EQ(ops, expected);
     EXPECT_FALSE(planned.value()[4].previous_master.has_value());
@@ -129,10 +130,9 @@ TEST(RollbackStackTest, ReassignRecordsPreviousMaster) {
     intent.allow_reassign_master = true;
     const auto planned = plan_link(intent, topology);
     ASSERT_TRUE(planned.ok());
-    const auto it = std::find_if(planned.value().begin(), planned.value().end(),
-                                 [](const LinkAction& action) {
-                                     return action.operation == "set_slave";
-                                 });
+    const auto it =
+        std::find_if(planned.value().begin(), planned.value().end(),
+                     [](const LinkAction& action) { return action.operation == "set_slave"; });
     ASSERT_NE(it, planned.value().end());
     ASSERT_TRUE(it->previous_master.has_value());
     EXPECT_EQ(*it->previous_master, "br-old");
@@ -163,7 +163,7 @@ TEST(RollbackStackTest, RollbackIsIdempotentWhenReplayed) {
     // 第二次执行的动作序列必须与第一次完全一致（不残留半套配置，
     // 也不会因为「已经改过」而少做或多做）。
     // 选加地址失败：它既让执行段保持最长，又不会触发 MTU 的降级分支
-    //（set_mtu 失败是 warning + continue，整轮仍是「成功」）。
+    // （set_mtu 失败是 warning + continue，整轮仍是「成功」）。
     ScriptedBackend first;
     first.fail_prefix = "add_ipv4";
     const auto failed = ensure_link(full_intent(), bare_topology(), first);
@@ -196,9 +196,9 @@ TEST(RollbackStackTest, FailedSlaveRestoresPreviousBridge) {
     ASSERT_TRUE(report.ok());
     EXPECT_FALSE(report.value().ok);
     const std::vector<std::string> expected{
-        "ensure_bridge br-camera",  "set_up br-camera", "set_mtu br-camera 9014",
-        "set_mtu eth0 9014",        "set_slave eth0 br-camera",
-        "set_mtu eth0 1500",        "delete_bridge br-camera",
+        "ensure_bridge br-camera", "set_up br-camera",         "set_mtu br-camera 9014",
+        "set_mtu eth0 9014",       "set_slave eth0 br-camera", "set_mtu eth0 1500",
+        "delete_bridge br-camera",
     };
     EXPECT_EQ(backend.calls, expected);
     EXPECT_EQ(std::count(backend.calls.begin(), backend.calls.end(), "clear_slave eth0"), 0);
@@ -227,11 +227,9 @@ TEST(RollbackStackTest, UndoFailureIsReportedNotFatal) {
     ASSERT_FALSE(report.value().errors.empty());
     EXPECT_EQ(report.value().errors[0].code, ErrorCode::kInternal);
     EXPECT_EQ(backend.calls.back(), "delete_bridge br-camera");
-    const auto warning = std::find_if(report.value().warnings.begin(),
-                                      report.value().warnings.end(),
-                                      [](const std::string& text) {
-                                          return text.find("回滚失败") != std::string::npos;
-                                      });
+    const auto warning = std::find_if(
+        report.value().warnings.begin(), report.value().warnings.end(),
+        [](const std::string& text) { return text.find("回滚失败") != std::string::npos; });
     EXPECT_NE(warning, report.value().warnings.end());
 }
 
@@ -245,10 +243,9 @@ TEST(RollbackStackTest, MtuFailureIsDegradedWarningWithoutUndo) {
     ASSERT_FALSE(report.value().warnings.empty());
     EXPECT_NE(report.value().warnings[0].find("可能丢包"), std::string::npos);
     // 失败的动作不进回滚栈：成功路径下不应出现任何 set_mtu 撤销。
-    const auto undo_mtu = std::count_if(backend.calls.begin(), backend.calls.end(),
-                                        [](const std::string& call) {
-                                            return call == "set_mtu eth0 1500";
-                                        });
+    const auto undo_mtu =
+        std::count_if(backend.calls.begin(), backend.calls.end(),
+                      [](const std::string& call) { return call == "set_mtu eth0 1500"; });
     EXPECT_EQ(undo_mtu, 0);
 }
 
@@ -279,9 +276,8 @@ class RecordingRunner final : public ProcessRunner {
             output.out = "running\n";
         } else if (argv.size() > 7 && argv[6] == "connection" && argv[7] == "show") {
             // list_connections：适配层会在 argv[1] 插入 `--colors no`
-            output.out =
-                "diesel-eth0-slave:1111-aaaa:bridge-slave:eth0\n"
-                "br-camera:2222-bbbb:bridge:br-camera\n";
+            output.out = "diesel-eth0-slave:1111-aaaa:bridge-slave:eth0\n"
+                         "br-camera:2222-bbbb:bridge:br-camera\n";
         }
         return output;
     }
@@ -308,9 +304,11 @@ TEST(RollbackStackTest, NetworkManagerSupportsUndoOperations) {
     ASSERT_TRUE(backend.value()->delete_bridge("br-camera").ok());
     // 2 条探测命令（--version、RUNNING）之后才轮到业务命令。
     ASSERT_EQ(runner.calls.size(), 8U);
-    EXPECT_EQ(join(runner.calls[2]), "nmcli --colors no -t -f NAME,UUID,TYPE,DEVICE connection show");
+    EXPECT_EQ(join(runner.calls[2]),
+              "nmcli --colors no -t -f NAME,UUID,TYPE,DEVICE connection show");
     EXPECT_EQ(join(runner.calls[3]), "nmcli --colors no connection down br-camera");
-    EXPECT_EQ(join(runner.calls[4]), "nmcli --colors no connection modify br-camera autoconnect no");
+    EXPECT_EQ(join(runner.calls[4]),
+              "nmcli --colors no connection modify br-camera autoconnect no");
     EXPECT_EQ(join(runner.calls[6]), "nmcli --colors no connection down br-camera");
     EXPECT_EQ(join(runner.calls[7]), "nmcli --colors no connection delete br-camera");
 }

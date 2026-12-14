@@ -25,7 +25,7 @@ template <typename T> Result<T> unavailable() {
  */
 class StubMvsApi final : public MvsApi {
   public:
-    Result<std::vector<DeviceDescriptor>> enumerate(hal::Transport transport) override {
+    Result<std::vector<DeviceDescriptor>> enumerate(adapted::Transport transport) override {
         static_cast<void>(transport);
         return unavailable<std::vector<DeviceDescriptor>>();
     }

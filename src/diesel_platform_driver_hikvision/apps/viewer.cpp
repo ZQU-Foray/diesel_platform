@@ -33,22 +33,22 @@ struct BayerRoles {
 };
 
 /// @brief 四种 8 位 Bayer 排列的块内布局；非 Bayer 格式返回全 -1。
-BayerRoles bayer_roles(hal::PixelFormat format) noexcept {
+BayerRoles bayer_roles(adapted::PixelFormat format) noexcept {
     switch (format) {
-    case hal::PixelFormat::kBayerRG8: // R G / G B
+    case adapted::PixelFormat::kBayerRG8: // R G / G B
         return {{0, 1, 1, 2}, 0, 3, 1, 2};
-    case hal::PixelFormat::kBayerGR8: // G R / B G
+    case adapted::PixelFormat::kBayerGR8: // G R / B G
         return {{1, 0, 2, 1}, 1, 2, 0, 3};
-    case hal::PixelFormat::kBayerGB8: // G B / R G
+    case adapted::PixelFormat::kBayerGB8: // G B / R G
         return {{1, 2, 0, 1}, 2, 1, 0, 3};
-    case hal::PixelFormat::kBayerBG8: // B G / G R
+    case adapted::PixelFormat::kBayerBG8: // B G / G R
         return {{2, 1, 1, 0}, 3, 0, 1, 2};
     default:
         return {{-1, -1, -1, -1}, -1, -1, -1, -1};
     }
 }
 
-void convert_mono8(const hal::ImageFrame& frame, std::vector<std::uint8_t>& out) {
+void convert_mono8(const adapted::ImageFrame& frame, std::vector<std::uint8_t>& out) {
     const auto width = static_cast<std::size_t>(frame.width);
     const auto height = static_cast<std::size_t>(frame.height);
     const auto stride = static_cast<std::size_t>(frame.stride);
@@ -71,7 +71,7 @@ void convert_mono8(const hal::ImageFrame& frame, std::vector<std::uint8_t>& out)
  * 但亮度通道没有被平滑——现场看视场与对焦足够，也避免了实现完整插值核。
  * 奇数宽/高时最后一列/行保持缓冲里的 0（调用方已清零），不留脏数据。
  */
-void convert_bayer8(const hal::ImageFrame& frame, std::vector<std::uint8_t>& out) {
+void convert_bayer8(const adapted::ImageFrame& frame, std::vector<std::uint8_t>& out) {
     const BayerRoles roles = bayer_roles(frame.pixel_format);
     const auto width = static_cast<std::size_t>(frame.width);
     const auto height = static_cast<std::size_t>(frame.height);
@@ -113,7 +113,7 @@ void convert_bayer8(const hal::ImageFrame& frame, std::vector<std::uint8_t>& out
 }
 
 /// @brief 把一帧 8 位 Mono/Bayer 转成紧密排列的 RGB24；不支持的格式返回 false。
-bool convert_to_rgb24(const hal::ImageFrame& frame, std::vector<std::uint8_t>& out) {
+bool convert_to_rgb24(const adapted::ImageFrame& frame, std::vector<std::uint8_t>& out) {
     if (frame.data == nullptr || frame.width == 0 || frame.height == 0) {
         return false;
     }
@@ -121,7 +121,7 @@ bool convert_to_rgb24(const hal::ImageFrame& frame, std::vector<std::uint8_t>& o
         static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
     out.assign(pixel_count * kRgbChannels, 0);
 
-    if (frame.pixel_format == hal::PixelFormat::kMono8) {
+    if (frame.pixel_format == adapted::PixelFormat::kMono8) {
         convert_mono8(frame, out);
         return true;
     }
@@ -228,7 +228,7 @@ struct Viewer::Impl {
         return Result<void>();
     }
 
-    bool show(const hal::ImageFrame& frame) {
+    bool show(const adapted::ImageFrame& frame) {
         if (texture == nullptr) {
             return false;
         }
@@ -285,7 +285,7 @@ struct Viewer::Impl {
             "本次构建未启用 SDL2（配置期找不到 SDL2）：重新配置并安装 libsdl2-dev 后可用 --view"));
     }
 
-    bool show(const hal::ImageFrame&) {
+    bool show(const adapted::ImageFrame&) {
         return false;
     }
 
@@ -308,7 +308,7 @@ Result<void> Viewer::open(int width, int height) {
     return impl_->open(width, height);
 }
 
-bool Viewer::show(const hal::ImageFrame& frame) {
+bool Viewer::show(const adapted::ImageFrame& frame) {
     return impl_->show(frame);
 }
 

@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include "diesel/platform/adapted/livox_packet_error.hpp"
 #include "diesel/platform/result/result.hpp"
 
 namespace diesel::platform::driver::livox::detail {
@@ -17,7 +18,10 @@ namespace diesel::platform::driver::livox::detail {
 constexpr std::size_t kMaxPacketBytes = 1500;
 
 /// @brief Livox 点云/IMU 包的固定头部长度。
-constexpr std::size_t kPacketHeaderBytes = 36;
+///
+/// 唯一来源是 Adapted 层 `livox_packet::kPacketHeaderBytes`，这里只转引；
+/// 回调侧与字节解析侧都用这个名字，不再各写一份协议常量。
+constexpr std::size_t kPacketHeaderBytes = adapted::livox_packet::kPacketHeaderBytes;
 
 /// @brief SDK 支持的雷达数量上限（与 `kMaxLidarCount` 一致）。
 constexpr std::size_t kMaxLidars = 32;

@@ -3,17 +3,17 @@
 #include <memory>
 #include <vector>
 
-#include "diesel/platform/hal/frame_pool.hpp"
+#include "diesel/platform/adapted/frame_pool.hpp"
 #include "livox/frame_assembler.hpp"
 #include "packet_builder.hpp"
 
 namespace diesel::platform::driver::livox::detail {
 namespace {
 
-constexpr std::size_t kPayloadBytes = 256 * sizeof(hal::PointXYZITL);
+constexpr std::size_t kPayloadBytes = 256 * sizeof(adapted::PointXYZITL);
 
-std::shared_ptr<hal::FramePool<hal::PointCloudFrame>> make_pool(std::size_t slots) {
-    return std::make_shared<hal::FramePool<hal::PointCloudFrame>>(slots, kPayloadBytes);
+std::shared_ptr<adapted::FramePool<adapted::PointCloudFrame>> make_pool(std::size_t slots) {
+    return std::make_shared<adapted::FramePool<adapted::PointCloudFrame>>(slots, kPayloadBytes);
 }
 
 std::vector<std::uint8_t> frame_packet(std::uint8_t frame_cnt, std::uint16_t udp_cnt,
@@ -45,11 +45,11 @@ TEST(FrameAssemblerTest, PublishesOnFrameChange) {
     EXPECT_FALSE(feed(assembler, frame_packet(0, 1, 1'000'500, 2), 200));
     EXPECT_TRUE(feed(assembler, frame_packet(1, 0, 2'000'000, 1), 300));
 
-    hal::FrameLease<hal::PointCloudFrame> lease = pool->try_acquire_latest();
+    adapted::FrameLease<adapted::PointCloudFrame> lease = pool->try_acquire_latest();
     ASSERT_TRUE(lease);
     EXPECT_EQ(lease->count, 4U);
     EXPECT_EQ(lease->sequence, 1U);
-    EXPECT_EQ(lease->sync, hal::TimestampSync::kPtp);
+    EXPECT_EQ(lease->sync, adapted::TimestampSync::kPtp);
     EXPECT_EQ(lease->base_time.nanoseconds_since_epoch(), 1'000'000);
     EXPECT_EQ(lease->device_base_time_ns, 1'000'000);
     EXPECT_EQ(lease->receive_stamp.nanoseconds_since_epoch(), 100);
@@ -75,14 +75,14 @@ TEST(FrameAssemblerTest, PublishesWhenFrameDurationExpires) {
     EXPECT_FALSE(feed(assembler, frame_packet(0, 101, 5'000'000, 2), 200));
     EXPECT_TRUE(feed(assembler, frame_packet(0, 102, 11'000'000, 2), 300));
 
-    hal::FrameLease<hal::PointCloudFrame> first = pool->try_acquire_latest();
+    adapted::FrameLease<adapted::PointCloudFrame> first = pool->try_acquire_latest();
     ASSERT_TRUE(first);
     EXPECT_EQ(first->count, 4U);
     EXPECT_EQ(first->sequence, 1U);
     EXPECT_EQ(first->base_time.nanoseconds_since_epoch(), 1'000'000);
 
     EXPECT_TRUE(assembler.flush());
-    hal::FrameLease<hal::PointCloudFrame> second = pool->try_acquire_latest();
+    adapted::FrameLease<adapted::PointCloudFrame> second = pool->try_acquire_latest();
     ASSERT_TRUE(second);
     EXPECT_EQ(second->count, 2U);
     EXPECT_EQ(second->sequence, 2U);
@@ -111,11 +111,11 @@ TEST(FrameAssemblerTest, NoSyncKeepsBaseTimeZero) {
     ASSERT_FALSE(feed(assembler, packet, 42));
     ASSERT_TRUE(assembler.flush());
 
-    hal::FrameLease<hal::PointCloudFrame> lease = pool->try_acquire_latest();
+    adapted::FrameLease<adapted::PointCloudFrame> lease = pool->try_acquire_latest();
     ASSERT_TRUE(lease);
     EXPECT_TRUE(lease->base_time.is_zero());
     EXPECT_EQ(lease->device_base_time_ns, 5'000'000);
-    EXPECT_EQ(lease->sync, hal::TimestampSync::kNoSync);
+    EXPECT_EQ(lease->sync, adapted::TimestampSync::kNoSync);
 }
 
 TEST(FrameAssemblerTest, OverflowDropsRemainingFrame) {
@@ -133,7 +133,7 @@ TEST(FrameAssemblerTest, OverflowDropsRemainingFrame) {
     // 下一帧数据正常时仍可发布。
     EXPECT_FALSE(feed(assembler, frame_packet(1, 0, 0, 2), 300));
     EXPECT_TRUE(assembler.flush());
-    hal::FrameLease<hal::PointCloudFrame> lease = pool->try_acquire_latest();
+    adapted::FrameLease<adapted::PointCloudFrame> lease = pool->try_acquire_latest();
     ASSERT_TRUE(lease);
     EXPECT_EQ(lease->count, 2U);
 }
@@ -147,7 +147,7 @@ TEST(FrameAssemblerTest, NoFreeSlotDropsFrame) {
     // 发布后的槽位尚未被消费者释放，新帧拿不到槽位。
     EXPECT_EQ(assembler.dropped_frames(), 1U);
 
-    hal::FrameLease<hal::PointCloudFrame> lease = pool->try_acquire_latest();
+    adapted::FrameLease<adapted::PointCloudFrame> lease = pool->try_acquire_latest();
     ASSERT_TRUE(lease);
     EXPECT_EQ(lease->count, 2U);
 }

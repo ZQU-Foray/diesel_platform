@@ -52,46 +52,46 @@ TimingResult compute_timing(const TimingSample& sample, const TimestampConfig& c
     }
     const bool device_time_usable = result.device_time_ns > 0;
 
-    if (config.source == hal::TimestampSource::kDevice) {
+    if (config.source == adapted::TimestampSource::kDevice) {
         if (!device_time_usable) {
             // 明确要求设备时间却拿不到：宁可没有时间戳，也不静默回退主机时刻。
-            result.sync = hal::TimestampSync::kNoSync;
+            result.sync = adapted::TimestampSync::kNoSync;
             return result;
         }
         result.stamp = time::Timestamp::from_nanoseconds(result.device_time_ns);
-        result.sync =
-            config.ptp_slave ? hal::TimestampSync::kPtp : hal::TimestampSync::kDeviceCalibrated;
+        result.sync = config.ptp_slave ? adapted::TimestampSync::kPtp
+                                       : adapted::TimestampSync::kDeviceCalibrated;
         return result;
     }
 
-    if (config.source == hal::TimestampSource::kHostReceive) {
+    if (config.source == adapted::TimestampSource::kHostReceive) {
         result.stamp = host_receive_stamp(sample, config);
-        result.sync = hal::TimestampSync::kHostReceive;
+        result.sync = adapted::TimestampSync::kHostReceive;
         return result;
     }
 
     // kAuto：PTP → 标定偏移 → 主机接收，优先级即文档 §7 的顺序。
     if (config.ptp_slave && device_time_usable) {
         result.stamp = time::Timestamp::from_nanoseconds(result.device_time_ns);
-        result.sync = hal::TimestampSync::kPtp;
+        result.sync = adapted::TimestampSync::kPtp;
         return result;
     }
 
     if (config.device_to_host_offset_ns != 0) {
         result.stamp = time::Timestamp::from_nanoseconds(sample.receive_wall_ns +
                                                          config.device_to_host_offset_ns);
-        result.sync = hal::TimestampSync::kDeviceCalibrated;
+        result.sync = adapted::TimestampSync::kDeviceCalibrated;
         return result;
     }
 
     if (config.allow_unsynced_stamp) {
         result.stamp = host_receive_stamp(sample, config);
-        result.sync = hal::TimestampSync::kHostReceive;
+        result.sync = adapted::TimestampSync::kHostReceive;
         return result;
     }
 
     // 既没有同步手段，配置也禁止兜底：保留零时间戳，让上层能识别出「不可信」。
-    result.sync = hal::TimestampSync::kNoSync;
+    result.sync = adapted::TimestampSync::kNoSync;
     return result;
 }
 

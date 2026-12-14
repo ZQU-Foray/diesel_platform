@@ -2,8 +2,8 @@
 
 #include <cstdint>
 
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/types.hpp"
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/types.hpp"
 #include "diesel/platform/time/timestamp.hpp"
 
 namespace diesel::platform::driver::hikvision::detail {
@@ -11,10 +11,10 @@ namespace diesel::platform::driver::hikvision::detail {
 /**
  * @brief 一帧时间戳所需的配置快照。
  *
- * 全部来自 `hal::CameraConfig` 与设备实际能力，构造一次后可反复用于每帧换算。
+ * 全部来自 `adapted::CameraConfig` 与设备实际能力，构造一次后可反复用于每帧换算。
  */
 struct TimestampConfig {
-    hal::TimestampSource source = hal::TimestampSource::kAuto;
+    adapted::TimestampSource source = adapted::TimestampSource::kAuto;
     /// 设备时间 → 主机时间的标定偏移；0 表示未标定。
     std::int64_t device_to_host_offset_ns = 0;
     /// 曝光到主机收到 imagemem 的延迟；从主机接收时刻倒推曝光时刻用。
@@ -39,13 +39,13 @@ struct TimingSample {
     std::int64_t receive_steady_ns = 0;
 };
 
-/// @brief `compute_timing()` 的产出，字段与 `hal::ImageFrame` 一一对应。
+/// @brief `compute_timing()` 的产出，字段与 `adapted::ImageFrame` 一一对应。
 struct TimingResult {
     time::Timestamp stamp;
     time::Timestamp receive_stamp;
     std::int64_t device_time_ns = 0;
     std::uint32_t device_tick_frequency_hz = 0;
-    hal::TimestampSync sync = hal::TimestampSync::kUnknown;
+    adapted::TimestampSync sync = adapted::TimestampSync::kUnknown;
 };
 
 /**

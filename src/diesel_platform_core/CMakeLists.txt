@@ -39,22 +39,24 @@ add_library(diesel_platform::core ALIAS diesel_platform_core)
 # 安装后的导入名保持 diesel_platform::core（命名空间不随包名变化）。
 set_target_properties(diesel_platform_core PROPERTIES EXPORT_NAME core)
 
-add_library(diesel_platform_hal
-    src/hal/config_binder.cpp
+add_library(diesel_platform_adapted
+    src/adapted/config_binder.cpp
+    src/adapted/livox_packet_error.cpp
+    src/adapted/mvs_error.cpp
 )
-add_library(diesel_platform::hal ALIAS diesel_platform_hal)
-set_target_properties(diesel_platform_hal PROPERTIES EXPORT_NAME hal)
-target_include_directories(diesel_platform_hal
+add_library(diesel_platform::adapted ALIAS diesel_platform_adapted)
+set_target_properties(diesel_platform_adapted PROPERTIES EXPORT_NAME adapted)
+target_include_directories(diesel_platform_adapted
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(diesel_platform_hal PUBLIC diesel_platform_core)
+target_link_libraries(diesel_platform_adapted PUBLIC diesel_platform_core)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(diesel_platform_hal PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(diesel_platform_adapted PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 add_library(diesel_platform_net
@@ -144,10 +146,13 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
         test/param/manager_test.cpp
         test/config/resolver_test.cpp
         test/config/exporter_test.cpp
-        test/hal/types_test.cpp
-        test/hal/frame_pool_test.cpp
-        test/hal/config_binder_test.cpp
-        test/hal/fake_sensor_test.cpp
+        test/adapted/types_test.cpp
+        test/adapted/frame_pool_test.cpp
+        test/adapted/config_binder_test.cpp
+        test/adapted/fake_sensor_test.cpp
+        test/adapted/mvs_error_test.cpp
+        test/adapted/livox_packet_error_test.cpp
+        test/adapted/time_info_test.cpp
         test/net/net_types_test.cpp
         test/net/probe_test.cpp
         test/net/netlink_wire_test.cpp
@@ -174,7 +179,7 @@ if(DIESEL_PLATFORM_BUILD_TESTS)
     # 测试公共工具按 `#include "support/xxx.hpp"` 引用，根为测试源码目录。
     target_include_directories(diesel_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
     target_link_libraries(diesel_platform_tests
-        PRIVATE diesel_platform_link diesel_platform_net diesel_platform_hal
+        PRIVATE diesel_platform_link diesel_platform_net diesel_platform_adapted
                 diesel_platform_core GTest::gtest_main
     )
     # 网络层的内部实现（netlink_wire.hpp 的收包校验）允许被单测直接链接，
@@ -229,7 +234,7 @@ else()
         "diesel_platform: 未安装 polkit 免密规则（-DDIESEL_INSTALL_POLKIT_RULE=ON 可启用）")
 endif()
 
-install(TARGETS diesel_platform_core diesel_platform_hal diesel_platform_net diesel_platform_link
+install(TARGETS diesel_platform_core diesel_platform_adapted diesel_platform_net diesel_platform_link
     EXPORT diesel_platform_coreTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

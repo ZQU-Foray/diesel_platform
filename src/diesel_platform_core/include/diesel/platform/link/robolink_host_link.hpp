@@ -134,16 +134,16 @@ class RoboLinkHostLink {
     void reenter_hello(std::uint64_t now_ms);
     bool send_queued(std::uint64_t now_ms);
 
-    UsbCdcPort& port_;                                  ///< 外部持有的端口，不拥有。
-    RoboLinkByteChannel channel_;                       ///< 字节 ↔ 帧桥接。
-    HostLinkState state_ = HostLinkState::Disconnected; ///< 当前链路状态。
-    std::optional<SystemStatus> latest_status_;         ///< 最近一次 SYSTEM_STATUS。
+    UsbCdcPort& port_;                                      ///< 外部持有的端口，不拥有。
+    RoboLinkByteChannel channel_;                           ///< 字节 ↔ 帧桥接。
+    HostLinkState state_ = HostLinkState::Disconnected;     ///< 当前链路状态。
+    std::optional<SystemStatus> latest_status_;             ///< 最近一次 SYSTEM_STATUS。
     std::optional<ReceivedGimbalAttitude> latest_attitude_; ///< 最近一次姿态。
-    std::uint64_t last_rx_ms_ = 0;     ///< 最近一次有效 STATUS 帧的接收时刻。
-    std::uint64_t last_tx_ms_ = 0;     ///< 最近一次成功发送的时刻。
-    std::uint64_t last_hello_ms_ = 0;  ///< 最近一次 HELLO 的发送时刻。
-    std::uint64_t last_status_ms_ = 0; ///< 最近一次合法 SYSTEM_STATUS 的接收时刻。
-    unsigned hello_attempts_ = 0;      ///< 当前 HelloPending 阶段已发 HELLO 次数。
+    std::uint64_t last_rx_ms_ = 0;                          ///< 最近一次有效 STATUS 帧的接收时刻。
+    std::uint64_t last_tx_ms_ = 0;                          ///< 最近一次成功发送的时刻。
+    std::uint64_t last_hello_ms_ = 0;                       ///< 最近一次 HELLO 的发送时刻。
+    std::uint64_t last_status_ms_ = 0;        ///< 最近一次合法 SYSTEM_STATUS 的接收时刻。
+    unsigned hello_attempts_ = 0;             ///< 当前 HelloPending 阶段已发 HELLO 次数。
     std::uint32_t last_status_uptime_ms_ = 0; ///< 上一帧 SYSTEM_STATUS 的 uptime，用于识别重启。
     bool has_status_uptime_ = false;          ///< 是否已收到过 SYSTEM_STATUS。
 

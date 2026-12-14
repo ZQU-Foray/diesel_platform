@@ -6,6 +6,18 @@ list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
 
 find_dependency(Threads)
 find_dependency(diesel_platform_core)
+# core 对象无条件链接 zlib（`ZLIB::ZLIB` 会以 `$<LINK_ONLY:...>` 进入导出
+# 接口），无论 native USB3 是否开启都必须在这里解析，否则下游 find_package
+# 成功但链接期报「找不到 -lZLIB::ZLIB」。
+find_dependency(ZLIB)
+
+if(@DIESEL_HIKVISION_NATIVE_USB3_VALUE@)
+    # 原生 USB3 后端把 libusb 作为 LINK_ONLY 依赖传给下游（PkgConfig::LIBUSB）。
+    # 导入目标只能由 pkg_check_modules(IMPORTED_TARGET) 产生，故此处重建同名目标；
+    # 只在构建期真的链接了 libusb 的包里出现，native OFF 的包不引入该依赖。
+    find_dependency(PkgConfig)
+    pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
+endif()
 
 # 静态驱动库会把 MVS 以 LINK_ONLY 依赖传给下游；仅当构建期真的链接了 SDK 时
 # 才强制要求。SDK OFF 构建出的包在无 MVS 机器上必须能直接 find_package 成功。

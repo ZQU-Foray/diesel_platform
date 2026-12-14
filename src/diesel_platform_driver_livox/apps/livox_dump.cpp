@@ -14,15 +14,15 @@
 #include <utility>
 #include <vector>
 
+#include "diesel/platform/adapted/frame.hpp"
+#include "diesel/platform/adapted/sensor_stats.hpp"
 #include "diesel/platform/driver/livox/lidar.hpp"
-#include "diesel/platform/hal/frame.hpp"
-#include "diesel/platform/hal/sensor_stats.hpp"
 #include "diesel/platform/time/clock.hpp"
 #include "diesel/platform/time/duration.hpp"
 
 namespace {
 
-namespace hal = diesel::platform::hal;
+namespace adapted = diesel::platform::adapted;
 namespace time = diesel::platform::time;
 
 // 俯视图输出分辨率；不需要外部图像库，直接写 PPM。
@@ -95,7 +95,7 @@ struct StreamWriteResult {
 };
 
 /// @brief 把一帧点云写入 stdout；失败时保留 errno（区分 EPIPE 与真写失败）。
-StreamWriteResult stream_frame(std::uint64_t frame_index, const hal::PointCloudFrame& frame,
+StreamWriteResult stream_frame(std::uint64_t frame_index, const adapted::PointCloudFrame& frame,
                                std::string& buffer) {
     StreamWriteResult result;
     buffer.clear();
@@ -103,7 +103,7 @@ StreamWriteResult stream_frame(std::uint64_t frame_index, const hal::PointCloudF
 
     char line[kStreamLineCapacity];
     for (std::size_t index = 0; index < frame.count; ++index) {
-        const hal::PointXYZITL& point = frame.points[index];
+        const adapted::PointXYZITL& point = frame.points[index];
         const int length =
             std::snprintf(line, sizeof(line), "%llu %.4f %.4f %.4f %.1f %.9f %u\n",
                           static_cast<unsigned long long>(frame_index),
@@ -129,14 +129,14 @@ const char* errno_text(int error) {
     return std::strerror(error == 0 ? EIO : error);
 }
 
-void report_stream_frame(std::uint64_t frame_index, const hal::PointCloudFrame& frame,
+void report_stream_frame(std::uint64_t frame_index, const adapted::PointCloudFrame& frame,
                          std::uint64_t frame_bytes, double interval_ms, double fps) {
     std::fprintf(stderr,
                  "[frame %llu] seq=%llu points=%zu dropped_packets=%u sync=%s "
                  "frame_bytes=%llu interval_ms=%.1f fps=%.1f\n",
                  static_cast<unsigned long long>(frame_index),
                  static_cast<unsigned long long>(frame.sequence), frame.count,
-                 static_cast<unsigned>(frame.dropped_packets), hal::to_string(frame.sync),
+                 static_cast<unsigned>(frame.dropped_packets), adapted::to_string(frame.sync),
                  static_cast<unsigned long long>(frame_bytes), interval_ms, fps);
     std::fflush(stderr);
 }
@@ -258,7 +258,7 @@ bool parse_options(int argc, char** argv, Options& options, std::string& error) 
 }
 
 bool write_pcd(const std::string& path,
-               const std::vector<diesel::platform::hal::PointXYZITL>& points) {
+               const std::vector<diesel::platform::adapted::PointXYZITL>& points) {
     std::ofstream stream(path, std::ios::out | std::ios::trunc);
     if (!stream) {
         return false;
@@ -309,7 +309,7 @@ void height_color(double normalized, std::uint8_t& red, std::uint8_t& green, std
 }
 
 bool write_ppm(const std::string& path,
-               const std::vector<diesel::platform::hal::PointXYZITL>& points) {
+               const std::vector<diesel::platform::adapted::PointXYZITL>& points) {
     if (points.empty()) {
         return false;
     }
@@ -414,7 +414,7 @@ int main(int argc, char** argv) {
     }
 
     const time::SteadyClock steady_clock;
-    std::vector<hal::PointXYZITL> points;
+    std::vector<adapted::PointXYZITL> points;
     std::string stream_buffer;
     StreamSummary summary;
 
@@ -422,7 +422,7 @@ int main(int argc, char** argv) {
         constexpr int kSyntheticPoints = 20000;
         points.reserve(kSyntheticPoints);
         for (int index = 0; index < kSyntheticPoints; ++index) {
-            hal::PointXYZITL point;
+            adapted::PointXYZITL point;
             const double angle = index * 0.002;
             const double radius = 1.0 + 8.0 * static_cast<double>(index) / kSyntheticPoints;
             point.x = static_cast<float>(radius * std::cos(angle));
@@ -444,10 +444,10 @@ int main(int argc, char** argv) {
                 std::cerr << "流式写出表头失败: " << errno_text(header_error) << '\n';
                 return 7;
             }
-            hal::PointCloudFrame frame;
+            adapted::PointCloudFrame frame;
             frame.points = points.data();
             frame.count = points.size();
-            frame.sync = hal::TimestampSync::kNoSync;
+            frame.sync = adapted::TimestampSync::kNoSync;
             const StreamWriteResult stream_result = stream_frame(0, frame, stream_buffer);
             if (!stream_result.ok) {
                 // 下游只读一行就退出（如 `| head -1`）不算错误。
@@ -475,7 +475,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    hal::LidarConfig config;
+    adapted::LidarConfig config;
     config.selector.ip_address = options.lidar_ip;
     config.host_ip = options.host_ip;
     config.config_json_path = options.config_json;
@@ -484,12 +484,12 @@ int main(int argc, char** argv) {
     config.frame_timeout_ms = 200;
     config.point_buffer_capacity = 200000;
 
-    Result<std::unique_ptr<hal::Lidar>> created = driver::livox::make_lidar(config);
+    Result<std::unique_ptr<adapted::Lidar>> created = driver::livox::make_lidar(config);
     if (!created.ok()) {
         std::cerr << "make_lidar 失败: " << created.error().message << '\n';
         return 2;
     }
-    std::unique_ptr<hal::Lidar> lidar = std::move(created.value());
+    std::unique_ptr<adapted::Lidar> lidar = std::move(created.value());
 
     Result<void> opened = lidar->open();
     if (!opened.ok()) {
@@ -527,13 +527,13 @@ int main(int argc, char** argv) {
     }
 
     while (!g_stop_requested && (unbounded || frame_index < frame_limit)) {
-        hal::FrameLease<hal::PointCloudFrame> lease;
+        adapted::FrameLease<adapted::PointCloudFrame> lease;
         Result<void> read = lidar->read(lease, timeout);
         if (!read.ok()) {
             if (g_stop_requested) {
                 break;
             }
-            const hal::SensorStats stats = lidar->stats();
+            const adapted::SensorStats stats = lidar->stats();
             std::cerr << "读取第 " << frame_index << " 帧失败: " << read.error().message << '\n'
                       << "stats: packets=" << stats.packets_received
                       << " packets_dropped=" << stats.packets_dropped
@@ -569,7 +569,7 @@ int main(int argc, char** argv) {
             report_stream_frame(frame_index, *lease, write.bytes, interval_ms, fps);
         } else {
             std::cout << "frame " << frame_index << ": seq=" << lease->sequence
-                      << " points=" << lease->count << " sync=" << hal::to_string(lease->sync)
+                      << " points=" << lease->count << " sync=" << adapted::to_string(lease->sync)
                       << " base_time_ns=" << lease->base_time.nanoseconds_since_epoch() << '\n';
             if (lease->count > 0) {
                 points.insert(points.end(), lease->points, lease->points + lease->count);
@@ -578,7 +578,7 @@ int main(int argc, char** argv) {
         ++frame_index;
     }
 
-    const hal::SensorStats stats = lidar->stats();
+    const adapted::SensorStats stats = lidar->stats();
     lidar->close();
 
     if (options.stream) {

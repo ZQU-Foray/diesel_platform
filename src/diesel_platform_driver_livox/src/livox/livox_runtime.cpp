@@ -60,7 +60,7 @@ LivoxRuntime::LivoxRuntime() noexcept {
     clear_slots();
 }
 
-Result<void> LivoxRuntime::acquire(const hal::LidarConfig& config,
+Result<void> LivoxRuntime::acquire(const adapted::LidarConfig& config,
                                    const std::shared_ptr<LivoxApi>& api) {
     if (api == nullptr) {
         return make_error(ErrorCode::kInvalidArgument, "Livox SDK 函数表为空");
@@ -235,17 +235,16 @@ void LivoxRuntime::on_info(const InfoView& info) {
     sink->dev_type.store(info.dev_type, std::memory_order_relaxed);
     // 只在为空时补齐：读取 → 构造新副本 → 发布。并发回调最多各自发布一份等价副本，
     // 不会撕裂字符串，也不需要加锁。
-    if (info.serial != nullptr && is_blank(std::atomic_load_explicit(
-                                      &sink->serial, std::memory_order_acquire))) {
-        std::atomic_store_explicit(
-            &sink->serial, std::make_shared<const std::string>(info.serial),
-            std::memory_order_release);
+    if (info.serial != nullptr &&
+        is_blank(std::atomic_load_explicit(&sink->serial, std::memory_order_acquire))) {
+        std::atomic_store_explicit(&sink->serial, std::make_shared<const std::string>(info.serial),
+                                   std::memory_order_release);
     }
-    if (info.ip_address != nullptr && is_blank(std::atomic_load_explicit(
-                                          &sink->ip_address, std::memory_order_acquire))) {
-        std::atomic_store_explicit(
-            &sink->ip_address, std::make_shared<const std::string>(info.ip_address),
-            std::memory_order_release);
+    if (info.ip_address != nullptr &&
+        is_blank(std::atomic_load_explicit(&sink->ip_address, std::memory_order_acquire))) {
+        std::atomic_store_explicit(&sink->ip_address,
+                                   std::make_shared<const std::string>(info.ip_address),
+                                   std::memory_order_release);
     }
     sink->info_received.store(true, std::memory_order_release);
 }

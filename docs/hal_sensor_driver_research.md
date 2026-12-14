@@ -2,6 +2,12 @@
 
 > 范围：L2 下行 HAL 的相机与激光雷达驱动封装。
 > 结论用于后续 `diesel_platform_hal` 与驱动插件的设计，不代表接口已冻结。
+>
+> **本文为改名前的历史表述**：文中 `hal` / `diesel_platform_hal` / `diesel_platform::hal` /
+> `include/diesel/platform/hal/` 均指 2026-12-09 三层重构后更名为 `adapted` /
+> `diesel_platform_adapted` / `diesel::platform::adapted` / `include/diesel/platform/adapted/`
+> 的同一些实体（见 [architecture_layers.md](architecture_layers.md) §4 与
+> [decision.md](../decision.md) 2026-12-09 裁决二）。本文按调研时点原样保留，不作追改。
 
 ## 1. 结论摘要
 
@@ -427,16 +433,16 @@ point_time_ns      = packet_timestamp + i * point_interval_ns
 ## 8. 建议的包划分
 
 ```text
-diesel_platform_hal/                 # 纯 C++：Sensor/Camera/Lidar 接口、帧类型、FrameLease
-diesel_platform_driver_hikvision/    # 海康 MVS 驱动插件，依赖 hal
-diesel_platform_driver_livox/        # Livox SDK2 驱动插件，依赖 hal
-diesel_platform_ros/                 # ROS 2 适配：Image / PointCloud2 / Imu
+diesel_platform_hal/                 # 纯 C++：Sensor/Camera/Lidar 接口、帧类型、FrameLease · 今为 adapted
+diesel_platform_driver_hikvision/    # 海康 MVS 驱动插件，依赖 hal · 今依赖 adapted
+diesel_platform_driver_livox/        # Livox SDK2 驱动插件，依赖 hal · 今依赖 adapted
+diesel_platform_ros/                 # ROS 2 适配：Image / PointCloud2 / Imu · 今为 exchange 的 ros target
 ```
 
 依赖方向：
 
 ```text
-ros -> hal <- drivers
+ros -> hal <- drivers        # 下文 hal 均指今 adapted
         ^
         |
       core
@@ -448,7 +454,8 @@ ros -> hal <- drivers
 
 ## 9. 实施顺序建议
 
-1. `diesel_platform_hal`：接口 + 帧类型 + `FrameLease` + mock 驱动 + 单测；
+1. `diesel_platform_hal`（今 `diesel_platform_adapted`）：接口 + 帧类型 + `FrameLease` +
+   mock 驱动 + 单测；
 2. 海康驱动：先跑通 `GetImageBuffer` → HAL 帧 → 测试程序，不做格式转换；
 3. Livox 驱动：先跑通单雷达点云/IMU → HAL 帧，再补多雷达与恢复；
 4. ROS 适配：`Image` / `PointCloud2` / `Imu` 话题，完成 P1 验收；

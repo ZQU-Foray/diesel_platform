@@ -1,27 +1,47 @@
-# L2 HAL 架构
+# Hardware Adapted 架构（原「L2 HAL 架构」）
 
-> 所属层：L2 下行 HAL · 代码：`src/diesel_platform_core/include/diesel/platform/hal/`
-> 包内 target：`diesel_platform_hal`（与 L1 `core` 同包）
+> 所属层：**Hardware Adapted Layer**（Issue #17 §三）· 代码：
+> `src/diesel_platform_core/include/diesel/platform/adapted/`
+> 包内 target：`diesel_platform_adapted`（与 L1 `core` 同包，`EXPORT_NAME adapted`）
+> 三层总契约见 [architecture_layers.md](architecture_layers.md)；裁决见
+> [decision.md](../decision.md) 2026-12-09 条。
 
 ## 1. 目标
 
 - 对上层暴露稳定的设备抽象，屏蔽 MVS / Livox SDK；
-- 驱动可插拔，HAL 不依赖 ROS / OpenCV / PCL；
+- 驱动可插拔，Adapted 不依赖 ROS / OpenCV / PCL；
 - 读路径不拷贝（SDK 边界允许一次入队拷贝）；
-- 时间戳、错误与生命周期语义统一。
+- 时间戳、错误与生命周期语义统一；
+- **厂商码翻译住在这里**：驱动只交原始码，`ErrorCode` 的映射属于 Adapted。
 
 ## 2. 分层与依赖
 
 ```text
-diesel_platform_ros  ->  diesel_platform::hal  ->  diesel_platform::core
-                              ^
-                     driver_hikvision / driver_livox
+  exchange_ros (rclcpp)      exchange_ipc (纯 C++)
+        \                        /
+         v                      v
+        diesel_platform::exchange          <- Exchange Layer (包 diesel_platform_exchange)
+                    |
+                    v
+        diesel_platform::adapted           <- Hardware Adapted Layer (包 diesel_platform_core)
+        (device · camera · lidar · frame · 码值翻译)
+                    ^
+                    |
+        diesel_platform_driver_livox / _hikvision
+        diesel_platform::link              <- Lower Driver Layer
+                    ^
+                    |
+        diesel_platform::core (time · param · config · result · container)   <- 基底 + L1
+
+  基底（三层共享，不属于任何一层）：
+        time/ · FrameLease · FramePool · ImageFrame/PointCloudFrame/ImuSample
 ```
 
-- `core`：时间、参数、配置栈、`Result`、SPSC；
-- `hal`：设备/帧/租约/帧池/配置结构；
+- `core`：时间、参数、配置栈、`Result`、SPSC —— L1 基底；
+- `adapted`：设备/帧/租约/帧池/配置结构 + 厂商码翻译；
 - 驱动：SDK 函数表 + 解析/取流；公共头不出现 SDK 类型；
-- ROS：消息转换与发布，必须有一次 HAL→消息拷贝。
+- `link`：USB CDC 与 RoboLink 编解码——**Lower Driver 的物理链路**，不是 Adapted 的总线抽象；
+- Exchange：消息转换与发布（ros 必有一次深拷贝）或进程内直通（ipc 零拷贝）。
 
 ## 3. 设备生命周期
 
@@ -122,14 +142,44 @@ kFree -> kWriting -> kPublished -> kReading -> kFree
 - 连续超时由上层决定是否 `recover()`；
 - 批量配置校验使用 `ParamResult`，一次返回全部错误。
 
+### 7.1 厂商码归属（Issue #17 §3.3）
+
+**驱动只交原始码，翻译住在 Adapted。**
+
+| 厂商码 | 归属 | 位置 |
+|---|---|---|
+| `MV_E_*`（海康 `0x8000_xxxx`） | Hardware Adapted | `adapted/mvs_error.hpp` + `src/adapted/mvs_error.cpp` |
+| Livox 包解析失败（长度/点类型/截断） | Hardware Adapted | `adapted/livox_packet_error.hpp` + `src/adapted/livox_packet_error.cpp` |
+| Livox SDK 回调返回码直通 | 保持原状 | 驱动内转发，未纳入本次上移 |
+| 驱动业务码（设备选择、配置下发失败） | Lower Driver | 驱动内 |
+
+上移带来的**可观测变化**（必须在评审时确认）：
+
+- `Error::message` 的文案由驱动内组装变为 Adapted 内组装，字符串内容可能变化；
+- `Error::vendor_code` 必须逐位不变（`uint32` 按 `int32` 位模式保存，不因上移而截断）；
+- 受影响的驱动单测须改为断言「错误码 + vendor_code」而不是完整字符串。
+
+## 7.2 总线抽象与物理链路的分界
+
+| 项 | 归属 | 说明 |
+|---|---|---|
+| 「设备无关的字节流/帧读写」**接口** | Hardware Adapted | 若 Adapted 内暂无自持实现，本期不新增该接口文件，接口位由 `link` 的目标形态体现 |
+| `UsbCdcPort`（设备路径、fd、重开、原始字节） | **Lower Driver** | 与 Livox 网口、海康 GigE 同类 |
+| RoboLink CRC / 组帧 / 解析 / 编解码 / HostLink | **Lower Driver** | 面向 MCU 的物理链路协议栈 |
+
+`link` 的 target / `EXPORT_NAME` / 命名空间**均不变**（`diesel_platform_link` /
+`link` / `diesel::platform::link`），改变的只是**层归属**（从「core 包内的 HAL 总线」改为
+「Lower Driver 物理链路」）。把文件挪进驱动包会改变安装归属并让两个驱动都去 `find_package`，
+在本期没有收益。
+
 ## 8. 配置绑定
 
-HAL 只接收 `CameraConfig` / `LidarConfig`，不解析 YAML。
-`hal/config_binder.hpp` 提供：
+Adapted 只接收 `CameraConfig` / `LidarConfig`，不解析 YAML。
+`adapted/config_binder.hpp` 提供：
 
 - `make_camera_param_schema()` / `make_lidar_param_schema()`：字段名与默认值；
 - `bind_camera_config()` / `bind_lidar_config()`：把已校验的
-  `param::ParamSnapshot` 映射为 HAL 配置。
+  `param::ParamSnapshot` 映射为 Adapted 配置。
 
 跨字段约束在 binder 中实现：
 

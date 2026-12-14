@@ -253,8 +253,8 @@ class NetworkManagerBackend final : public NetBackend {
             return down;
         }
         // 只 down 而不关 autoconnect 的话，NetworkManager 下一次扫描会把它重新拉起。
-        auto modified = nmcli(runner_, {"connection", "modify", connection.value(),
-                                        "autoconnect", "no"});
+        auto modified =
+            nmcli(runner_, {"connection", "modify", connection.value(), "autoconnect", "no"});
         return modified.ok() ? Result<void>() : Result<void>(modified.error());
     }
 
@@ -282,8 +282,7 @@ class NetworkManagerBackend final : public NetBackend {
         }
         // B6-7：桥连接的 MTU 属性是 bridge.mtu；802-3-ethernet.mtu 对 bridge 类型无效
         // （nmcli 会报 unknown property），桥 MTU 实际从未被设置。
-        const std::string property =
-            is_bridge(runner_, name) ? "bridge.mtu" : "802-3-ethernet.mtu";
+        const std::string property = is_bridge(runner_, name) ? "bridge.mtu" : "802-3-ethernet.mtu";
         auto modified = nmcli(
             runner_, {"connection", "modify", connection.value(), property, std::to_string(mtu)});
         if (!modified.ok()) {

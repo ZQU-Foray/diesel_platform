@@ -55,8 +55,8 @@ std::filesystem::path runtime_directory() {
            ("diesel_livox_driver_test_" + std::to_string(::getpid()));
 }
 
-hal::LidarConfig make_config(const std::string& ip, const std::string& frame_id) {
-    hal::LidarConfig config;
+adapted::LidarConfig make_config(const std::string& ip, const std::string& frame_id) {
+    adapted::LidarConfig config;
     config.selector.ip_address = ip;
     config.host_ip = "127.0.0.1";
     config.runtime_dir = runtime_directory().string();
@@ -68,9 +68,9 @@ hal::LidarConfig make_config(const std::string& ip, const std::string& frame_id)
     return config;
 }
 
-std::unique_ptr<hal::Lidar> make_device(const hal::LidarConfig& config,
-                                        const std::shared_ptr<test::MockLivoxApi>& api) {
-    Result<std::unique_ptr<hal::Lidar>> created = detail::make_lidar(config, api);
+std::unique_ptr<adapted::Lidar> make_device(const adapted::LidarConfig& config,
+                                            const std::shared_ptr<test::MockLivoxApi>& api) {
+    Result<std::unique_ptr<adapted::Lidar>> created = detail::make_lidar(config, api);
     EXPECT_TRUE(created.ok()) << created.error().message;
     return created.ok() ? std::move(created.value()) : nullptr;
 }
@@ -95,16 +95,16 @@ TEST_F(LidarTest, LifecycleCloudImuAndStats) {
     auto lidar = make_device(make_config(ip, "lidar_front"), api);
     ASSERT_NE(lidar, nullptr);
 
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kClosed);
     ASSERT_TRUE(lidar->open().ok());
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kOpen);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kOpen);
     EXPECT_EQ(api->init_calls, 1);
     EXPECT_EQ(api->start_calls, 1);
     EXPECT_TRUE(std::filesystem::exists(api->last_json_path));
 
     api->emit_info(handle, kMid360, "SN001", ip);
     ASSERT_TRUE(lidar->start().ok());
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kStreaming);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kStreaming);
     EXPECT_EQ(api->work_mode, 0x01);
     EXPECT_EQ(api->point_data_type, 0x01);
     EXPECT_EQ(api->scan_pattern, 0x00);
@@ -118,7 +118,7 @@ TEST_F(LidarTest, LifecycleCloudImuAndStats) {
     api->emit_point_packet(handle, kMid360, cloud_packet(0, 1, 1'000'500));
     api->emit_point_packet(handle, kMid360, cloud_packet(1, 0, 2'000'000));
 
-    hal::FrameLease<hal::PointCloudFrame> lease;
+    adapted::FrameLease<adapted::PointCloudFrame> lease;
     const Result<void> read = lidar->read(lease, kReadTimeout);
     ASSERT_TRUE(read.ok()) << read.error().message;
     ASSERT_TRUE(lease);
@@ -128,7 +128,7 @@ TEST_F(LidarTest, LifecycleCloudImuAndStats) {
     EXPECT_EQ(lease->points[3].time_offset_ns, 1000);
 
     api->emit_imu_packet(handle, kMid360, imu_packet(3'000'000));
-    hal::ImuSample imu;
+    adapted::ImuSample imu;
     const Result<void> imu_read = lidar->read_imu(imu, kReadTimeout);
     ASSERT_TRUE(imu_read.ok()) << imu_read.error().message;
     EXPECT_FLOAT_EQ(imu.gyro_x, 0.5F);
@@ -136,19 +136,19 @@ TEST_F(LidarTest, LifecycleCloudImuAndStats) {
     EXPECT_FLOAT_EQ(imu.gyro_z, 1.5F);
     EXPECT_FLOAT_EQ(imu.acc_z, 9.80665F);
     EXPECT_EQ(imu.device_time_ns, 3'000'000);
-    EXPECT_EQ(imu.sync, hal::TimestampSync::kPtp);
+    EXPECT_EQ(imu.sync, adapted::TimestampSync::kPtp);
     EXPECT_EQ(imu.stamp.nanoseconds_since_epoch(), 3'000'000);
 
-    const hal::SensorStats stats = lidar->stats();
+    const adapted::SensorStats stats = lidar->stats();
     EXPECT_GE(stats.frames_received, 1U);
     EXPECT_GE(stats.frames_delivered, 1U);
     EXPECT_GE(stats.packets_received, 4U);
     EXPECT_EQ(stats.last_sequence, lease->sequence);
 
     ASSERT_TRUE(lidar->stop().ok());
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kOpen);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kOpen);
     ASSERT_TRUE(lidar->close().ok());
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kClosed);
     EXPECT_TRUE(lidar->close().ok());
     EXPECT_EQ(api->uninit_calls, 1);
 }
@@ -162,12 +162,12 @@ TEST_F(LidarTest, ReadTimeoutAndNoData) {
     api->emit_info(ipv4_to_handle(ip), kMid360, "SN002", ip);
     ASSERT_TRUE(lidar->start().ok());
 
-    hal::FrameLease<hal::PointCloudFrame> lease;
+    adapted::FrameLease<adapted::PointCloudFrame> lease;
     const Result<void> read = lidar->read(lease, kShortTimeout);
     EXPECT_FALSE(read.ok());
     EXPECT_EQ(read.error().code, ErrorCode::kTimeout);
 
-    hal::ImuSample imu;
+    adapted::ImuSample imu;
     const Result<void> imu_read = lidar->read_imu(imu, time::Duration());
     EXPECT_FALSE(imu_read.ok());
     EXPECT_EQ(imu_read.error().code, ErrorCode::kNoData);
@@ -192,7 +192,7 @@ TEST_F(LidarTest, StartFailsWhenRadarRejectsConfigCommand) {
     EXPECT_EQ(started.error().code, ErrorCode::kSdkError);
     EXPECT_NE(started.error().message.find("设备配置失败"), std::string::npos);
     EXPECT_NE(started.error().message.find("被雷达拒绝"), std::string::npos);
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kError);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kError);
     EXPECT_EQ(lidar->stats().sdk_errors, 1U);
     EXPECT_EQ(lidar->stats().last_error_vendor_code, 3);
     // 逐条重试：5 轮 × 3 条命令各失败一次，总计 15 次下发。
@@ -214,7 +214,7 @@ TEST_F(LidarTest, RetriesOnlyFailedConfigCommand) {
     // 第 1 轮：mode 被拒，type/pattern 照发（1+1+1）；第 2 轮只重发 mode（+1）。
     api->async_control_failures = 1;
     ASSERT_TRUE(lidar->start().ok());
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kStreaming);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kStreaming);
 
     EXPECT_EQ(api->control_calls, 4);
     EXPECT_EQ(api->work_mode, 0x01);
@@ -237,7 +237,7 @@ TEST_F(LidarTest, BindsInfoByIpWhenHandleDiffers) {
     api->emit_point_packet(kSdkHandle, kMid360s, cloud_packet(0, 0, 1'000'000));
     api->emit_point_packet(kSdkHandle, kMid360s, cloud_packet(1, 0, 2'000'000));
 
-    hal::FrameLease<hal::PointCloudFrame> lease;
+    adapted::FrameLease<adapted::PointCloudFrame> lease;
     ASSERT_TRUE(lidar->read(lease, kReadTimeout).ok());
     EXPECT_EQ(lease->frame_id, "lidar");
 }
@@ -245,7 +245,7 @@ TEST_F(LidarTest, BindsInfoByIpWhenHandleDiffers) {
 TEST_F(LidarTest, HonorsImuDisabled) {
     auto api = std::make_shared<test::MockLivoxApi>();
     const std::string ip = "192.168.1.105";
-    hal::LidarConfig config = make_config(ip, "lidar");
+    adapted::LidarConfig config = make_config(ip, "lidar");
     config.imu_enabled = false;
     auto lidar = make_device(config, api);
     ASSERT_NE(lidar, nullptr);
@@ -255,7 +255,7 @@ TEST_F(LidarTest, HonorsImuDisabled) {
     ASSERT_TRUE(lidar->start().ok());
 
     api->emit_imu_packet(ipv4_to_handle(ip), kMid360, imu_packet(1'000'000));
-    hal::ImuSample imu;
+    adapted::ImuSample imu;
     const Result<void> read = lidar->read_imu(imu, kShortTimeout);
     EXPECT_FALSE(read.ok());
     EXPECT_EQ(read.error().code, ErrorCode::kTimeout);
@@ -263,7 +263,7 @@ TEST_F(LidarTest, HonorsImuDisabled) {
 
 TEST_F(LidarTest, RejectsConfigWithoutSelector) {
     auto api = std::make_shared<test::MockLivoxApi>();
-    hal::LidarConfig config;
+    adapted::LidarConfig config;
     config.host_ip = "127.0.0.1";
     config.runtime_dir = runtime_directory().string();
     auto lidar = make_device(config, api);
@@ -272,7 +272,7 @@ TEST_F(LidarTest, RejectsConfigWithoutSelector) {
     const Result<void> opened = lidar->open();
     EXPECT_FALSE(opened.ok());
     EXPECT_EQ(opened.error().code, ErrorCode::kInvalidArgument);
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kClosed);
 }
 
 /// @brief B7-6：资源构造抛出的异常必须变成 `Result` 错误，而不是穿透公有 `open()`。
@@ -282,12 +282,12 @@ TEST_F(LidarTest, RejectsConfigWithoutSelector) {
 TEST_F(LidarTest, OpenReportsResourceConstructionFailureInsteadOfThrowing) {
     auto api = std::make_shared<test::MockLivoxApi>();
     const std::string ip = "192.168.1.130";
-    hal::LidarConfig config = make_config(ip, "lidar");
+    adapted::LidarConfig config = make_config(ip, "lidar");
 
     constexpr std::size_t kAddressLimit = 64 * 1024 * 1024;
     constexpr std::size_t kOvershoot = 1024 * 1024;
     config.point_buffer_capacity =
-        static_cast<std::uint32_t>((kAddressLimit + kOvershoot) / sizeof(hal::PointXYZITL));
+        static_cast<std::uint32_t>((kAddressLimit + kOvershoot) / sizeof(adapted::PointXYZITL));
     auto lidar = make_device(config, api);
     ASSERT_NE(lidar, nullptr);
 
@@ -306,7 +306,7 @@ TEST_F(LidarTest, OpenReportsResourceConstructionFailureInsteadOfThrowing) {
     EXPECT_EQ(opened.error().code, ErrorCode::kInternal) << opened.error().message;
     // 构造期异常必须让设备回到 kClosed（release_resources_locked + 状态复位），
     // 否则下一次 open() 会被 kAlreadyOpen 挡死。
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kClosed);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kClosed);
 
     // 失败后链路必须回到可重开状态。
     config.point_buffer_capacity = 1024;
@@ -339,11 +339,11 @@ TEST_F(LidarTest, RoutesMultipleHandles) {
     api->emit_point_packet(handle_a, kMid360, cloud_packet(0, 0, 1'000'000));
     api->emit_point_packet(handle_a, kMid360, cloud_packet(1, 0, 2'000'000));
 
-    hal::FrameLease<hal::PointCloudFrame> lease_a;
+    adapted::FrameLease<adapted::PointCloudFrame> lease_a;
     ASSERT_TRUE(lidar_a->read(lease_a, kReadTimeout).ok());
     EXPECT_EQ(lease_a->frame_id, "lidar_a");
 
-    hal::FrameLease<hal::PointCloudFrame> lease_b;
+    adapted::FrameLease<adapted::PointCloudFrame> lease_b;
     const Result<void> read_b = lidar_b->read(lease_b, kShortTimeout);
     EXPECT_FALSE(read_b.ok());
     EXPECT_EQ(read_b.error().code, ErrorCode::kTimeout);
@@ -366,7 +366,7 @@ TEST_F(LidarTest, RoutesMultipleHandles) {
 /// （副本交换），而不是读到正在被改写的 `std::string`。
 TEST_F(LidarTest, FillsSerialFromInfoChangeWhenOnlySerialConfigured) {
     auto api = std::make_shared<test::MockLivoxApi>();
-    hal::LidarConfig config = make_config("", "lidar");
+    adapted::LidarConfig config = make_config("", "lidar");
     config.selector.serial = "SN-LATE";
     ASSERT_TRUE(config.selector.ip_address.empty());
     auto lidar = make_device(config, api);
@@ -384,7 +384,7 @@ TEST_F(LidarTest, FillsSerialFromInfoChangeWhenOnlySerialConfigured) {
 
     api->emit_point_packet(kSdkHandle, kMid360, cloud_packet(0, 0, 1'000'000));
     api->emit_point_packet(kSdkHandle, kMid360, cloud_packet(1, 0, 2'000'000));
-    hal::FrameLease<hal::PointCloudFrame> lease;
+    adapted::FrameLease<adapted::PointCloudFrame> lease;
     ASSERT_TRUE(lidar->read(lease, kReadTimeout).ok());
     EXPECT_EQ(lease->frame_id, "lidar");
 }
@@ -404,7 +404,7 @@ TEST_F(LidarTest, InfoReadIsRaceFreeUnderConcurrentInfoChange) {
     std::atomic<int> bad{0};
     std::thread reader([&] {
         while (!stop.load(std::memory_order_acquire)) {
-            const hal::SensorInfo info = lidar->info();
+            const adapted::SensorInfo info = lidar->info();
             if (info.ip_address != ip) {
                 bad.fetch_add(1, std::memory_order_relaxed);
             }
@@ -449,7 +449,7 @@ TEST_F(LidarTest, RecoversAfterFailure) {
     info_thread.join();
 
     ASSERT_TRUE(recovered.ok()) << recovered.error().message;
-    EXPECT_EQ(lidar->state(), hal::DeviceState::kStreaming);
+    EXPECT_EQ(lidar->state(), adapted::DeviceState::kStreaming);
     EXPECT_GE(lidar->stats().reconnects, 1U);
     EXPECT_GE(api->uninit_calls, 1);
     EXPECT_GE(api->reset_calls, 1);
