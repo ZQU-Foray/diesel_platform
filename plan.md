@@ -653,7 +653,8 @@ risk level:    L1
 - 本仓接口尚未冻结，任务清单为**方向性**的，落地顺序以 `foray_docs/algorithm_structure.md` §9 演进阶段为准
 - 依赖的自研仓尚未建齐，跨仓任务需等对方 `README.md` 明确接口后再启动
 - **ROS 适配层尚未开始**：`use_sim_time` 的映射已在文档中冻结，但 `/clock` 订阅与 `rclcpp` 适配留到后续单元
-- **`package.xml` 的 `license` 字段为 `TODO`**，需组织确认许可证后填写
+- **`package.xml` 的 `license` 字段**：2026-12-14 已落定 `Apache-2.0`（原为 `TODO`、待组织确认；现
+  `LICENSE` 已入库、4 个 `package.xml` 已回填、`decision.md` 同日条目记录选型理由与替代方案），本项销账
 - 参数系统暂不支持序列参数与变更回调；配置栈的数组/动态列表支持按需扩展
 - 配置解析栈按计划在 core 内扩展（`config/`）；机器人 YAML 归 `diesel_robots`
 - HAL 目标的驱动与 ROS 适配尚未开始，按 M2–M12 里程碑推进
