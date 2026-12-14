@@ -482,7 +482,9 @@ MVS 侧可用信息：
   （先 `--dry-run` 看清单），缺失时表现为**枚举正常但打不开设备 / 取不到帧**。
   需要离线分发时用 `scripts/make-bundle.sh` 打成
   `mvs-sdk-<ver>-linux-<arch>.tar.gz` + `.sha256`（包内 `bin/install.sh` 直接可装）。
-  udev 规则与客户端工具仍只来自官方安装包。
+  udev 规则与客户端工具：GigE 侧仍来自官方安装包；**USB3 Vision 的普通用户权限
+  由本仓 `data/udev/99-diesel-usb3vision.rules` 提供**（`cmake --install` 后位于
+  `<prefix>/share/diesel/udev/`），与 MVS 规则共存，见本节「部署」。
 - `DIESEL_MVS_ROOT`：SDK 根目录；`FindMVS.cmake` 用
   `find_path(MvCameraControl.h)` + `find_library(MvCameraControl)`，
   `PATH_SUFFIXES include include/hikrobot lib/64 lib/amd64 lib/aarch64 lib/arm64`，
@@ -498,11 +500,45 @@ MVS 侧可用信息：
   合成 `diesel_platform_driver_hikvision`，ALIAS `diesel_platform::driver_hikvision`，
   导出 `DIESEL_DRIVER_HIKVISION_HAS_SDK=0/1`；
   只有 ON 静态库才通过 Config.cmake.in 的 `find_dependency(MVS)` 重定位；OFF 构建在
-  无 MVS 的机器上可直接配置成功。
+  无 MVS 的机器上可直接配置成功。导出包对 `ZLIB` 一律 `find_dependency`（core 对象
+  无条件链 zlib），native 开启时再 `find_dependency(PkgConfig)` +
+  `pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)`。
 - 部署（补进 `driver_deployment.md` §4）：
-  - MVS 安装包提供 `/opt/MVS` 与 udev 规则，普通用户权限依赖它；
+  - MVS 安装包提供 `/opt/MVS` 与 GigE 侧 udev/客户端工具；USB3 权限不再依赖它；
+  - USB3 普通用户权限由本仓 `data/udev/99-diesel-usb3vision.rules`
+    （`idVendor=2bdf`、`MODE="0660"`、`GROUP="plugdev"`，只放宽权限，不写
+    `OWNER`/`SYMLINK`）提供：`cmake --install` 后位于
+    `<prefix>/share/diesel/udev/99-diesel-usb3vision.rules`，离线两步
+    `sudo install -m 644 <prefix>/share/diesel/udev/99-diesel-usb3vision.rules
+    /etc/udev/rules.d/` 与 `sudo udevadm control --reload-rules && sudo udevadm trigger`；
+  - 与 MVS 共存：同一设备两条规则都给 0660/plugdev，udev 按「后匹配的
+    `MODE`/`GROUP` 生效」，本规则不会收紧 MVS 已给权限；不按 serial 收窄、
+    不改 `/dev/bus/usb/BBB/DDD` 节点名，MVS 与 libusb 后端可并存；
+  - 权限不足时 `usb3_permissions`（纯函数、不做 IO）产出可执行提示：规则文件名、
+    上述两条命令与当前权限位；无相机、无 udev 的 CI 也能单测；
   - GigE：巨帧 MTU ≥ 9014，网段与相机一致；
   - USB3 硬件触发接 6-pin P7（pin2 `OPTO_IN+`、pin5 `OPTO_GND`，5–24 V）。
+
+### 10.1 USB3 原生控制通道（PR #33，S0–S3）
+
+不装 MVS 时，USB3 相机默认由 `detail::NativeMvsApi` 经 libusb 接管
+（`DIESEL_HIKVISION_NATIVE_USB3` 默认 `AUTO`：找到 libusb-1.0 即开），覆盖
+枚举/open/ABRM/GenCP 1.1/manifest/GenICam 节点读写；GigE 仍走 MVS（或 stub），
+两套后端可同机并存。`DIESEL_HIKVISION_USB3_BACKEND=mvs` 可把 USB3 交回 MVS
+（默认不设置 = 原生接管，值大小写不敏感）。
+
+- 设备实测：MV-CS016-10UC（`2bdf:0001`，S/N `DB2967158`）；ABRM 的 GenCP
+  Version 为 `0x00010001`，即 **GenCP 1.1**（高 16 位 Major、低 16 位 Minor）；
+  manifest ZIP 100,375 B、GenICam XML 1,119,900 B、解出 1685 个节点；
+- `diesel_hikvision_up --transport usb3 --probe` 打印 model/serial/transport，
+  再调用 `start()` 验证 S4 边界：返回 `kNotSupported`、状态保持 `kOpen`，
+  不会进入 streaming 或伪造帧；
+- 单次读按 12 B 帧头声明的 payload 长度收满：2048/2060 B 单次读真机通过，
+  ≥4096 B 设备不回应但链路自行恢复；`read()` 仍按 1500 B 分片，那是时延策略
+  而非设备上限（旧「≥2048 B 必 wedge、需拔插」结论已由真机复核否定）；
+- 权限提示仍由 `usb3_permissions` 生成；运行时 `DIESEL_USB3_UDEV_RULE=<绝对路径>`
+  可覆盖提示里的规则路径，编译期安装目录宏为 `DIESEL_USB3_UDEV_RULE_DIR`
+  （`CMAKE_INSTALL_FULL_DATADIR/diesel/udev`）。
 
 ## 11. 测试
 

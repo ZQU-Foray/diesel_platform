@@ -92,7 +92,7 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev zlib1g-dev libusb-1.0-0-dev
 
       - name: Configure / build / test / install
         if: steps.detect.outputs.found == 'true'
@@ -136,6 +136,101 @@ jobs:
             ctest --test-dir "build/$pkg" -j8 --output-on-failure
             cmake --install "build/$pkg"
           done
+
+      # 上面的循环统一 `DIESEL_HIKVISION_BUILD_TOOLS=OFF`，本机也没有 MVS SDK：
+      # 「tools ON + 原生 USB3 后端 ON + SDK OFF」这个组合（PR #33 的主场景）
+      # 在 CI 里从未被编译过，camera_up / diesel_hikvision_dump 因此零覆盖。
+      # 这里单独编一次并跑后端相关用例；再对两个安装包做独立 consumer 的
+      # find_package + 链接 + 运行冒烟（导出曾缺 ZLIB / PkgConfig::LIBUSB 解析，
+      # 下游链接期直接报「找不到 -lZLIB::ZLIB」）。
+      - name: Hikvision tools + native USB3 + export smoke (SDK OFF)
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f src/diesel_platform_driver_hikvision/CMakeLists.txt ]; then
+            echo "驱动包未落地，跳过"; exit 0
+          fi
+          PREFIX="$PWD/build/cmake-prefix"
+          NATIVE=build/hikvision-native-tools
+          OFF=build/hikvision-native-off
+          OFF_PREFIX="$PWD/build/prefix-hikvision-off"
+
+          cmake -S src/diesel_platform_driver_hikvision -B "$NATIVE" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DCMAKE_PREFIX_PATH="$PREFIX" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=ON \
+            -DDIESEL_PLATFORM_WITH_ROS=OFF \
+            -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
+            -DDIESEL_HIKVISION_NATIVE_USB3=AUTO \
+            -DDIESEL_HIKVISION_BUILD_TOOLS=ON
+          cmake --build "$NATIVE" -j"$(nproc)" \
+            --target diesel_hikvision_up diesel_hikvision_dump \
+                     diesel_platform_driver_hikvision_backend_tests
+          # 无硬件：只跑不依赖相机的用例（后端选择、kAny 合并/去重、stub 契约）。
+          ctest --test-dir "$NATIVE" -j8 --output-on-failure \
+            -R 'Hikvision(Backend|AnyEnumeration|Usb3BackendSwitch)'
+          cmake --install "$NATIVE"
+
+          # native OFF 的安装包：必须在**没有 libusb 提示**的情况下也能被消费，
+          # 但 zlib 是 core 的无条件依赖，两个包都要能链接。
+          cmake -S src/diesel_platform_driver_hikvision -B "$OFF" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$OFF_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$PREFIX" \
+            -DDIESEL_PLATFORM_BUILD_TESTS=OFF \
+            -DDIESEL_PLATFORM_WITH_ROS=OFF \
+            -DDIESEL_BUILD_DRIVER_HIKVISION=OFF \
+            -DDIESEL_HIKVISION_NATIVE_USB3=OFF \
+            -DDIESEL_HIKVISION_BUILD_TOOLS=OFF
+          cmake --build "$OFF" -j"$(nproc)" --target install
+
+          CONSUMER="$RUNNER_TEMP/hikvision-export-smoke"
+          rm -rf "$CONSUMER" && mkdir -p "$CONSUMER"
+          cat > "$CONSUMER/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.16)
+          project(hikvision_consumer LANGUAGES CXX)
+          find_package(diesel_platform_driver_hikvision REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE diesel_platform::driver_hikvision)
+          CMAKE
+          cat > "$CONSUMER/main.cpp" <<'CPP'
+          #include <cstdio>
+
+          #include "diesel/platform/driver/hikvision/camera.hpp"
+
+          int main() {
+              diesel::platform::adapted::CameraConfig config;
+              config.selector.transport = diesel::platform::adapted::Transport::kUsb3;
+              auto camera = diesel::platform::driver::hikvision::make_camera(config);
+              if (!camera.ok()) {
+                  std::printf("make_camera failed: %s\n", camera.error().message.c_str());
+                  return 1;
+              }
+              std::printf("consumer ok\n");
+              return 0;
+          }
+          CPP
+
+          for combo in on off; do
+            if [ "$combo" = "on" ]; then
+              PREFIXES="$PREFIX"
+              EXTRA=()
+            else
+              # off 包放前面：同名包，先命中者胜。关掉 PkgConfig 查找，
+              # 证明 native OFF 的安装包不再引用 libusb。
+              PREFIXES="$OFF_PREFIX;$PREFIX"
+              EXTRA=(-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON)
+            fi
+            cmake -S "$CONSUMER" -B "$CONSUMER/build-$combo" \
+              -DCMAKE_BUILD_TYPE=Release \
+              "${EXTRA[@]}" \
+              -DCMAKE_PREFIX_PATH="$PREFIXES"
+            cmake --build "$CONSUMER/build-$combo" -j"$(nproc)"
+            "$CONSUMER/build-$combo/consumer"
+          done
+          echo "导出冒烟通过：native ON / OFF 两个安装包都能被独立 consumer 消费"
 
   # 内联自组织仓 ci-cxx-sdk 工作流（org #26 已删除该可复用工作流）：
   # 原单个 cxx-sdk 作业拆成 hikvision / livox 两个作业，两者各自在 SDK 缺失时跳过。
@@ -189,7 +284,7 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev zlib1g-dev libusb-1.0-0-dev
 
       - name: Build and install diesel_platform_core
         if: steps.detect.outputs.found == 'true'
@@ -305,7 +400,7 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-cpp-dev libgtest-dev
+          sudo apt-get install -y libyaml-cpp-dev libgtest-dev zlib1g-dev libusb-1.0-0-dev
 
       - name: Build and install Livox SDK2
         if: steps.detect.outputs.found == 'true'
