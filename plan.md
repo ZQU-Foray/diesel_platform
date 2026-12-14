@@ -4,7 +4,8 @@
 
 - [x] 2026-11-14：将PR #6频率查询修复移植到最新Diesel命名基线，增加异常诊断及边界mock测试
 - [x] 2026-12-09：三层重构（Issue #17）契约冻结 → Exchange 包落地 → hal→adapted 改名与厂商码上移 →
-      Lower Driver 侧复用 → 文档 / CI 收尾 → §五 六条验收全部 pass（实机 HIL 与真实 SDK 构建仍为现场欠账）
+      Lower Driver 侧复用 → 文档 / CI 收尾 → §五 验收逐条状态见文末「三层重构验收」表（四条已勾、
+      #5/#6 仍未勾）；实机 HIL 与真实 SDK 构建仍为现场欠账
 - [x] 2026-12-10：按 PR #18 review 6274056446 的 14 条意见修复——RosSource 解绑守卫与异常安全
       （P0-1 / P2-1 / P2-2）、绑定表与析构语义注释（P2-3 / P2-4）、驱动侧重复常量与包头长度
       （P2-5 / P2-6）、文档改名残留与通道现状（P1-1 / P1-2 / P2-11）
@@ -553,7 +554,8 @@
 M15_THREE_LAYER_DONE_SIGNED_OFF
 （分支 `refactor/three-layer-architecture`，HEAD `1f6b6e7`，工作树干净）
 
-- 状态：**Issue #17 §五 六条验收全部 pass**，由 `verifier` 在自建构建目录独立核验，
+- 状态：**2026-12-09 签收口径为 Issue #17 §五 六条验收全部 pass**（文末「三层重构验收」表
+  #5/#6 至今未勾，两者不一致，以表格逐条状态为准），由 `verifier` 在自建构建目录独立核验，
   队长在干净目录逐条复跑。验收记录与欠账清单见 `decision.md` 的
   「2026-12-09 三层重构收尾」条目。
 - 里程碑提交（自契约冻结起共 28 个提交，94 文件 +4186/−887）：
@@ -581,7 +583,8 @@ M15_THREE_LAYER_DONE_SIGNED_OFF
     词表实证过时（`hal` 已改名 `adapted`、7 项 0 提交）；按用户决定**不改写历史**，
     改为前向合规 + 向 `foray_docs` 提词表增补，详见 `decision.md`「提交规范缺口」。
 - 当前用例数（无 ROS、Release，口径见「测试计数口径」）：**core 332（2 skipped）/ exchange 27 /
-  hikvision 108 / livox 59**（exchange `WITH_ROS=ON` 为 47）；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
+  hikvision 108 / livox 59**（`hikvision 108` 是 M16 时期、S4 之前的快照，S4 之后的现口径见上文
+  M17 交付物「验收」：stub 198 / 原生 USB3 274；exchange `WITH_ROS=ON` 为 47）；四份 ctest 日志 `/opt/ros` 泄漏 0；`rclcpp` 在 Adapted 与两个驱动零命中；
   `.diesel-layer` 自契约起未变。**地板只升不降**，2 个 skip 按用例名认、不按 CTest 序号认。
 - 未销账的欠账（不可因六条全绿而视为完成）：
   1. 两个驱动的**真实 SDK 构建与 HIL 必须在现场复跑**——`hal` → `adapted` 是破坏性改名，
@@ -592,7 +595,8 @@ M15_THREE_LAYER_DONE_SIGNED_OFF
   4. `src/binding.cpp` 被 ipc 与 ros 各自编译一份，同进程双通道同时链接时绑定表不互通；
   5. CI 钉 clang-format 18.1.8 而本机 23.1.5，格式检查无法本地复现。
 - 其它：M13 设备网络自举的实机 HIL 仍待现场授权；RoboLink 仅离线验收，未接真机；
-  分支尚未 push，PR 待用户发起。
+  分支尚未 push，PR 待用户发起（2026-12-09 时点；该分支已于 2026-12-12 随 PR #18 以 squash
+  `f09c0ff` 合入 `dev`，现随 PR #35 进 `main`）。
 
 ### USB3 分支 Agent State（`pref/usb3-vision-native`）
 
@@ -600,6 +604,9 @@ M15_THREE_LAYER_DONE_SIGNED_OFF
 PR #33 正文已按修复后事实重写，CI（run 48990260630）9 项全绿，review 请求已发给
 `9isl` / `GKGK02` / `nlh350`。剩余动作 = 等评审与合并（`mergeState=BLOCKED`，
 `REVIEW_REQUIRED`；作者不能自批）。
+
+2026-12-14：PR #33 已合入 `dev`（合并提交 `d43577b`，2026-12-14T05:25:40Z），本分支收束；
+其内容现随 PR #35（dev→main 首发合并）进 `main`。
 
 - 分支定位：`git rebase dev`（基线 `f09c0ff`），PR 目标 `dev`；`dev` 已含三层重构（#18）。
 - 计数：见「测试计数口径」末尾 USB3 表（默认 239/239、native OFF 198/198、ASan 239/239）。
@@ -615,7 +622,11 @@ PR #33 正文已按修复后事实重写，CI（run 48990260630）9 项全绿，
 
 2026-12-13 S4 收尾：GVSP 取流已实机打通并完成 30 帧复验，`--probe` 真实取帧
 EXIT=0；S4 提交链 7 个（`ee010f7` → `70a922c` → `1a3328a` → `46e5169` → `12225b0` →
-`5abe366` → `484c95d`）已在本地，PR 待开。
+`5abe366` → `484c95d`）已在本地，PR 待开（2026-12-13 时点；见下条）。
+
+2026-12-14：S4 已随 PR #34（squash `6702113`）合入 `dev`；`dev` → `main` 的首次合并 PR #35
+已开（头分支 `release/dev-to-main-20261214`，合并提交 `06cec48`），CI run 49231198045 九项
+全绿；`mergeState=BLOCKED`（`REVIEW_REQUIRED`，需 1 人 review），剩余动作 = 等评审合并。
 
 - 分支定位：接在 `pref/usb3-vision-native` 分支头 `73df980`（PR #33）之上，PR 目标
   `dev`；#33 未合入前本 PR 会带上它的提交，需以其为 base 或等待合入。改动面 =
