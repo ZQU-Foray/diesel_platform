@@ -3,7 +3,7 @@
 ## 布局规则
 
 本仓根目录即 colcon 工作空间根，**源码包全部位于 `src/`**；仓根只保留文档五件套、
-`docs/`、`.github/` 与构建产物目录（`build/`、`install/`、`log/`，不入库）。
+`LICENSE`（Apache-2.0 全文）、`docs/`、`.github/` 与构建产物目录（`build/`、`install/`、`log/`，不入库）。
 
 包内骨架固定为：`include/<ns>/` · `src/` · `test/` · `cmake/` · `launch/` · `config/` ·
 `scripts/` · **`apps/`（C++ 可执行小工具）** · **`data/`（polkit / udev 规则等非源码资产）**。
@@ -18,6 +18,7 @@
 ├── decision.md                  关键工程决策日志
 ├── tree.md                      本文件
 ├── CODEOWNERS                   Review 自动分派
+├── LICENSE                      Apache-2.0 许可证全文（原文 + 版权行）
 ├── .clang-format                组织 C/C++ 格式配置（CI lint-c 依赖）
 ├── .diesel-layer                 所属层与依赖边界（CI 校验）
 ├── .gitignore
