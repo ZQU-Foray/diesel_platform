@@ -6,7 +6,7 @@
   <description>Livox SDK2 雷达驱动（Mid-360 / HAP）：点云、IMU、时间同步与多雷达路由。</description>
 
   <maintainer email="2077987156@qq.com">RyanZ</maintainer>
-  <license>TODO</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>cmake</buildtool_depend>
 

@@ -6,7 +6,7 @@
   <description>L1 平台 Exchange 层：把 Adapted 统一帧交付给消费者的可插拔端口（ipc 直通 + 可选 ros 发布）。</description>
 
   <maintainer email="2077987156@qq.com">RyanZ</maintainer>
-  <license>TODO</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>cmake</buildtool_depend>
 

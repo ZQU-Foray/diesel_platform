@@ -1369,6 +1369,10 @@ Issue #17 §五 六条验收由独立第三方（只读实现者的构建产物�
 
 ### 验收结论：Issue #17 §五 六条全部 pass
 
+> **2026-12-14 复核**：上面这句是 2026-12-09 签收当时的结论口径，此后计数批次改动把 #5/#6
+> 重新打开——`plan.md`「三层重构验收」表明示为**四条已勾、#5/#6 未勾**（#6 依赖驱动侧改名
+> 收尾）。验收状态一律以该表为准；本节正文保留原文作为历史记录，不作改写。
+
 | # | 判据 | 结论 | 关键证据 |
 |---|---|---|---|
 | 1 | 脱 ROS 构建 | pass | 四包在 `bwrap --dev-bind / / --tmpfs /opt/ros` 下全绿；四份 ctest 日志 `/opt/ros` 各 0 次 |
@@ -2320,3 +2324,69 @@ Consequence:
 
 Doc: `plan.md`（M17 交付物、任务列表、Agent State）、`tree.md`（stream 新文件与职责）、
 `docs/usb3_vision_native_plan.md` §8 同批回写。
+
+## 2026-12-14 许可证选型：Apache-2.0（PR #35 首发合并前的唯一硬闸门）
+
+Date: 2026-12-14
+
+Context: 本仓此前没有 `LICENSE`，4 个包的 `package.xml` 里 `<license>` 一律是占位
+`TODO`。`package.xml` 是 ROS 2 包的元数据契约（format 3），`TODO` 既不是合法 SPDX 标识符，
+也让 `rosdep` / bloom / 下游合规扫描拿到一个未定义值。PR #35 是
+`release/dev-to-main-20261214` → `main` 的首发合并，合并前必须把许可证落定，否则 `main`
+上的「稳定版本」在法务口径上是空白。
+
+Decision: 本仓（含 `src/` 下 `diesel_platform_core`、`diesel_platform_exchange`、
+`diesel_platform_driver_hikvision`、`diesel_platform_driver_livox` 四个包）统一采用
+**Apache License 2.0**：
+- 仓根新增 `LICENSE`，正文取本机 `/usr/share/common-licenses/Apache-2.0`
+  （11358 B，sha256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`），
+  逐字不裁剪，含 `APPENDIX: How to apply the Apache License to your work` 与应用样板；
+  仅在文末另起一行追加 `Copyright 2026 ZQU-Foray` 与附录的
+  `Licensed under the Apache License, Version 2.0 (the "License");` 声明行，正文一字未改
+  （`head -c 11358 LICENSE | cmp - /usr/share/common-licenses/Apache-2.0` 通过）。
+- 4 个 `package.xml` 的 `<license>TODO</license>` → `<license>Apache-2.0</license>`
+  （SPDX 短标识符，与 format 3 的 `license` 字段约定一致），文件其余行零改动。
+- 不新增 `NOTICE`：本仓未打包第三方 `NOTICE` 文本，§4(d) 的传播义务不触发；版权行直接落在
+  `LICENSE` 末尾，避免多一个容易漂移的并行文件。
+
+Reason:
+- **明示专利授权**：Apache-2.0 §3 给出显式专利许可（贡献者就其贡献授予使用者专利许可，
+  并随再分发传递），§5 又把「提交即视为按本许可授权」写死。MIT 没有任何专利条款；本仓
+  下游是实车/比赛系统（`diesel_localization` / `diesel_vision` / `diesel_auto_aim` /
+  `diesel_navigation` / `diesel_decision` / `diesel_robots` / `diesel_ws`），一旦贡献者持有
+  相关专利，MIT 下的使用者只能依赖默示许可，风险不可控。
+- **与下游 `find_package` 消费兼容**：下游全部以 CMake `find_package(diesel_platform_*)` +
+  `target_link_libraries` 的方式消费本仓（静态/动态链接、跑在同一进程内）。Apache-2.0 是
+  宽松许可，不要求下游开源、不产生 copyleft 传染，链接形态不受限；GPL-3.0 会让所有链接
+  本仓的下游闭源组件（含厂商闭源 SDK 侧代码）无法分发。
+- **商标与免责条款完备**：§6 明确不授予商标权，§7/§8 的免责与责任限制适合随实车分发的
+  代码；MIT 只有一句话免责。
+- **工具链与组织口径一致**：Apache-2.0 的 SPDX 标识符被 GitHub / 打包工具原生识别，
+  `package.xml`、`LICENSE`（以及将来若需要的 `NOTICE`）三者口径统一，不必逐包声明例外。
+
+Alternatives:
+- **MIT**：最短、最常见的宽松许可，但无明示专利授权，也没有「贡献即授权」的表述；本仓有
+  多方贡献（含外部审计与并发提交），专利风险不应转嫁给下游。
+- **GPL-3.0**：强 copyleft，与「下游闭源组件 + 厂商闭源 SDK（MVS / Livox SDK2）链接」的
+  消费方式直接冲突，等于禁止现有下游使用，不适合作为比赛仓的默认许可。
+- **暂不填（保留 `TODO`）**：`TODO` 不是合法 SPDX 标识符，`package.xml` 元数据不完整，
+  bloom/打包与下游合规检查都会卡住；首发合并前必须给出确定值。
+
+Rejected:
+- 逐包用不同许可证（core Apache-2.0 / 驱动 MIT 等）：同仓混许可会让下游链接时的合规判断
+  按包分裂，收益为零、维护成本为正。
+- 用「All rights reserved」或自造条款：非 OSI 认可许可，下游法务无法按标准流程消费。
+- 在 `LICENSE` 里追加自造例外（如「仅限队内使用」）：与 Apache-2.0 正文冲突，等于改写
+  许可文本，那就不该选 Apache-2.0。
+
+Consequence:
+- `main` 首发合并后本仓对外许可为 Apache-2.0；Apache-2.0 不要求逐文件版权头，但对外分发
+  二进制时须随附 `LICENSE` 全文。
+- 4 个包的 `package.xml` 许可证字段可被 `rosdep` / bloom / 下游扫描直接读取；后续新增包
+  必须同样写 SPDX 标识符，不得再出现 `TODO`。
+- `README.md` 目前没有许可证段落或徽章，本次**不新增**段落（不为许可证扩写 README）；
+  将来若加徽章，取值应为 `Apache-2.0`。
+
+Doc: `LICENSE`（新增）、`src/diesel_platform_core/package.xml`、
+`src/diesel_platform_exchange/package.xml`、`src/diesel_platform_driver_hikvision/package.xml`、
+`src/diesel_platform_driver_livox/package.xml`；`README.md` 无许可证段，未改。
