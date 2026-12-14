@@ -2341,9 +2341,9 @@ Decision: 本仓（含 `src/` 下 `diesel_platform_core`、`diesel_platform_exch
 - 仓根新增 `LICENSE`，正文取本机 `/usr/share/common-licenses/Apache-2.0`
   （11358 B，sha256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`），
   逐字不裁剪，含 `APPENDIX: How to apply the Apache License to your work` 与应用样板；
-  仅在文末另起一行追加 `Copyright 2026 ZQU-Foray` 与附录的
-  `Licensed under the Apache License, Version 2.0 (the "License");` 声明行，正文一字未改
-  （`head -c 11358 LICENSE | cmp - /usr/share/common-licenses/Apache-2.0` 通过）。
+  仅在文末另起一行追加版权署名 `Copyright 2026 ZQU-Foray`，正文一字未改
+  （`head -c 11358 LICENSE | cmp - /usr/share/common-licenses/Apache-2.0` 通过）；不再重复
+  附录里已给出的三段样板通知，避免文末留下悬空半句。
 - 4 个 `package.xml` 的 `<license>TODO</license>` → `<license>Apache-2.0</license>`
   （SPDX 短标识符，与 format 3 的 `license` 字段约定一致），文件其余行零改动。
 - 不新增 `NOTICE`：本仓未打包第三方 `NOTICE` 文本，§4(d) 的传播义务不触发；版权行直接落在
