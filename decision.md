@@ -2320,3 +2320,39 @@ Consequence:
 
 Doc: `plan.md`（M17 交付物、任务列表、Agent State）、`tree.md`（stream 新文件与职责）、
 `docs/usb3_vision_native_plan.md` §8 同批回写。
+
+## 2027-01-01 RoboLink 主机链路：Active 不等 safety_state，Release 可放行控制，HELLO 声明 CONTROL_SNAPSHOT
+
+Context: 哨兵下位机与 host link 用虚拟 USB CDC 联调（电控反馈）。下位机在没接受过
+`CONTROL_SNAPSHOT` 之前 `safety_state=0`；主机链路却要求 `safety_state==1` 才从 Ready 进
+Active，而 `queue_control` 又要求 Active——两边互相等（发送快照 → 才可能有
+`safety_state=1` → 才进 Active → 才能发快照）。同时 `set_control_enabled` 在 Release 下被
+编译为空实现，生产构建没有打开控制闸的路径；HELLO 也没有声明 `CONTROL_SNAPSHOT` 能力位
+（下位机当前不检查，但 §4.1 要求声明）。协议 §5.1 的 READY → ACTIVE 条件是
+「首次有效控制或状态帧收发」，收下第一帧合法 `SYSTEM_STATUS` 即满足。
+
+Decision:
+1. **Ready → Active 只看状态帧**：收到第一帧合法 `SYSTEM_STATUS`（0x10）即进 Active；
+   不再要求 `safety_state==1`，也不再因 `safety_state!=1` 退回 Ready。
+   `SYSTEM_STATUS.safety_state` 与 `last_applied_control_seq` 是「PC 控制是否生效 / 有没有被
+   下发给控制器」的回读，由上层（桥接节点/装配层）据此停车、告警或核对；链路状态只由
+   握手、状态帧收发与 500 ms 判活决定。下位机仍按 §5.1 在 50 ms 无接受快照时自行进控制失联。
+   `0x30 GIMBAL_ATTITUDE` 仍不把 Ready 推进到 Active（只刷判活）。
+2. **控制安全闸可在 Release 打开**：删去 `set_control_enabled` 的 `#ifndef NDEBUG`；
+   闸门默认仍为关闭，`queue_control` 在关闭时照旧返回 "control gate disabled"。生产路径必须
+   由装配层显式 `set_control_enabled(true)`，不再有「Release 完全打不开」的限制；这是对
+   B5-4 的修订（B5-4 的默认关闭保留）。安全责任随之移到上层：谁放行、何时放行、失联/超时
+   怎么归零由桥接节点负责（本次联调要求桥接节点 100 Hz 重发 + 自己的超时）。本仓仍不提供
+   可执行程序、不接入真实控制路径。
+3. **HELLO 补声明 `CONTROL_SNAPSHOT`（位 32）**：`kHostCapabilities` 增加
+   `1 << 0x20`（修订 B5-5 的「不声明」）。对端 HELLO 的校验口径不变：仍按
+   `(hello.capabilities & kHostCapabilities) == 0` 判「能力无交集」；下位机不声明 0x20
+   不影响握手。PC 实际会下发控制快照，按 §4.1「位 n ⇔ Type n」本就应该声明。
+4. **测试**：`HandshakeStatusControlAndTimeout` 改为一帧 `safety_state=0` 的状态即 Active；
+   `AttitudeDoesNotEnterActiveButKeepsItAlive` 同步改用 `safety_state=0`；新增
+   `SafetyStateReadbackDoesNotDriveLinkState`（Ready 不能发控制、`safety_state=0` 进 Active 且
+   可下发、回读 2/3 不踢出 Active）；删去两条放行用例的 Release skip 与
+   `kControlGateBypassAvailable`——Release 下必须真能放行才通过。
+
+复核：本机 Debug / Release 构建 + core ctest（见提交说明与最终测试计数）；仍为离线/虚拟
+接口验证，实机未验证。

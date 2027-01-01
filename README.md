@@ -156,6 +156,15 @@ colcon test --event-handlers console_direct+
 - `ReceivedGimbalAttitude` 同时保留 MCU 帧头时间（`frame_timestamp_us`）与本机接收时刻
   （`received_at_ms`）——两者属不同钟域，平台层**不相减**、不做坐标变换与时间插值；
 - `SYSTEM_STATUS` 未知安全状态按 v0.2 §4.6 降级为控制失联；
+- **链路状态与控制生效回读分开**：`HELLO_ACK` 通过后进 `Ready`，收到第一帧合法 `SYSTEM_STATUS`
+  即进 `Active`（§5.1「首次有效控制或状态帧收发」），**不看 `safety_state`**；下位机在收到
+  第一份控制快照之前报 `safety_state=0`，主机若等它等于 1 才进 `Active`、进了 `Active`
+  才发快照，两边会互相等死（2027-01-01 电控联调反馈）。`safety_state` 与
+  `last_rx/accepted/applied_control_seq` 只用来判断 PC 控制有没有生效。
+- 控制安全闸默认关闭；`set_control_enabled(true)` 在 Debug / Release 都可放行（2027-01-01 起，
+  之前 Release 下被编译为空实现）。放行后是否下发、何时归零由上层（桥接节点）负责。
+- HELLO 的 `capabilities` 声明 `CONTROL_SNAPSHOT`（位 32），与 §4.1「位 n ⇔ Type n」一致；
+  下位机当前不检查这一位。
 - 排队成功 ≠ 电控接受或执行；本层无装配根可执行程序，未接入真实控制路径。
 
 论证与对账记录：[docs/robolink_protocol_review.md](docs/robolink_protocol_review.md)。

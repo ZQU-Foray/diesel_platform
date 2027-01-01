@@ -680,8 +680,11 @@ Commit: （首次提交）
 - [x] link 模块用例并入 core 测试目标（56 个 link 用例，全部在 `diesel_platform_tests` 内）
 - [x] RoboLink v0.2 协议对齐（B5）：载荷长度 ≥ 最小长度、消息体校验、判活只认状态帧、
       控制安全闸默认关闭、HELLO 能力分支、SYSTEM_STATUS 放宽、黄金向量入仓
-      （Release 308 项：306 通过 / 2 条控制闸放行用例按 B5-4 自检 skip / 0 失败，
-      口径见 decision.md「测试计数口径」）
+      （口径见 decision.md「测试计数口径」；2027-01-01 起 Release 不再跳过控制闸放行用例）
+- [x] 2027-01-01 电控联调反馈：Ready → Active 收到首帧合法 SYSTEM_STATUS 即进（不看
+      `safety_state`）；`safety_state` / `last_applied_control_seq` 只作控制生效回读；
+      `set_control_enabled` 在 Release 也可用；HELLO 能力位补 `CONTROL_SNAPSHOT`（位 32）
+      （新增用例 `SafetyStateReadbackDoesNotDriveLinkState`，规格见 decision.md 2027-01-01）
 - [ ] RoboLink v0.2 与 MCU 固件逐字节对账 + 实机联调（对账前不向硬件发控制指令）
 - [ ] CI 绿灯
 

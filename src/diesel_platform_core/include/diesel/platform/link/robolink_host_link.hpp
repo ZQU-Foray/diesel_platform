@@ -29,6 +29,12 @@ struct ReceivedGimbalAttitude {
  *
  * 不计算瞄准角，不自动产生控制指令，也不替代电控本地失联保护。
  *
+ * 状态迁移：HELLO_ACK 通过后进 Ready；**收到第一帧合法 SYSTEM_STATUS 即进 Active**
+ * （§5.1「首次有效控制或状态帧收发」）。`SYSTEM_STATUS.safety_state` 与
+ * `last_applied_control_seq` 是「PC 控制是否已经生效」的回读，**不参与**链路状态迁移：
+ * 下位机在没接受过快照之前就报 safety_state=0，主机若等它等于 1 才进 Active 会互相等死。
+ * 上层用这两个字段判断控制生效与否（停车、告警、回读核对），链路活性只看状态帧本身。
+ *
  * 判活口径（RoboLink v0.2 §5.1；B5 批次决策见 decision.md「RoboLink v0.2 协议对齐」第 3 条）：
  * 只有 MCU → PC 的 STATUS 类帧（SYSTEM_STATUS 0x10 / GIMBAL_ATTITUDE 0x30，且帧层与
  * 消息体均合法）才刷新 link liveness；ACK、ERROR、HELLO_ACK、HEARTBEAT 只表示
@@ -36,8 +42,8 @@ struct ReceivedGimbalAttitude {
  * 因此不维持链路活性。
  *
  * 控制安全闸（§7「控制权」）：默认关闭，关闭时 queue_control 恒返回 false，任何
- * 生产路径都不下发 CONTROL_SNAPSHOT；仅调试构建可用 set_control_enabled(true)
- * 在运行时放行（Release 下该函数被编译为空实现，无放行路径）。
+ * 生产路径都不下发 CONTROL_SNAPSHOT；由装配层显式调用 set_control_enabled(true)
+ * 放行（Debug / Release 均可用，2027-01-01 起不再按构建类型编译掉）。
  */
 class RoboLinkHostLink {
   public:
@@ -60,12 +66,12 @@ class RoboLinkHostLink {
     explicit RoboLinkHostLink(UsbCdcPort& port);
 
     /**
-     * @brief 控制安全闸。默认关；仅调试构建（NDEBUG 未定义）可打开，Release 调用无效。
+     * @brief 控制安全闸。默认关；Debug / Release 都可打开。
      * @param enabled true 放行 queue_control，false 关闭。
      */
     void set_control_enabled(bool enabled);
 
-    /// @return 控制安全闸当前是否打开（Release 恒为 false）。
+    /// @return 控制安全闸当前是否打开。
     bool control_enabled() const {
         return control_enabled_;
     }

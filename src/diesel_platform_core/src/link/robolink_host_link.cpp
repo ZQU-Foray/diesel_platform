@@ -40,8 +40,6 @@ constexpr unsigned kMsgTypeError = 0x05;
 constexpr unsigned kMsgTypeStatus = 0x10;
 constexpr unsigned kMsgTypeControl = 0x20;
 constexpr unsigned kMsgTypeGimbalAttitude = 0x30;
-// §4.6 safety_state：1 = 快照有效（PC 控制中）。
-constexpr std::uint8_t kSafetyStateControlValid = 1;
 // §1.2 帧头偏移。
 constexpr std::size_t kFrameTimestampOffset = 8;
 constexpr std::size_t kFrameTimestampSize = 4;
@@ -54,12 +52,14 @@ std::uint32_t frame_timestamp_us(const std::vector<std::uint8_t>& frame) {
     return value;
 }
 
-// §4.1：PC 在 HELLO 中声明的能力集合，也是要求 MCU 声明的最小集合。
+// §4.1：PC 在 HELLO 中声明的能力集合，也是判断「对端能力是否有交集」的口径。
+// 位 32（CONTROL_SNAPSHOT）按 §4.1「位 n ⇔ Type n」声明：主机确实会下发控制快照。
+// 下位机当前不检查这一位，但协议要求声明。
 constexpr std::uint64_t kHostCapabilities =
     (std::uint64_t{1} << kMsgTypeHello) | (std::uint64_t{1} << kMsgTypeHelloAck) |
     (std::uint64_t{1} << kMsgTypeHeartbeat) | (std::uint64_t{1} << kMsgTypeAck) |
     (std::uint64_t{1} << kMsgTypeError) | (std::uint64_t{1} << kMsgTypeStatus) |
-    (std::uint64_t{1} << kMsgTypeGimbalAttitude);
+    (std::uint64_t{1} << kMsgTypeControl) | (std::uint64_t{1} << kMsgTypeGimbalAttitude);
 
 bool capability_declared(std::uint64_t capabilities, unsigned type) {
     return (capabilities & (std::uint64_t{1} << type)) != 0;
@@ -81,13 +81,7 @@ RoboLinkHostLink::RoboLinkHostLink(UsbCdcPort& port) : port_(port), channel_(por
 }
 
 void RoboLinkHostLink::set_control_enabled(bool enabled) {
-#ifndef NDEBUG
     control_enabled_ = enabled;
-#else
-    // 生产构建没有放行路径：安全闸永远是关的（见 decision.md）。
-    (void)enabled;
-    control_enabled_ = false;
-#endif
 }
 
 void RoboLinkHostLink::disconnect(std::uint64_t now_ms) {
@@ -288,7 +282,7 @@ HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms) {
                     queue_hello_ack(slot.sequence, kHelloAckStatusOk, now_ms);
                     break;
                 }
-                case 0x10: { // STATUS 类：系统状态回读，进入/维持 Active 的唯一来源。
+                case 0x10: { // STATUS 类：系统状态回读，Ready → Active 的唯一来源。
                     const auto status =
                         decode_system_status_payload(slot.payload.data(), slot.payload.size());
                     if (!status)
@@ -304,22 +298,22 @@ HostLinkState RoboLinkHostLink::step(std::uint64_t now_ms) {
                     last_status_ms_ = now_ms;
                     if (state_ == HostLinkState::HelloPending)
                         break;
-                    // 进入 Active 须 safety_state == 1（快照有效 / PC 控制中）；
-                    // 已在 Active 时允许 0x10、0x30 的合法状态帧维持，但只要状态回读
-                    // 明确给出 safety_state != 1，立即退出 Active（不得凭旧状态继续下发控制）。
-                    if (state_ == HostLinkState::Ready &&
-                        status->safety_state == kSafetyStateControlValid) {
+                    // §5.1：READY ──「首次有效控制或状态帧收发」──▶ ACTIVE。收到第一帧合法
+                    // SYSTEM_STATUS 就是「首次状态帧收发」，因此只看状态帧本身，不看
+                    // safety_state——下位机在没接受过快照之前就报 safety_state=0，若要求
+                    // 它等于 1 才进 Active，等待控制快照的下位机与等待 safety_state 的主机
+                    // 会互相等死（2027-01-01 电控联调反馈）。
+                    // safety_state / last_applied_control_seq 是「PC 控制有没有生效」的回读，
+                    // 由上层据此判断是否停车或告警，不参与链路状态迁移。
+                    if (state_ == HostLinkState::Ready) {
                         state_ = HostLinkState::Active;
-                    } else if (state_ == HostLinkState::Active &&
-                               status->safety_state != kSafetyStateControlValid) {
-                        state_ = HostLinkState::Ready;
                     }
                     if (status_callback_) {
                         status_callback_(state_, false, latest_status_);
                     }
                     break;
                 }
-                case 0x30: { // GIMBAL_ATTITUDE：维持 Active，但不会把 Ready 推进到 Active。
+                case 0x30: { // GIMBAL_ATTITUDE：刷新判活，但不把 Ready 推进到 Active。
                     const auto attitude =
                         decode_gimbal_attitude_payload(slot.payload.data(), slot.payload.size());
                     if (!attitude)
