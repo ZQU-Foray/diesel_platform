@@ -164,15 +164,6 @@ link::ControlSnapshot gimbal_only_control() {
     return control;
 }
 
-// B5-4：生产构建（NDEBUG）下控制安全闸恒关，set_control_enabled 无副作用。
-// 依赖放行路径的用例在 Release 下自检跳过，避免 CI 的 Release 矩阵出现假红。
-constexpr bool kControlGateBypassAvailable =
-#ifndef NDEBUG
-    true;
-#else
-    false;
-#endif
-
 TEST(RoboLinkHostLink, HandshakeStatusControlAndTimeout) {
     TerminalPair terminal;
     ASSERT_TRUE(terminal.open());
@@ -189,18 +180,14 @@ TEST(RoboLinkHostLink, HandshakeStatusControlAndTimeout) {
     const auto hello =
         link::decode_hello_payload(hello_slot->payload.data(), hello_slot->payload.size());
     ASSERT_TRUE(hello.has_value());
-    if (!kControlGateBypassAvailable) {
-        GTEST_SKIP() << "控制安全闸在生产构建恒关（B5-4），本用例只在 !NDEBUG 下验证放行后的行为";
-    }
     EXPECT_EQ(hello->device_type, 1u);
-    // §4.1 bit n ⇔ Type n：PC 只声明本仓实际处理的消息。
-    EXPECT_EQ(hello->capabilities & (std::uint64_t{1} << 0x20),
-              0u); // 不声明 CONTROL：PC 不下发控制前的默认能力集
+    // §4.1 bit n ⇔ Type n：PC 声明本仓实际处理的消息，含 CONTROL_SNAPSHOT（位 32）。
+    EXPECT_NE(hello->capabilities & (std::uint64_t{1} << 0x20), 0u);
     EXPECT_NE(hello->capabilities & (std::uint64_t{1} << 0x30), 0u);
     EXPECT_EQ(hello->capabilities & (std::uint64_t{1} << 0x22), 0u);
 
     link::ControlSnapshot control = gimbal_only_control();
-    host.set_control_enabled(true);               // 调试构建放行安全闸，见 B5-4。
+    host.set_control_enabled(true);               // Debug / Release 都可放行（2027-01-01）。
     EXPECT_FALSE(host.queue_control(control, 0)); // 握手前不能发送控制。
     EXPECT_EQ(host.last_control_error(), "link not active");
 
@@ -209,13 +196,13 @@ TEST(RoboLinkHostLink, HandshakeStatusControlAndTimeout) {
     drain(terminal.master);
     EXPECT_FALSE(host.queue_control(control, 1)); // 状态尚未回读。
 
-    send_status(terminal.master, 1000, 0); // safety_state=0：快照未生效，不进 Active。
-    EXPECT_EQ(host.step(2), link::HostLinkState::Ready);
+    send_status(terminal.master, 1000, 0); // safety_state=0：未接受过快照也照样进 Active。
+    EXPECT_EQ(host.step(2), link::HostLinkState::Active);
     ASSERT_TRUE(host.latest_status().has_value());
-    EXPECT_FALSE(host.queue_control(control, 2));
+    EXPECT_EQ(host.latest_status()->safety_state, 0u);
     drain(terminal.master);
 
-    send_status(terminal.master, 1010, 1); // safety_state=1：PC 控制中，进入 Active。
+    send_status(terminal.master, 1010, 1); // 回读变为 PC 控制中：链路仍 Active。
     EXPECT_EQ(host.step(2), link::HostLinkState::Active);
 
     send_attitude(terminal.master);
@@ -276,8 +263,8 @@ TEST(RoboLinkHostLink, AckAndHeartbeatDoNotKeepLinkActive) {
     EXPECT_EQ(host.step(702), link::HostLinkState::HelloPending);
 }
 
-// B5-3 进/维持：进入 Active 须 0x10 且 safety_state==NORMAL(1)；
-// 维持允许 0x10 或 0x30。
+// B5-3 进/维持：进入 Active 须 0x10（safety_state 不参与，见 2027-01-01 决策）；
+// 0x30 能维持 Active，但不会把 Ready 推进到 Active。
 TEST(RoboLinkHostLink, AttitudeDoesNotEnterActiveButKeepsItAlive) {
     TerminalPair terminal;
     ASSERT_TRUE(terminal.open());
@@ -292,8 +279,8 @@ TEST(RoboLinkHostLink, AttitudeDoesNotEnterActiveButKeepsItAlive) {
     EXPECT_EQ(host.step(1), link::HostLinkState::Ready);
     drain(terminal.master);
 
-    // 0x10 + safety_state=1：进入 Active。
-    send_status(terminal.master, 1000, 1);
+    // 0x10（safety_state=0）：照样进入 Active。
+    send_status(terminal.master, 1000, 0);
     EXPECT_EQ(host.step(1), link::HostLinkState::Active);
     drain(terminal.master);
 
@@ -309,6 +296,49 @@ TEST(RoboLinkHostLink, AttitudeDoesNotEnterActiveButKeepsItAlive) {
         drain(terminal.master);
     }
     EXPECT_EQ(host.state(), link::HostLinkState::Active);
+}
+
+// 2027-01-01：safety_state / last_applied_control_seq 只表示 PC 控制是否生效，不驱动链路状态。
+// 下位机在没接受过快照前报 safety_state=0；主机若等它等于 1 才进 Active、进了 Active 才发
+// 控制快照，就会互相等死（电控联调反馈）。
+TEST(RoboLinkHostLink, SafetyStateReadbackDoesNotDriveLinkState) {
+    TerminalPair terminal;
+    ASSERT_TRUE(terminal.open());
+    ::usleep(5000); // 等内核把 termios 应用到 pty 两端的输出队列（实测有延迟）。
+    link::UsbCdcPort port(terminal.path);
+    link::RoboLinkHostLink host(port);
+    handshake(host, terminal.master, 0);
+
+    link::ControlSnapshot control;
+    control.flags = 0x0001;
+    control.chassis_vx = 0.2f;
+    host.set_control_enabled(true);
+    EXPECT_FALSE(host.queue_control(control, 1)); // 还没有状态帧，不能进 Active。
+    EXPECT_EQ(host.last_control_error(), "link not active");
+    drain(terminal.master);
+
+    send_status(terminal.master, 1000, 0); // 未收到快照：safety_state=0。
+    ASSERT_EQ(host.step(1), link::HostLinkState::Active);
+    ASSERT_TRUE(host.latest_status().has_value());
+    EXPECT_EQ(host.latest_status()->safety_state, 0u);
+    EXPECT_EQ(host.latest_status()->last_applied_control_seq, 0u);
+    drain(terminal.master);
+
+    // 是否允许下发只由安全闸和链路状态决定；生效与否由上层读回判断。
+    EXPECT_TRUE(host.queue_control(control, 2)) << host.last_control_error();
+    EXPECT_EQ(host.step(2), link::HostLinkState::Active);
+    drain(terminal.master);
+
+    // 回读控制失联（2）/ 急停（3）也不把链路踢出 Active；掉线只看 STATUS 判活。
+    send_status(terminal.master, 1100, 2);
+    EXPECT_EQ(host.step(3), link::HostLinkState::Active);
+    ASSERT_TRUE(host.latest_status().has_value());
+    EXPECT_EQ(host.latest_status()->safety_state, 2u);
+    drain(terminal.master);
+    send_status(terminal.master, 1200, 3);
+    EXPECT_EQ(host.step(4), link::HostLinkState::Active);
+    ASSERT_TRUE(host.latest_status().has_value());
+    EXPECT_EQ(host.latest_status()->safety_state, 3u);
 }
 
 // B5-5 能力分支：MCU 主动 HELLO 必须得到 HELLO_ACK；版本 / 能力 / 方向异常走各自分支。
@@ -413,7 +443,7 @@ TEST(RoboLinkHostLink, McuHelloGetsAckAndErrorBranches) {
     }
 }
 
-// B5-4 安全闸：默认关闭时任何控制都不会下发；只有调试构建可放行。
+// B5-4 安全闸：默认关闭时任何控制都不会下发。
 TEST(RoboLinkHostLink, ControlGateIsClosedByDefault) {
     TerminalPair terminal;
     ASSERT_TRUE(terminal.open());
@@ -436,9 +466,6 @@ TEST(RoboLinkHostLink, ControlGateIsClosedByDefault) {
 // B5-8 契约：非法快照不抛异常穿透 bool 契约，而是返回 false 并记录原因。
 TEST(RoboLinkHostLink, InvalidSnapshotReturnsFalseInsteadOfThrowing) {
     TerminalPair terminal;
-    if (!kControlGateBypassAvailable) {
-        GTEST_SKIP() << "控制安全闸在生产构建恒关（B5-4），本用例只在 !NDEBUG 下验证放行后的行为";
-    }
     ASSERT_TRUE(terminal.open());
     ::usleep(5000); // 等内核把 termios 应用到 pty 两端的输出队列（实测有延迟）。
     link::UsbCdcPort port(terminal.path);
